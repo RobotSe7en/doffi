@@ -416,3 +416,30 @@ it("rejects stale edits only within their affected definition and preserves unre
     expect(human.getStyles().themeCss).toContain("#fedcba");
     await human.dispose();
 });
+it("refuses a forged media store and never edits the destination slide on a partial transfer", async () => {
+    const {tinyPng}=await import("../../../tests/tiny-png.js");
+    const source=await store(), target=await store(), a=session(source,"source"), b=session(target,"receiver");
+    await a.open();await b.open();
+    const geometry={x:0,y:0,width:100,height:100};
+    const first=await a.insertImage("slide.0",tinyPng(),"image/png",geometry);
+    const second=await a.insertImage("slide.0",tinyPng(1),"image/png",geometry);
+    const ids=[first,second], snapshot=a.captureObjects("slide.0",ids);
+    const before=b.getSlide("slide.0");
+    const receive=()=>b.cloneObjects("slide.0",ids,"slide.0",{x:0,y:0},{snapshot});
+    const original=source.readRange.bind(source), puts=vi.spyOn(target,"putAsset");
+    vi.spyOn(source,"readRange").mockImplementation(async (sha,offset,size)=>{
+        const bytes=await original(sha,offset,size);
+        return size===tinyPng(1).length?bytes.slice(1):bytes;
+    });
+    await expect(receive()).rejects.toMatchObject({code:"AssetUnavailable"});
+    expect(puts).not.toHaveBeenCalled();
+    expect(b.getSlide("slide.0")).toBe(before);
+    expect(b.canUndo).toBe(false);
+    vi.restoreAllMocks();
+    const storeBytes=target.putAsset.bind(target);
+    vi.spyOn(target,"putAsset").mockImplementation(async (...args)=>({...await storeBytes(...args),sha256:"0".repeat(64)}));
+    await expect(receive()).rejects.toMatchObject({code:"InvalidDocument"});
+    expect(b.getSlide("slide.0")).toBe(before);
+    expect(b.canUndo).toBe(false);
+    await a.dispose();await b.dispose();
+});

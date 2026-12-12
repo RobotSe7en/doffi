@@ -52,7 +52,7 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
     const files = new Map<string, Uint8Array>([...assets].filter(([path]) => required.has(path))), paths = styles.presentation.stylePaths.length ? styles.presentation.stylePaths : ["styles.css"];
     const parts = styles.themeCss.split(/\/\*doffi-presentation-style:[^*]+\*\/\n/).slice(1);
     for (const [index, path] of paths.entries())
-        files.set(path, encode(parts[index] ?? (index === 0 ? styles.themeCss : "")));
+        files.set(path, encode((parts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === 0 ? ordered.map(view=>view.chartCss??"").join("") : "")));
     files.set("content.html", encode(html));
     files.set("metadata.json", encode(JSON.stringify(metadata)));
     files.set("annotations.json", encode(JSON.stringify(annotations)));

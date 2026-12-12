@@ -101,6 +101,7 @@ export interface SlideAnnotation {
     };
 }
 export interface SlideChunkView {
+    readonly chartCss?: string;
     readonly chunkId: string;
     readonly descriptor: SlideChunkDescriptor;
     readonly roots: readonly SlideNodeView[];

@@ -696,3 +696,34 @@ it("paints an edited image background on the stage and the visible strip without
   })()`);
   expect(result).toEqual({photo:true,color:[221,238,187,255],undone:true,failures:[]});
 });
+it("pastes same-window Doffi objects across documents and confines external HTML to marked text",async()=>{
+  const result=await harness.page.evaluate<Record<string,unknown>>(String.raw`(async()=>{
+    const first=await window.createPresentationWorkbench();
+    const dispatch=(node,type,clipboardData)=>node.dispatchEvent(new ClipboardEvent(type,{bubbles:true,cancelable:true,clipboardData}));
+    await first.instance.editor.insertTextBox("Captured 😀");
+    await first.instance.editor.idle();
+    const data=new DataTransfer();
+    dispatch(first.instance.editor.element,"copy",data);
+    const htmlOnly=new DataTransfer();
+    htmlOnly.setData("text/html",data.getData("text/html"));
+    await first.instance.dispose();await first.session.dispose();
+    const second=await window.createPresentationWorkbench(),s=second.session,w=second.instance,e=w.editor;
+    const view=()=>s.getSlide(e.stage.activeChunkId);
+    const enabled=w.commands().find(c=>c.id==="paste").enabled;
+    dispatch(e.element,"paste",htmlOnly);await e.idle();
+    const copied=view().nodes.get(e.selectedNodeIds[0])?.text;
+    await w.executeCommand("paste");await e.idle();
+    const count=view().objects.length;
+    const foreign=new DataTransfer();
+    foreign.setData("application/x-doffi-presentation","forged");
+    foreign.setData("text/html",'<span data-doffi-presentation="forged" onclick="window.executed=1"><b>安全</b><script>window.executed=1</script><img src="file:///not-allowed" onerror="window.executed=1"><i>😀</i></span>');
+    dispatch(e.element,"paste",foreign);await e.idle();
+    const safe=view().nodes.get(e.selectedNodeIds[0])?.text;
+    const marks=view().projection.marks.filter(m=>m.value===true).map(m=>[m.key,m.to-m.from]).sort();
+    await w.executeCommand("undo");await e.idle();
+    const afterUndo=view().objects.length;
+    await w.dispose();await s.dispose();
+    return {enabled,copied,count,safe,marks,afterUndo,executed:!!window.executed,failures:[...first.failures,...second.failures]};
+  })()`);
+  expect(result).toEqual({enabled:true,copied:"Captured 😀",count:2,safe:"安全😀",marks:[["bold",2],["italic",2]],afterUndo:2,executed:false,failures:[]});
+});

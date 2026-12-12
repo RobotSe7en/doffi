@@ -1,4 +1,4 @@
-import { createOpaqueId, DocumentError, DrawingPresetSchema, readPresentationGeometry, slideMarksStyle } from "@doffi/core";
+import { presentationClipboardRuns, createOpaqueId, DocumentError, DrawingPresetSchema, readPresentationGeometry, slideMarksStyle } from "@doffi/core";
 import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, PresentationMetadata, PresentationObject, PresentationParagraphProperties, PresentationTextBoxProperties, SlideAnnotation, SlideNodeView, SlideChunkView, SuggestionHunk } from "@doffi/core";
 import { PresentationV3Stage, PresentationThumbnailStrip } from "@doffi/render";
 import type { PresentationV3SceneObject, PresentationV3StageOptions } from "@doffi/render";
@@ -54,7 +54,7 @@ export class PresentationV3Editor {
   private readonly collaboration: HTMLElement | undefined;
   private readonly chrome: Required<PresentationV3ChromeOptions>;
   private readonly listeners = new Set<(state: PresentationV3EditorState) => void>();
-  private readonly clipboard = new PresentationV3ObjectClipboard();
+  private readonly clipboard:PresentationV3ObjectClipboard;
   private activeTableCell: PresentationV3TableCellRef | null = null;
   private readonly selected = new Set<string>();
   private readonly presences = new Map<string, ActorPresence>();
@@ -98,6 +98,8 @@ export class PresentationV3Editor {
       this.listen(notes, "change", () => this.commitNotes());
     }
     if (this.chrome.collaboration) { this.collaboration = document.createElement("aside"); this.collaboration.setAttribute("aria-label", "协作建议与批注"); this.collaboration.style.cssText = "width:190px;flex:0 0 190px;overflow:auto;background:white;border-left:1px solid #ccd2dd;padding:8px"; body.append(this.collaboration); }
+    this.clipboard = new PresentationV3ObjectClipboard(document.defaultView!);
+    this.offs.push(this.clipboard.subscribe(()=>this.emit()));
     this.makeToolbar();
     const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
     this.listen(this.stage.root, "pointerdown", event => this.pointerDown(event as PointerEvent));
@@ -112,10 +114,19 @@ export class PresentationV3Editor {
           (event.target as HTMLElement).closest("textarea,input,[contenteditable=true]")) return;
       if (name === "copy" || name === "cut" && this.mode === "edit") this.copyObjects(name === "cut",event);
       else if (name === "paste" && this.mode === "edit") {
-        const token = this.clipboard.read()?.token;
-        if (token && (event.clipboardData.getData("application/x-doffi-presentation") === token ||
-            event.clipboardData.getData("text/html").includes('data-doffi-presentation="' + token + '"'))) {
+        if (this.clipboard.match(event.clipboardData)) {
           event.preventDefault(); this.run(()=>this.pasteObjects());
+        } else {
+          const runs=presentationClipboardRuns(event.clipboardData.getData("text/html"));
+          const text=event.clipboardData.getData("text/plain");
+          if(!runs.length && text && text.length<=1_000_000)runs.push({text,format:{}});
+          if(!runs.length)return;
+          event.preventDefault();
+          this.run(async()=>{
+            this.assertEditable();
+            const nodeId=await this.session.insertRichTextBox(this.activeChunk(),runs,{x:60,y:60,width:360,height:120});
+            this.select([nodeId]);
+          });
         }
       }
     });
@@ -288,10 +299,10 @@ export class PresentationV3Editor {
     this.assertEditable(); await this.finishTextEdit(); this.copyObjects(true);
   }
   async pasteObjects(): Promise<readonly string[]> {
-    this.assertEditable(); await this.finishTextEdit(); const snapshot = this.clipboard.read(); if (!snapshot) return [];
+    this.assertEditable(); const snapshot = this.clipboard.read(); if (!snapshot) return []; await this.finishTextEdit();
     const chunkId = this.activeChunk(), distance = snapshot.cut ? 0 : (snapshot.pasteCount + 1) * 20;
     const ids = await this.session.cloneObjects(snapshot.sourceChunkId, snapshot.nodeIds, chunkId, { x: distance, y: distance }, { removeSources: snapshot.cut, ...(snapshot.capture ? {snapshot:snapshot.capture} : {}) });
-    this.clipboard.pasted(chunkId, ids); this.select(ids); return ids;
+    this.clipboard.pasted(chunkId, ids, snapshot); this.select(ids); return ids;
   }
   async duplicateSelectedObjects(): Promise<readonly string[]> {
     this.assertEditable(); await this.finishTextEdit();
@@ -738,9 +749,11 @@ export class PresentationV3Editor {
     else if (ctrl && key === "z") { event.preventDefault(); this.run(() => event.shiftKey ? this.session.redo() : this.session.undo()); }
     else if (ctrl && key === "y") { event.preventDefault(); this.run(() => this.session.redo()); }
     else if (ctrl && key === "g") { event.preventDefault(); this.run(() => event.shiftKey ? this.ungroupSelection() : this.groupSelection()); }
-    else if (ctrl && key === "c") { event.preventDefault(); this.run(() => this.copySelectedObjects()); }
-    else if (ctrl && key === "x") { event.preventDefault(); this.run(() => this.cutSelectedObjects()); }
-    else if (ctrl && key === "v") { event.preventDefault(); this.run(() => this.pasteObjects()); }
+    // Native shortcuts deliver ClipboardEvents. A host-dispatched keyboard
+    // shortcut has no OS default action, so handle it through the local capture.
+    else if (ctrl && key === "c" && !event.isTrusted) { event.preventDefault(); this.run(() => this.copySelectedObjects()); }
+    else if (ctrl && key === "x" && !event.isTrusted) { event.preventDefault(); this.run(() => this.cutSelectedObjects()); }
+    else if (ctrl && key === "v" && !event.isTrusted) { event.preventDefault(); this.run(() => this.pasteObjects()); }
     else if (ctrl && key === "d") { event.preventDefault(); this.run(() => this.duplicateSelectedObjects()); }
     else if (ctrl && ["b", "i", "u"].includes(key)) { event.preventDefault(); this.run(() => this.toggleFormat(key === "b" ? "bold" : key === "i" ? "italic" : "underline")); }
     else if (["delete", "backspace"].includes(key)) { event.preventDefault(); this.run(() => this.deleteSelection()); }
@@ -771,6 +784,6 @@ export class PresentationV3Editor {
     const runs = this.session.getStyles().presentation.collaboration?.agentRunChunks ?? {}; for (const [run, ids] of Object.entries(runs)) if (ids.includes(view.chunkId)) { const item = document.createElement("div"); item.textContent = "Agent " + run; button(item, "撤回本次直写", "revert-agent-run", () => this.revertAgentRun(run)); collaboration.append(item); }
     for (const annotation of view.annotations) { const item = document.createElement("div"); item.dataset.annotationId = annotation.annotationId; item.style.cssText = "white-space:pre-wrap;padding:6px 0;border-top:1px solid #ddd"; item.textContent = annotation.body + " · " + annotation.status; button(item, "解决", "resolve-comment", () => this.session.updateAnnotation(view.chunkId, annotation.annotationId, { status: "resolved" })); collaboration.append(item); }
   }
-  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.clipboard.clear(); this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountPresentationV3Editor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationV3Editor { return new PresentationV3Editor(container, session, options); }

@@ -1,3 +1,5 @@
+import { normalizeCss } from "../document/css.js";
+import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
 import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
 import type { ChunkProjectionSnapshot, ItemId, ItemSpan, KernelTextRun, KernelValue } from "../kernel/types.js";
@@ -78,6 +80,8 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
     const live = projection.nodes.filter(n => !n.deleted), nodes = new Map<string, SlideNodeView>(), properties = projection.properties;
     const byParent = new Map<string | null, typeof live>();
     for (const node of live) { const siblings = byParent.get(node.parentId) ?? []; siblings.push(node); byParent.set(node.parentId, siblings); }
+    let chartCss = "";
+    const budget = { nodes: 0 };
     const build = (node: typeof live[number]): SlideNodeView => {
         const props = properties[node.nodeId] ?? {}, attributes = Object.fromEntries(Object.entries(props).filter(([k]) => k.startsWith("attr:")).map(([k, v]) => [k.slice(5), String(v)])), children = (byParent.get(node.nodeId) ?? []).map(build);
         for (const key of ["x", "y", "width", "height", "rotation", "flipH", "flipV"])
@@ -87,6 +91,19 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
         const from = start && !start.deleted ? start.offset + 1 : undefined, to = end && !end.deleted ? end.offset : undefined;
         const text = from !== undefined && to !== undefined ? projection.text.slice(from, to) : children.map(c => c.text ?? (c.tagName === "br" ? "\n" : c.tagName === "img" ? "\ufffc" : "")).join("");
         const view: SlideNodeView = { nodeId: node.nodeId, sourceIdentity: props.sourceIdentity === true, tagName: String(props.tagName ?? "div"), parentId: node.parentId, attributes, properties: props, children, text, ...(from === undefined ? {} : { from }), ...(to === undefined ? {} : { to }) };
+        // Compile local chart styles during the existing tree walk. Validate
+        // synchronized declarations before they reach preview or native output.
+        const rules = props.chartStyles;
+        if (rules !== undefined) {
+            if (!rules || typeof rules !== "object" || Array.isArray(rules))
+                throw new DocumentError("InvalidDocument", "Malformed slide chart styles.");
+            for (const [name, value] of Object.entries(rules)) {
+                if (!/^pptclip-[a-zA-Z0-9_-]{1,128}$/.test(name) || typeof value !== "string" || chartCss.length + value.length > 4_000_000)
+                    throw new DocumentError("InvalidDocument", "Malformed slide chart rule.");
+                const css = value ? normalizeCss(value, "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, budget) : "";
+                chartCss += "." + name + "{" + css + "}";
+            }
+        }
         nodes.set(node.nodeId, view);
         return view;
     };
@@ -148,7 +165,7 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
                 annotations.push({ ...annotation, ...(!nodes.has(annotation.anchor.nodeId) ? { status: "needs_reanchor" } : {}) });
         }
     const slide = rootProps.slide as unknown as SlideChunkDescriptor | undefined;
-    return { chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? true }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
+    return { ...(chartCss?{chartCss}:{}), chunkId: projection.chunkId, descriptor: { ...descriptor, ...slide, position: String(rootProps.slidePosition ?? descriptor.position), deleted: projection.nodes.find(n => n.nodeId === descriptor.rootNodeId)?.deleted ?? true }, roots, nodes, records, objects: [...nodes.values()].flatMap(n => n.properties.object ? [n.properties.object as unknown as SlideChunkView["objects"][number]] : []), annotations, suggestions: projection.suggestions, projection };
 }
 const presentationEnumMarks: Readonly<Record<string, readonly string[]>> = {
     underlineStyle: ["none", "solid", "double", "dotted", "dashed", "wavy"], verticalAlign: ["baseline", "super", "sub"], fontVariant: ["normal", "small-caps"], textTransform: ["none", "uppercase"],

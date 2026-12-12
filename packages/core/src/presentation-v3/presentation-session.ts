@@ -1,3 +1,4 @@
+import { objectCaptures, prepareObjectTransfer } from "./object-transfer.js";
 import type { PresentationTextRun } from "./clipboard.js";
 import * as paint from "./object-editing.js";
 import { checkDefinitionVersion, definitionKey, presentationDefinitionVersion, applyDefinition, definitionAffects, definitionPrefix, parseDefinition, projectDefinitions } from "./definitions.js";
@@ -691,6 +692,34 @@ export class PresentationKernelSession {
         return this.leaves(node).flatMap(leaf => { const length = leaf.text?.length ?? 0, a = Math.max(from, offset), b = Math.min(to, offset + length), include = b > a || from === to && from >= offset && from <= offset + length; const result = include ? [{ leaf, from: leaf.from! + a - offset, to: leaf.from! + b - offset }] : []; offset += length; return result; });
     }
     replaceText(target: PresentationNodeTarget, from: number, to: number, text: string, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "replaceText", target, from, to, text }], options); }
+    private markRuns(tx: SlideTransaction, chunkId: string, first: ItemId, length: number, runs: readonly PresentationTextRun[]): void {
+        let offset = 0;
+        for (const run of runs) {
+            for (const [key, value] of Object.entries(run.format)) {
+                tx.op(chunkId, { kind: "mark", key: key as KernelMarkKey, value: value as KernelValue, expand: "after",
+                    context: [{ start: first, length }],
+                    start: presentationItem(first, offset), end: presentationItem(first, offset + run.text.length - 1) });
+            }
+            offset += run.text.length;
+        }
+    }
+    insertRichTextBox(chunkId: string, runs: readonly PresentationTextRun[], geometry: NonNullable<PresentationV3ObjectInput["geometry"]>): Promise<string> {
+        return this.edit(async tx => {
+            if (!Array.isArray(runs) || !runs.length || runs.length > 4096) fail("Invalid clipboard content.");
+            let length = 0;
+            for (const run of runs) {
+                validText(run.text);
+                if (!run.text.length || (length += run.text.length) > 1_000_000) fail("Invalid clipboard text length.");
+                validatePresentationTextFormat(run.format);
+            }
+            await this.ensure(chunkId);
+            const id = this.insert(tx, chunkId, { object: { kind: "text", nodeId: this.id("textbox") }, text: runs.map(run => run.text).join(""), geometry });
+            const first = tx.operations.find(op => op.payload.kind === "text-insert")!.opId;
+            // Include the text end sentinel in causal context so it cannot inherit the last mark.
+            this.markRuns(tx, chunkId, presentationItem(first, 1), length + 1, runs);
+            return id;
+        });
+    }
     private async writeText(tx: SlideTransaction, target: PresentationNodeTarget, from: number, to: number, text: string, format?: PresentationTextFormat, paragraphNodeId?: string, runs?: readonly PresentationTextRun[]): Promise<void> {
         if (runs) {
             if (!Array.isArray(runs) || !runs.length || runs.length > 4096 || runs.map(r => r.text).join("") !== text) fail("Invalid rich text ranges.");
@@ -717,15 +746,7 @@ export class PresentationKernelSession {
             }
         }
         if (inserted && runs) {
-            let offset = 0;
-            for (const run of runs) {
-                for (const [key, value] of Object.entries(run.format)) {
-                    tx.op(target.chunkId, { kind: "mark", key: key as KernelMarkKey, value: value as KernelValue, expand: "after",
-                        context: [{ start: inserted.opId, length: text.length }],
-                        start: presentationItem(inserted.opId, offset), end: presentationItem(inserted.opId, offset + run.text.length - 1) });
-                }
-                offset += run.text.length;
-            }
+            this.markRuns(tx,target.chunkId,inserted.opId,text.length + (ranges.length ? 0 : 1),runs);
             return;
         }
         if (inserted && text && format) for (const [field, value] of Object.entries({ ...format, ...(format.ascii !== undefined ? { hAnsi: format.ascii } : {}), ...(format.underline !== undefined && format.underlineStyle === undefined ? { underlineStyle: format.underline ? "solid" : "none" } : {}), ...(format.underlineStyle !== undefined ? { underline: format.underlineStyle !== null && format.underlineStyle !== "none" } : {}) })) {
@@ -1434,36 +1455,44 @@ export class PresentationKernelSession {
             tx.deleted(chunkId, root.nodeId, true); }, options); }
     reorderSlide(chunkId: string, beforeChunkId?: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId), slides = this.getSlides().filter(s => s.chunkId !== chunkId), index = beforeChunkId ? slides.findIndex(s => s.chunkId === beforeChunkId) : slides.length; if (index < 0)
         fail("Unknown slide reorder target."); tx.set(chunkId, view.descriptor.rootNodeId, "slidePosition", presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position)); }, options); }
-    private readonly copies = new WeakMap<object, { view: SlideChunkView; geometries: ReadonlyMap<string, PresentationGeometry> }>();
+    private readonly clipboardOwner = Symbol();
     captureObjects(sourceChunkId: string, nodeIds: readonly string[]): object {
         const view = this.loadedChunk(sourceChunkId).view, transforms = this.transforms(sourceChunkId), token = {};
-        this.copies.set(token, { view, geometries: new Map(nodeIds.map(id => [id, transforms.geometry(id)])) });
+        if (!nodeIds.length || nodeIds.length > 10000 || nodeIds.some(id => view.nodes.get(id)?.parentId !== view.descriptor.rootNodeId || !view.nodes.get(id)?.properties.object)) fail("Invalid slide object capture.");
+        const p = this.styles.presentation.metadata.presentation;
+        const layout = p.layouts.find(l => l.layoutId === view.descriptor.slide.layoutId);
+        const master = p.masters.find(m => m.masterId === layout?.masterId);
+        const themeClass = p.themes.find(t => t.themeId === master?.themeId)?.cssClass ?? "";
+        objectCaptures.set(token, { owner: this.clipboardOwner, source: this.store, view, themeClass, themeCss: this.styles.themeCss, geometries: new Map(nodeIds.map(id => [id, transforms.geometry(id)])) });
         return token;
     }
     /** Clones current loaded subtrees, including pending CAS references, in one history entry. */
     cloneObjects(sourceChunkId: string, nodeIds: readonly string[], targetChunkId: string, offset: { readonly x: number; readonly y: number }, options: { readonly removeSources?: boolean; readonly snapshot?: object } = {}): Promise<string[]> {
         return this.edit(async tx => {
             if (!Array.isArray(nodeIds) || nodeIds.length === 0 || nodeIds.length > 10000 || !offset || !Number.isFinite(offset.x) || !Number.isFinite(offset.y)) fail("Invalid object clone request.");
-            const snapshot = options.snapshot ? this.copies.get(options.snapshot) ?? fail("Unknown clipboard source.") : undefined;
-            const live = await this.ensure(sourceChunkId), target = await this.ensure(targetChunkId), selected = new Set(nodeIds);
+            const snapshot = options.snapshot ? objectCaptures.get(options.snapshot) ?? fail("Unknown clipboard source.") : undefined;
+            const external = !!snapshot && snapshot.owner !== this.clipboardOwner;
+            if (external && options.removeSources) fail("A different document cannot delete the source objects.");
+            const target = await this.ensure(targetChunkId), selected = new Set(nodeIds);
             if (snapshot && (snapshot.view.chunkId !== sourceChunkId || nodeIds.some(id => !snapshot.geometries.has(id)))) fail("Clipboard selection changed.");
-            if (snapshot && options.removeSources && live.projection !== snapshot.view.projection)
+            if (snapshot && options.removeSources && (await this.ensure(sourceChunkId)).projection !== snapshot.view.projection)
                 throw new DocumentError("RevisionConflict", "The source slide changed after cut.");
-            const source = snapshot?.view ?? live;
+            const source = snapshot?.view ?? await this.ensure(sourceChunkId);
             const roots = [...selected].map(id => source.nodes.get(id) ?? fail("Unknown clone object."));
             for (const root of roots) {
                 if (!root.properties.object || root.parentId !== source.descriptor.rootNodeId) fail("Only top-level slide objects can be cloned.");
             }
+            const transferred = external && snapshot ? await prepareObjectTransfer(snapshot, roots, this.store, validatePresentationMedia, () => this.id("pptclip")) : undefined;
             const remap = new Map<string, string>();
             const collect = (node: SlideNodeView): void => { remap.set(node.nodeId, this.id("copy")); for (const child of node.children) collect(child); };
             roots.forEach(collect);
-            const charts = ((source.records.charts ?? []) as unknown as PresentationMetadata["charts"]).filter(c => remap.has(c.nodeId));
+            const charts = ((source.records.charts ?? []) as unknown as PresentationMetadata["charts"]).filter(c => remap.has(c.nodeId)).map(c => transferred?.charts.get(c.chartId) ?? c);
             for (const chart of charts) { remap.set(chart.chartId, this.id("chart")); remap.set(chart.dataSetId, this.id("chart-data")); }
             const positions = new Map(source.projection.nodes.map(node => [node.nodeId, node.position]));
             const copy = (node: SlideNodeView, parentId: string, position: string): void => {
                 const id = remap.get(node.nodeId)!;
                 tx.create(targetChunkId, id, parentId, position, node.tagName);
-                for (const [field, value] of Object.entries(node.properties)) {
+                for (const [field, value] of Object.entries(transferred?.properties.get(node.nodeId) ?? node.properties)) {
                     if (["tagName", "sourceIdentity", "textStart", "textEnd", "attr:data-node-id", "slide", "slidePosition"].includes(field) || field.startsWith("record:") || field.startsWith("annotation:") || field.startsWith("nativeAnnotation:") || field.startsWith(definitionPrefix) || field.startsWith("reply:")) continue;
                     if (field === "object") {
                         const object = value as unknown as PresentationObject;
@@ -1473,36 +1502,39 @@ export class PresentationKernelSession {
                             for (const key of ["startNodeId", "endNodeId"] as const) {
                                 const bound = copied[key];
                                 if (bound && remap.has(bound)) copied[key] = remap.get(bound)!;
-                                else if (sourceChunkId !== targetChunkId) delete copied[key];
+                                else if (external || sourceChunkId !== targetChunkId) {
+                                    delete copied[key];
+                                    delete copied[key === "startNodeId" ? "startSite" : "endSite"];
+                                }
                             }
                         }
                         tx.set(targetChunkId, id, field, presentationValue(copied));
                     } else tx.set(targetChunkId, id, field, value);
                 }
-                if (node.tagName === "#text") {
+                if (node.tagName === "#text" || node.tagName === "br") {
                     const text = PRESENTATION_TEXT_START + (node.text ?? "") + PRESENTATION_TEXT_END, op = tx.insert(targetChunkId, 0, text);
                     tx.set(targetChunkId, id, "textStart", presentationValue(op.opId));
                     tx.set(targetChunkId, id, "textEnd", presentationValue(presentationItem(op.opId, text.length - 1)));
                     for (const mark of source.projection.marks) {
                         const from = Math.max(node.from ?? 0, mark.from), to = Math.min(node.to ?? 0, mark.to);
-                        if (to > from) tx.op(targetChunkId, { kind: "mark", start: presentationItem(op.opId, from - node.from! + 1), end: presentationItem(op.opId, to - node.from!), key: mark.key, value: mark.value, expand: "after" });
+                        if (to > from) tx.op(targetChunkId, { kind: "mark", context: [{ start: op.opId, length: text.length }], start: presentationItem(op.opId, from - node.from! + 1), end: presentationItem(op.opId, to - node.from!), key: mark.key, value: mark.value, expand: "after" });
                     }
                 }
                 for (const child of node.children) copy(child, id, positions.get(child.nodeId)!);
             };
             let position = target.projection.nodes.filter(n => n.parentId === target.descriptor.rootNodeId && !n.deleted).slice(-1)[0]?.position;
-            const transforms = this.transforms(sourceChunkId);
+            const transforms = snapshot ? undefined : this.transforms(sourceChunkId);
             for (const root of roots) {
                 position = presentationPositionBetween(position);
                 copy(root, target.descriptor.rootNodeId, position);
-                const geometry = snapshot?.geometries.get(root.nodeId) ?? transforms.geometry(root.nodeId), id = remap.get(root.nodeId)!;
+                const geometry = snapshot?.geometries.get(root.nodeId) ?? transforms!.geometry(root.nodeId), id = remap.get(root.nodeId)!;
                 for (const [field, value] of Object.entries({ ...geometry, x: geometry.x + offset.x, y: geometry.y + offset.y })) tx.set(targetChunkId, id, field, value);
             }
             const record = (field: string, values: unknown[]): void => { if (values.length) tx.set(targetChunkId, target.descriptor.rootNodeId, "record:" + field, presentationValue([...(target.records[field] as unknown as unknown[] ?? []), ...values])); };
             record("charts", charts.map(c => ({ ...c, nodeId: remap.get(c.nodeId)!, chartId: remap.get(c.chartId)!, dataSetId: remap.get(c.dataSetId)!, ...(c.titleNodeId ? { titleNodeId: remap.get(c.titleNodeId) } : {}) })));
             const dataIds = new Set(charts.map(c => c.dataSetId));
             record("dataSets", ((source.records.dataSets ?? []) as unknown as PresentationMetadata["dataSets"]).filter(d => dataIds.has(d.dataSetId)).map(d => ({ ...d, dataSetId: remap.get(d.dataSetId)! })));
-            record("hyperlinks", ((source.records.hyperlinks ?? []) as unknown as PresentationMetadata["hyperlinks"]).filter(l => remap.has(l.nodeId)).map(l => ({ ...l, nodeId: remap.get(l.nodeId)! })));
+            record("hyperlinks", ((source.records.hyperlinks ?? []) as unknown as PresentationMetadata["hyperlinks"]).filter(l => remap.has(l.nodeId) && (!external || !l.slideId && !!l.target && /^(?:https?:\/\/|mailto:)/i.test(l.target))).map(l => ({ ...l, nodeId: remap.get(l.nodeId)! })));
             if (options.removeSources) for (const root of roots) tx.deleted(sourceChunkId, root.nodeId, true);
             return roots.map(root => remap.get(root.nodeId)!);
         });

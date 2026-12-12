@@ -9,9 +9,9 @@ import {
   openDocument,
 } from "@doffi/core";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../src/pptx-chunk-codec.js";
-async function create() {
+async function create(documentId = "advanced") {
   const plan = createPresentationChunkPlan(
-    openDocument(createPresentation({ documentId: "advanced" }), { kind: "presentation" }),
+    openDocument(createPresentation({ documentId }), { kind: "presentation" }),
   );
   const store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
@@ -304,5 +304,135 @@ it("reuses one CAS image for background, cropped object and an atomic same-sessi
     expect(second.xml("slides/slide1")).toContain('r="20000"');
   } finally {
     await s.dispose();
+  }
+});
+it("copies a closed document's formatted objects as one edit, deduplicates resources and strictly reopens native output", async () => {
+  const { tinyPng } = await import("../../../tests/tiny-png.js");
+  const first = await create("copy-source"),
+    second = await create("paste-target");
+  const from = first.session,
+    to = second.session,
+    chunk = first.chunkId;
+  const geometry = { x: 35, y: 30, width: 260, height: 100 };
+  const text = await from.insertTextBox(chunk, "来源😀", geometry);
+  await from.formatText({ chunkId: chunk, nodeId: text }, 0, 2, { bold: true, color: "#176B80" });
+  await from.editDefinition(chunk, { kind: "theme", themeId: "theme-default", colors: { accent1: "#EF5223" } });
+  const shape = await from.insertObject(chunk, {
+    object: { kind: "geometry", nodeId: "shape", preset: "roundRect" },
+    geometry,
+  });
+  await from.setAppearance({ chunkId: chunk, nodeId: shape }, { fill: { kind: "solid", color: "theme:accent1" } });
+  const connector = await from.insertObject(chunk, {
+    object: { kind: "connector", nodeId: "bound", routing: "straight" },
+    geometry,
+  });
+  await from.bindConnector(
+    { chunkId: chunk, nodeId: connector },
+    { startNodeId: text, startSite: 0, endNodeId: shape, endSite: 2 },
+  );
+  const image = await from.insertImage(chunk, tinyPng(), "image/png", geometry);
+  const copy = await from.insertImage(chunk, tinyPng(), "image/png", geometry);
+  const table = await from.insertTable(chunk, 2, 2, geometry);
+  await from.setTableCellText({ chunkId: chunk, nodeId: table }, 0, 1, "保留样式");
+  await from.setTableCellProperties({ chunkId: chunk, nodeId: table }, 0, 1, {
+    fill: { kind: "solid", color: "#12A4F9" },
+  });
+  const chart = await from.insertChart(
+    chunk,
+    "column",
+    { categories: ["Jan", "Feb"], series: [{ seriesId: "s", name: "Units", values: [14, 28] }] },
+    geometry,
+  );
+  await from.setChartAppearance(chunk, chart, { title: "Sales", showLabels: true });
+  const ids = [
+    text,
+    shape,
+    connector,
+    image,
+    copy,
+    table,
+    from.getSlide(chunk)!.objects.find((o) => o.kind === "chart")!.nodeId,
+  ];
+  const snapshot = from.captureObjects(chunk, ids);
+  await from.replaceText({ chunkId: chunk, nodeId: text }, 0, 2, "已变");
+  await from.dispose();
+  const original = second.store.putAsset.bind(second.store);
+  let uploads = 0;
+  second.store.putAsset = async (...args) => {
+    uploads++;
+    return original(...args);
+  };
+  const paste = () => to.cloneObjects(chunk, ids, second.chunkId, { x: 17, y: 9 }, { snapshot });
+  try {
+    await expect(to.cloneObjects(chunk, ids, second.chunkId, { x: 17, y: 9 }, { snapshot: {} })).rejects.toThrow();
+    await expect(
+      to.cloneObjects(chunk, ids, second.chunkId, { x: 17, y: 9 }, { snapshot, removeSources: true }),
+    ).rejects.toThrow();
+    const pasted = await paste();
+    const v = to.getSlide(second.chunkId)!;
+    expect(v.objects).toHaveLength(ids.length);
+    expect(v.nodes.get(pasted[0]!)!.text).toBe("来源😀");
+    expect(v.nodes.get(pasted[0]!)!.properties.x).toBe(52);
+    expect(v.nodes.get(pasted[1]!)!.attributes.style).toMatch(/ef5223/i);
+    expect(v.nodes.get(pasted[2]!)!.properties.object).toMatchObject({
+      startNodeId: pasted[0],
+      endNodeId: pasted[1],
+    });
+    expect(v.projection.marks.some((m) => m.key === "bold" && m.value === true)).toBe(true);
+    await to.undo();
+    expect(to.getSlide(second.chunkId)!.objects).toHaveLength(0);
+    await to.redo();
+    await paste();
+    expect(uploads).toBe(1);
+    expect(to.getSlide(second.chunkId)!.objects).toHaveLength(2 * ids.length);
+    await to.flush();
+    const { target, xml } = await reopen(second.store);
+    expect(xml("slides/slide1")).toContain("保留样式");
+    expect(xml("slides/slide1")).toMatch(/12A4F9/i);
+    expect(xml("slides/slide1")).toMatch(/ef5223/i);
+    expect(xml("charts/chart1")).toContain("Sales");
+    // An imported deck stores the image reference on a nested img and
+    // its appearance in stylesheet classes, unlike new in-session objects.
+    const imported = createPresentationKernelSession({
+      actorId: "imported",
+      store: target,
+      clientOptions: { inlineFallback: true },
+    });
+    const receiver = await create("from-native");
+    try {
+      await imported.open();
+      const page = imported.getSlides()[0]!.chunkId;
+      const objects = imported.getSlide(page)!.objects.map((o) => o.nodeId);
+      const transferred = imported.captureObjects(page, objects);
+      await receiver.session.cloneObjects(
+        page,
+        objects,
+        receiver.chunkId,
+        { x: 10, y: 10 },
+        { snapshot: transferred },
+      );
+      await receiver.session.flush();
+      const native = await reopen(receiver.store);
+      expect(native.xml("slides/slide1")).toContain("保留样式");
+      expect(native.xml("slides/slide1")).toMatch(/12A4F9/i);
+      expect(native.xml("slides/slide1")).toMatch(/ef5223/i);
+      expect(native.xml("charts/chart1")).toContain("Sales");
+    } finally {
+      await imported.dispose();
+      await receiver.session.dispose();
+    }
+    const firstReopen = await exportChunkedPackageToPptx(target);
+    const fresh = new InMemoryChunkStore({
+      formatVersion: 2,
+      documentId: "cross-reopen",
+      kind: "presentation",
+      outline: [],
+      chunkIndex: {},
+      assetIndex: {},
+      versionVector: {},
+    });
+    await importPptxToChunkedPackage(firstReopen.bytes, fresh, { documentId: "cross-reopen", mode: "strict" });
+  } finally {
+    await to.dispose();
   }
 });
