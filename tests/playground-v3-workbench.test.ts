@@ -316,10 +316,15 @@ it("creates a local workbook, preserves styled formulas and relative copies, the
     await quickAction(page, "撤销").click(); await workbookAddress(page, "C3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");
     await quickAction(page, "重做").click();
     await workbookAddress(page, "A1:B3"); await workbenchTab(page, "数据"); await page.getByRole("button", { name: "降序", exact: true }).click();
-    await page.getByRole("button",{name:"筛选",exact:true}).click(); await page.getByRole("button", { name: "按活动列筛选", exact: true }).click(); await page.getByRole("button",{name:"清除",exact:true}).click(); await page.getByRole("button", { name: "清除筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "按活动列筛选", exact: true }).click();
+    const sheetXml = (file: Uint8Array) => new TextDecoder().decode(readDocumentZip(file).get("xl/worksheets/sheet1.xml"));
+    expect(sheetXml(await download(page, "XLSX"))).toMatch(/<([\w]+:)?autoFilter\b/);
+    await page.getByRole("button", { name: "清除", exact: true }).click();
     const counts = await page.locator("[data-workbook-v3-editor]").evaluate(element => ({ nodes: element.querySelectorAll("*").length, canvases: element.querySelectorAll("canvas").length, cells: element.querySelectorAll("td,th,[data-row][data-column]").length }));
     expect(counts.nodes).toBeLessThan(100); expect(counts.canvases).toBe(2); expect(counts.cells).toBe(0);
     const bytes = await download(page, "XLSX"), store = new InMemoryWorkbookChunkStore(); await importXlsxToChunkedPackage(bytes, store, { documentId: "workbook-v3" });
+    expect(sheetXml(bytes)).not.toMatch(/<([\w]+:)?autoFilter\b/);
     const session = createWorkbookKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
     try {
       const sheet = session.getStyles().workbook.sheets[0]!; expect(sheet.rowCount).toBeGreaterThan(3); expect(sheet.columnCount).toBeGreaterThan(3);
