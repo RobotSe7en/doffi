@@ -557,12 +557,14 @@ class Exporter {
   }
   private sectionProperties(section: DeepReadonly<DocumentSection>, review = true): string {
     const setup = this.setup(section);
+    const sections = this.snapshot.metadata.sections, previous = review ? sections[sections.indexOf(section)-1] : undefined;
     let out = "<w:sectPr" + (review ? this.nativeMark(section.rootNodeId) : "") + ">";
     for (const [key, kind] of [
       ["headers", "header"],
       ["footers", "footer"],
     ] as const)
       for (const [type, id] of Object.entries(section[key] ?? {})) {
+        if (id && previous?.[key]?.[type as "first"|"even"|"default"] === id) continue;
         const story = id ? this.auxiliary.get(id) : undefined;
         if (!story || story.kind !== kind)
           unsupported("A section auxiliary story cannot be exported.");

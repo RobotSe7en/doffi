@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, PageSetup, WordChunkDescriptor, WordSharedData } from "@doffi/core";
-import { wordPageSetup } from "../word-grid.js";
+import { facingWordPageSetup, wordPageSetup } from "../word-grid.js";
 
 export const WORD_V3_PAGE_GAP = 24;
 export const wordPx = (pt: number): number => pt * 4 / 3;
@@ -78,14 +78,19 @@ export class WordLayoutIndex {
   private readonly sectionGroups = new Map<number, number>();
   private readonly bookmarkBlocks = new Map<string, { readonly chunkId: string; readonly blockId: string }>();
   get draft(): boolean { return this.view.draftWidthPx !== undefined || !!this.view.continuous; }
-  constructor(readonly shared: WordSharedData, readonly view: WordLayoutViewOptions = {}) {
+  private source: WordSharedData;
+  get shared(): WordSharedData { return this.source; }
+  constructor(shared: WordSharedData, readonly view: WordLayoutViewOptions = {}) {
+    this.source = shared;
     if (view.draftWidthPx !== undefined && (!Number.isFinite(view.draftWidthPx) || view.draftWidthPx <= 0)) throw new DocumentError("InvalidOperation", "Invalid draft width.");
     for (const descriptor of shared.chunks) {
       if (descriptor.sectionIndex === undefined) continue;
       const sectionIndex = descriptor.sectionIndex, section = shared.metadata.sections[sectionIndex];
       if (!section) throw new DocumentError("InvalidDocument", "Missing chunk section.");
       let group = this.groups[this.groups.length - 1];
-      if (!group || !this.draft && group.sectionIndex !== sectionIndex) {
+      const extension = shared.sectionStarts?.[sectionIndex];
+      const continuesPrevious = extension?.nodeId && group && this.entries.get(extension.chunkId)?.group === this.groups.length - 1;
+      if (!group || !this.draft && group.sectionIndex !== sectionIndex && !continuesPrevious) {
         const source = wordPageSetup(section, shared.metadata.pageSetup);
         // Both unpaged modes share one vertical flow. Only draft reflows
         // against the viewport. Continuous keeps the document's text width.
@@ -108,6 +113,33 @@ export class WordLayoutIndex {
     this.groupHeights = new Fenwick(this.groups.map((g, i) => this.groupPages.values[i]! * g.pitch));
     this.chunkIds = [...this.entries.keys()];
     for (const target of Object.values(shared.bookmarkTargets ?? {})) this.bookmarkBlocks.set(target.startNodeId, { chunkId: target.chunkId, blockId: target.blockNodeId });
+  }
+  /** Update only changed physical section groups. Prefix trees preserve the
+   * measured height and exact source/block offsets of every other group.
+   * A structural remap or one shared draft flow needs a new index. */
+  updateSections(shared: WordSharedData): readonly string[] | undefined {
+    const previous = this.source.metadata, next = shared.metadata;
+    if (this.draft || previous.sections.length !== next.sections.length ||
+        previous.sections.some((section, i) => section.sectionId !== next.sections[i]?.sectionId)) return;
+    const affected: string[] = [];
+    for (const [index, group] of this.groups.entries()) {
+      const before = previous.sections[group.sectionIndex]!, section = next.sections[group.sectionIndex]!;
+      const changesInside = shared.sectionStarts?.some((start, i) => start.nodeId && previous.sections[i] !== next.sections[i] &&
+        this.entries.get(start.chunkId)?.group === index);
+      if (before === section && !changesInside && previous.pageSetup === next.pageSetup) continue;
+      group.setup = wordPageSetup(section, next.pageSetup);
+      group.pitch = wordPx(group.setup.height) + WORD_V3_PAGE_GAP;
+      const pages = Math.max(1, Math.ceil((group.heights.total() - .001) / group.pitch));
+      this.groupPages.set(index, pages);
+      this.groupHeights.set(index, pages * group.pitch);
+      for (const entry of group.entries) {
+        entry.metrics = { ...entry.metrics, estimated: true };
+        affected.push(entry.descriptor.chunkId);
+      }
+    }
+    this.source = shared;
+    if (affected.length) this.metricsVersion++;
+    return affected;
   }
   private entry(id: string): Entry { const value = this.entries.get(id); if (!value) throw new DocumentError("InvalidOperation", "Unknown body chunk."); return value; }
   hasChunk(id: string): boolean { return this.entries.has(id); }
@@ -164,7 +196,20 @@ export class WordLayoutIndex {
       if (top + height > start + 0.001) slices.push({ chunkId: e.descriptor.chunkId, offsetPx: Math.max(0, start - top), topPx: Math.max(0, top - start), heightPx: Math.min(end, top + height) - Math.max(start, top) });
       top += height; local++;
     }
-    return { pageIndex, sectionIndex: g.sectionIndex, sectionPageIndex, setup: g.setup, rect: { x: 0, y, width: wordPx(g.setup.width), height: wordPx(g.setup.height) }, chunkSlices: slices, hasHeader: Boolean(section.headers), hasFooter: Boolean(section.footers) };
+    let at = g.sectionIndex, within = sectionPageIndex;
+    if (!this.draft) for (const [index, boundary] of this.shared.sectionStarts?.entries() ?? []) {
+      if (!boundary.nodeId) continue;
+      const entry = this.entries.get(boundary.chunkId);
+      if (entry?.group !== groupIndex) continue;
+      const block = entry.blocks.get(boundary.nodeId);
+      if (!block) continue;
+      const first = this.firstPageForChunk(boundary.chunkId) + block.startPage;
+      if (first <= pageIndex) { at = index; within = pageIndex-first; }
+    }
+    const active = this.shared.metadata.sections[at] ?? section;
+    const setup = facingWordPageSetup(at === g.sectionIndex ? g.setup : wordPageSetup(active,this.shared.metadata.pageSetup),
+      pageIndex, !this.draft && !!this.shared.metadata.word?.mirrorMargins);
+    return { pageIndex, sectionIndex: at, sectionPageIndex: within, setup, rect: { x: 0, y, width: wordPx(setup.width), height: wordPx(setup.height) }, chunkSlices: slices, hasHeader: Boolean(active.headers), hasFooter: Boolean(active.footers) };
   }
   updateChunkMetrics(chunkId: string, metrics: WordChunkMetrics, viewportTopPx?: number): { readonly scrollDeltaPx: number } {
     if (!Number.isFinite(metrics.heightPx) || metrics.heightPx < 0 || !Number.isInteger(metrics.pageCount) || metrics.pageCount < 0) throw new DocumentError("InvalidOperation", "Invalid chunk metrics.");

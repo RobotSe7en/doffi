@@ -1,5 +1,5 @@
 import { officeFontSegments } from "./font-scripts.js";
-import type { ContentDocumentModel, DeepReadonly, WordTextStyle } from "@doffi/core";
+import type { WordEquationValue, ContentDocumentModel, DeepReadonly, WordTextStyle } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
@@ -12,21 +12,32 @@ export function composeWordMath(
   limits: Readonly<RenderLimits>,
   defaultFont: (stack: string) => string,
 ): void {
-  let count = document.querySelectorAll("*").length;
+  drawEquations(document,document,model.snapshot().metadata.word?.equations??[],limits.maxNodes,defaultFont);
+}
+/** Same MathML projection as the measured page. A dialog owns only this
+ * preview container and cannot cause a document reflow or mutate source. */
+export function previewWordEquation(host:HTMLElement,equation:DeepReadonly<WordEquationValue>):void{
+  const source=host.ownerDocument.createElement("span");
+  source.dataset.nodeId=equation.nodeId;
+  host.replaceChildren(source);
+  drawEquations(host.ownerDocument,host,[equation],10000,font=>font);
+}
+function drawEquations(document:Document,root:ParentNode,equations:readonly DeepReadonly<WordEquationValue>[],maxNodes:number,defaultFont:(stack:string)=>string) {
+  let count = root.querySelectorAll("*").length;
   const make = (
     name: string,
     children: readonly Element[] = [],
     attributes: Readonly<Record<string, string>> = {},
   ): Element => {
-    if (++count > limits.maxNodes)
+    if (++count > maxNodes)
       throw new DocumentError("ResourceLimitExceeded", "Math rendering exceeds its node budget.");
     const element = document.createElementNS(NS, name);
     for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
     element.append(...children);
     return element;
   };
-  for (const equation of model.snapshot().metadata.word?.equations ?? []) {
-    const source = document.querySelector<HTMLElement>(
+  for (const equation of equations) {
+    const source = root.querySelector<HTMLElement>(
       '[data-node-id="' + CSS.escape(equation.nodeId) + '"]',
     );
     if (!source) continue;

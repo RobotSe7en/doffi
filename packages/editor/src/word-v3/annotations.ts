@@ -24,6 +24,7 @@ export class WordV3Annotations {
   private readonly markerEntries: Marker[] = [];
   private selected: string | undefined;
   private creating = false;
+  private objectId: string | undefined;
   private signature = "";
   private disposed = false;
   private generation = 0;
@@ -66,9 +67,10 @@ export class WordV3Annotations {
     while (current.replyTo && !seen.has(current.annotationId)) { seen.add(current.annotationId); const parent = all.find(a => a.annotationId === current.replyTo); if (!parent) break; current = parent; }
     return current.annotationId;
   }
-  async create(body: string): Promise<string> {
+  async create(body: string, objectId?:string): Promise<string> {
     if (!this.editable()) throw new DocumentError("InvalidOperation", "Comments need edit mode.");
     return this.run(async () => {
+      if (objectId) return this.session.addAnnotation({kind:"node-item",nodeId:objectId},body);
       const range = this.selection.ordered();
       if (!range || range[0].chunkId !== range[1].chunkId || range[0].nodeId !== range[1].nodeId) throw new DocumentError("InvalidOperation", "Select a caret or text in one paragraph to create a comment.");
       const parts = await this.selection.parts();
@@ -85,7 +87,7 @@ export class WordV3Annotations {
       return (this.session as ThreadSession).addAnnotation(annotation.anchor, body, { replyTo: annotationId });
     });
   }
-  openComposer(): void { if (!this.editable() || this.disposed) return; this.generation++; this.selected = undefined; this.creating = true; this.signature = ""; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
+  openComposer(objectId?:string): void { if (!this.editable() || this.disposed) return; this.objectId=objectId; this.generation++; this.selected = undefined; this.creating = true; this.signature = ""; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
   async open(annotationId: string): Promise<void> {
     const all = this.annotations(), annotation = all.find(value => value.annotationId === annotationId);
     if (!annotation) throw new DocumentError("InvalidOperation", "The comment is unavailable.");
@@ -104,10 +106,10 @@ export class WordV3Annotations {
     if (nodeId) await this.canvas.jumpToNode(nodeId, annotation.chunkId);
     this.renderThread(); this.paint();
   }
-  close(): void { this.generation++; this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
+  close(): void { this.objectId=undefined; this.generation++; this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
   private async submitBody(): Promise<void> {
     if (!this.composer.value.trim()) return;
-    const body = this.composer.value, id = this.creating ? await this.create(body) : this.selected ? await this.reply(this.selected, body) : undefined;
+    const body = this.composer.value, id = this.creating ? await this.create(body,this.objectId) : this.selected ? await this.reply(this.selected, body) : undefined;
     if (id) { this.composer.value = ""; this.creating = false; this.selected ??= id; this.signature = ""; this.renderStructure(); }
   }
   private bodyText(bodyNodeId: string | undefined): string {
@@ -124,7 +126,7 @@ export class WordV3Annotations {
     const signature = JSON.stringify([this.creating, messages]);
     if (signature !== this.signature) {
       this.signature = signature; this.messages.replaceChildren();
-      if (this.creating) this.messages.textContent = "在所选文字上新建批注";
+      if (this.creating) this.messages.textContent = this.objectId?"在所选对象上新建批注":"在所选文字上新建批注";
       for (const value of messages) { const message = this.element.ownerDocument.createElement("p"); message.dataset.wordV3AnnotationMessage = value.id; message.textContent = (value.reply ? "回复：" : "") + value.body; this.messages.append(message); }
     }
     this.composer.hidden = !this.editable(); this.submit.hidden = !this.editable(); this.resolve.hidden = !this.editable() || !selected;

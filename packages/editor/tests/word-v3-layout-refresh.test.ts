@@ -105,3 +105,62 @@ it("keeps freshly painted PAGE labels when editing an unpinned page", async () =
     expect(result).toEqual({ inserted: "3", edited: "3", pinned: "3", readonly: "3", samePage: true });
   } finally { await harness.close(); }
 }, 20000);
+
+it("keeps the native caret when a continuous band receives earlier chunks after switching from print view", async()=>{
+  const harness=await createWordV3EditorBrowser();
+  try{
+    const result=await harness.page.evaluate(async data=>{
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"long-caret",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      await session.open();
+      const errors:string[]=[];
+      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(e:Error)=>errors.push(e.message)});
+      const canvas=editor.canvas,stage=canvas.stage as HTMLElement;
+      try {
+        await editor.ready;
+        await canvas.jumpToNode("p80");await editor.idle();
+        const point={chunkId:"s0.c4",nodeId:"p80",offset:1};
+        stage.focus();editor.selection.set(point);editor.input.restore();editor.input.capture();
+        await editor.setLayoutMode("continuous");await editor.idle();
+        await canvas.jumpToNode("p89");await editor.idle();
+        // p80 can span a band boundary. Lease and retain the actual caret
+        // fragment instead of assuming the first duplicate is active.
+        editor.selection.set(point);editor.input.restore();
+        if(!editor.input.capture())throw new Error("No native caret before reflow");
+        const native=(stage.getRootNode() as ShadowRoot&{getSelection():Selection}).getSelection();
+        const original=native.anchorNode;
+        const mounted=original?.parentElement?.closest('[data-node-id="p80"]');
+        await canvas.jumpToNode("p45");
+        for(const chunkId of canvas.layout.chunkIds)await canvas.measurePool.request(chunkId,"viewport");
+        await canvas.syncViewport();await editor.idle();
+        return {caret:!!original&&original===native.anchorNode&&!!mounted?.contains(original),focus:editor.selection.range.focus.nodeId,
+          prefix:!!stage.querySelector('[data-word-source-node="p45"]'),dom:stage.getRootNode() instanceof ShadowRoot?canvas.element.shadowRoot.querySelectorAll("*").length:Infinity,errors};
+      }finally{await editor.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(90)));
+    expect(result).toMatchObject({caret:true,focus:"p80",prefix:true,errors:[]});
+    expect(result.dom).toBeLessThan(8000);
+  }finally{await harness.close();}
+},20000);
+
+it("returns clean projections from retired layout pools while keeping history for edited blocks",async()=>{
+  const harness=await createWordV3EditorBrowser();
+  try{
+    const result=await harness.page.evaluate(async data=>{
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"outgoing",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      await session.open();
+      const canvas=new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"),session,{background:false,fonts:w.wordV3Fonts});
+      try{
+        await canvas.ready;
+        for (const id of canvas.layout.chunkIds.slice(12,24)) await canvas.measurePool.request(id,"background");
+        const before=session.loadedChunkIds.length;
+        await session.insertText("p300",0,"测");
+        await canvas.setLayoutMode("continuous");await session.idle();
+        const released=!session.getChunk("s0.c20"),preserved=session.getChunk("s0.c15")?.nodes.get("p300")?.text?.startsWith("测");
+        await canvas.setLayoutMode("pages");await session.idle();
+        const undo=await session.undo();
+        return {before,released,preserved,undo,original:session.getChunk("s0.c15")?.nodes.get("p300")?.text?.startsWith("中文")};
+      }finally{canvas.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(480)));
+    expect(result.before).toBeGreaterThan(12);
+    expect(result).toMatchObject({released:true,preserved:true,undo:true,original:true});
+  }finally{await harness.close();}
+},20000);

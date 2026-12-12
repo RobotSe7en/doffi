@@ -1,3 +1,4 @@
+import { clipboardRasterTypes } from "./clipboard-images.js";
 import { WordV3LivePreview } from "./live-preview.js";
 import { DocumentError } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
@@ -205,7 +206,14 @@ export class WordV3Editor {
       if (node?.text === "") { const span = element.ownerDocument.createElement("span"); span.dataset.wordSourceNode = node.nodeId; span.dataset.wordFrom = "0"; span.dataset.wordTo = "0"; span.append(element.ownerDocument.createTextNode("")); element.append(span); }
     }
   }
-  private paint(): void { if (!this.disposed) { paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); this.annotations.paint(); this.review.paint(); this.emitState(); } }
+  private overlay:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined;
+  setSelectionOverlay(painter:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined):void {this.overlay=painter;}
+  repaintSelection():void {
+    if(this.disposed)return;
+    paintWordV3Selection(this.canvas.stage,this.selection,this.selectionLayer,this.canvas.element);
+    if(this.overlay)this.overlay(this.selectionLayer.getContext("2d")!,this.canvas.element);
+  }
+  private paint(): void { if (!this.disposed) { this.repaintSelection(); this.annotations.paint(); this.review.paint(); this.emitState(); } }
   private paintStructure(decorated = false): void {
     if (this.disposed) return;
     this.structureDirty = false; if (!decorated) this.decorate(); this.releaseUnusedMedia(); this.collaboration.render(); this.annotations.renderStructure(); this.review.renderStructure(); this.paintTableHandles();
@@ -351,11 +359,17 @@ export class WordV3Editor {
       const clipboard = this.canvas.element.ownerDocument.defaultView!.navigator.clipboard;
       if (clipboard?.read) {
         const items = await clipboard.read();
-        for (const item of items) for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
+        const images:Blob[]=[];
+        for (const item of items) {
+          const raster=mode!=="plainText" && item.types.find(type=>clipboardRasterTypes.includes(type));
+          if(raster) {const image=await item.getType(raster);images.push(image);bytes+=image.size;}
+          for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
           const blob = await item.getType(type); bytes += blob.size;
           if (bytes > 64 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
           data = { ...data, [type === "text/html" ? "html" : "text"]: await blob.text() };
+          }
         }
+        if(images.length) data={...data,images};
       }
     } catch (error) { if (error instanceof DocumentError) { check(); throw error; } }
     check();

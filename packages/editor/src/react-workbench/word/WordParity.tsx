@@ -1,8 +1,10 @@
+import {DrawingAlignMenu,DrawingRotateMenu} from "./WordDrawingActions.js";
+import { WordBreaksMenu, PageSettingsDialog } from "./WordPageSetup.js";
 import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { TablePropertiesDialog, TableFormulaDialog, wordTableSpecs } from "./WordAdvancedTable.js";
 import { DocumentError, wordCssMarks } from "@doffi/core";
 import type { WordFormat, WordNodeView } from "@doffi/core";
 import { mountVirtualizedWordCanvas, formatWordDatePicture } from "@doffi/render";
@@ -33,11 +35,11 @@ async function insertField(r: WordWorkbenchRuntime, instruction: string, result 
 export const wordParityCommandIds: Readonly<Record<string, string>> = {
   wordThemeMenu: "theme", wordColorSchemeMenu: "theme-colors", wordFontSchemeMenu: "theme-fonts", wordParaSpacingMenu: "paragraph-spacing",
   "w:groupDrawings":"group-drawings", "w:bringForward":"drawing-forward", "w:sendBackward":"drawing-backward",
-  wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-properties",
+  wordWrapMenu:"drawing-properties", wordRotateMenu:"drawing-rotate",wordAlignMenu:"drawing-align",
   "w:selectionPane":"selection-pane", "wordShapeMenu":"shape-gallery", "w:drawingSettings":"drawing-properties",
   "w:editHeader":"edit-header", "w:editFooter":"edit-footer",
   "w:pageBorders": "page-borders", wordPageColorMenu: "page-color", "w:pageSettings": "page-settings",
-  wordMarginsMenu: "page-margins", wordOrientationMenu: "page-orientation", wordPageSizeMenu: "page-size", wordColumnsMenu: "page-columns",
+  wordBreaksMenu: "word-breaks", wordMarginsMenu: "page-margins", wordOrientationMenu: "page-orientation", wordPageSizeMenu: "page-size", wordColumnsMenu: "page-columns",
   wordLineNumbersMenu: "line-numbers", wordHyphenationMenu: "hyphenation", "w:symbols": "symbols", "w:ruby": "ruby", "w:dropCap": "drop-cap",
   "w:wordArt": "word-art", "w:insertField": "insert-field", "w:insertDateTime": "insert-date-time", "w:docProperties": "document-properties",
   "w:citations": "citations", "w:insertCitation": "insert-citation", "w:bibliography": "insert-bibliography", wordBibStyleMenu: "bibliography-style",
@@ -63,7 +65,7 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     ...(["resolve","delete"] as const).map((action,index)=>({id:action+"-comment",label:index?"删除":"解决",enabled:()=>e.canComment&&r.state.counts.annotations>0,run:()=>e.run(async()=>{const id=e.annotations.selectedAnnotationId??e.session.getAnnotations()[0]?.annotationId;if(!id)throw new DocumentError("InvalidOperation","请选择批注。");if(action==="resolve")await e.session.resolveAnnotation(id);else await e.session.removeAnnotation(id);})})),
     {id:"paragraph-sort",label:"排序",editing:true,enabled:selected,run:()=>r.openDialog("paragraph-sort")},
     {id:"compare-documents",label:"比较",editing:true,run:()=>r.openDialog("compare-documents")},
-    {id:"selection-pane",label:"选择窗格",active:()=>r.selectionPaneVisible,run:async()=>{await e.session.readDrawings();r.selectionPaneVisible=!r.selectionPaneVisible;r.refresh();}},
+    {id:"selection-pane",label:"选择窗格",active:()=>r.selectionPaneVisible,run:async()=>{await e.session.prepareDrawingDirectory();r.selectionPaneVisible=!r.selectionPaneVisible;r.refresh();}},
     {id:"shape-gallery",label:"形状",editing:true,enabled:selected,run:()=>r.openDialog("shape-gallery")},
     { id:"duplicate-drawings", label:"复制对象", editing:true, enabled:()=>r.selectedDrawingIds.length>0,
       run:async()=>{ const paste = await e.session.copyDrawings(r.drawing.selectedRoots()); r.drawing.select(await paste()); } },
@@ -93,14 +95,10 @@ export function wordParitySpecs(r: WordWorkbenchRuntime): readonly WorkbenchComm
     {id:"drawing-properties",label:"对象布局",editing:true,enabled:()=>r.selectedDrawingIds.length>0,run:()=>r.openDialog("drawing-properties")},
     {id:"text-to-table",label:"将文字转换成表格…",editing:true,enabled:selected,run:()=>r.openDialog("text-to-table")},
     {id:"table-to-text-dialog",label:"转换为文本",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-to-text")},
-    {id:"draw-table",label:"绘制表格",editing:true,enabled:selected,active:()=>r.drawTableActive,run:()=>{r.drawTableActive=!r.drawTableActive;if(r.drawTableActive)e.canvas.stage.focus({preventScroll:true});r.refresh();}},
-    {id:"table-properties",label:"属性",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-properties")},
-    {id:"table-sort",label:"排序",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-sort")},
-    {id:"table-autofit",label:"自动调整",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("table-properties")},
-    {id:"table-formula",label:"公式",editing:true,enabled:()=>!!r.state.inTable,run:()=>r.openDialog("insert-field")},
-    ...(["delete","split-table","distribute-rows","distribute-columns","to-text","repeat-header"] as const).map((action,index)=>({id:"table-"+action,label:["删除表格","拆分表格","分布行","分布列","转换为文本","重复标题行"][index]!,editing:true,enabled:()=>!!r.state.inTable,run:()=>e.run(async()=>{const cell=r.state.inTable;if(!cell)throw new DocumentError("InvalidOperation","请先选择表格单元格。");const target={chunkId:cell.chunkId,nodeId:cell.tableId};if(action==="delete")await e.session.removeNode(target);else if(action==="split-table")await e.session.splitTable(target,cell.row);else if(action==="distribute-rows")await e.session.distributeTableRows(target);else if(action==="distribute-columns")await e.session.distributeTableColumns(target);else if(action==="to-text")await e.session.tableToText(target);else{const table=e.session.getChunk(cell.chunkId)!.nodes.get(cell.tableId)!,row=wordV3TableCells(table).rows[cell.row]!;await e.session.formatNode({chunkId:cell.chunkId,nodeId:row.nodeId},{"--word-row-repeat-header":"1"});}})})),
+    ...wordTableSpecs(r),
     ...WORD_STYLE_SETS.map(preset => ({id:"word-style-set:"+preset.id,label:preset.label,editing:true,run:()=>e.run(()=>e.session.applyStyleSet({styles:[{styleId:"Normal",kind:"paragraph",name:"正文",default:true,font:{"font-family":preset.bodyFont},paragraph:{"line-height":preset.lineHeight,"margin-bottom":preset.spaceAfter}},...[1,2,3,4,5,6].map(level=>({styleId:"Heading"+level,kind:"paragraph" as const,name:"标题 "+level,outlineLevel:level-1,font:{"font-family":preset.headingFont,color:preset.headingColor,...(preset.headingItalic?{"font-style":"italic"}:{}),...(preset.headingUppercase?{"text-transform":"uppercase"}:{})},paragraph:{"margin-bottom":preset.spaceAfter}}))]}))})),
     ...[["text-effects", "文本效果"], ["enclosed", "带圈字符"], ["east-asian", "中文版式"], ["theme", "主题"], ["theme-colors", "主题颜色"], ["theme-fonts", "主题字体"], ["paragraph-spacing", "段落间距"], ["page-borders", "页面边框"], ["page-color", "页面颜色"], ["page-settings", "页面设置"], ["symbols", "高级符号"], ["ruby", "拼音指南"], ["drop-cap", "首字下沉"], ["word-art", "艺术字"], ["insert-field", "插入域"], ["document-properties", "文档属性"], ["citations", "引文"], ["insert-citation", "插入引文"], ["bibliography-style", "书目样式"], ["mark-index", "标记条目"], ["mark-toa", "标记引文"], ["template-settings", "文档模板"], ["cover-page", "封面"], ["quick-parts", "文档部件"]].map(([id,label]) => dialog(id!,label!)),
+    {id:"word-breaks",label:"分隔符",editing:true,enabled:selected,run:()=>e.commands.insertPageBreak()},
     ...[["page-margins", "页边距"], ["page-orientation", "方向"], ["page-size", "纸张大小"], ["page-columns", "分栏"], ["line-numbers", "行号"]].map(([id,label]) => dialog(id!,label!,"page-settings")),
     { id: "hyphenation", label: "自动断字", editing: true, active: () => !!e.session.getStyles().word.metadata.word?.automaticHyphenation, run: () => e.run(() => e.session.setWordOptions({ automaticHyphenation: !e.session.getStyles().word.metadata.word?.automaticHyphenation })) },
     {id:"insert-date-time",label:"日期和时间",editing:true,enabled:selected,run:()=>r.openDialog("date-time")},
@@ -142,6 +140,7 @@ export function WordParityDialogs({ runtime: r }: { readonly runtime: WordWorkbe
     case "shape-gallery": return <ShapeGalleryDialog runtime={r} />;
     case "drawing-properties": return <DrawingPropertiesDialog runtime={r} />;
     case "text-to-table": case "table-to-text": return <TableConversionDialog key={r.dialog} runtime={r} toTable={r.dialog === "text-to-table"} />;
+    case "table-formula": return <TableFormulaDialog runtime={r} />;
     case "table-properties": return <TablePropertiesDialog runtime={r} />;
     case "table-sort": return <TableSortDialog runtime={r} />;
     case "cover-page": return <CoverPageDialog runtime={r} />;
@@ -165,15 +164,6 @@ function PageBordersDialog({ runtime: r }: { readonly runtime: WordWorkbenchRunt
 function PageColorDialog({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
   const [color,setColor] = useState("#" + (r.editor.session.getStyles().word.metadata.word?.pageBackground?.color ?? "ffffff")), [none,setNone] = useState(false);
   return <WordDialogFrame runtime={r} slot="page-color" title="页面颜色" onSubmit={() => r.editor.session.setWordOptions({ pageBackground: none ? null : { color: color.slice(1) } })}><WordField label="页面颜色" type="color" value={color} onChange={setColor}/><WordFlag label="无颜色" checked={none} onChange={setNone}/></WordDialogFrame>;
-}
-function PageSettingsDialog({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
-  const section = wordParitySection(r), setup = section.pageSetup ?? r.editor.session.getStyles().word.metadata.pageSetup;
-  const [width,setWidth] = useState(String(setup.width)), [height,setHeight] = useState(String(setup.height)), [margins,setMargins] = useState({top:String(setup.margins.top),right:String(setup.margins.right),bottom:String(setup.margins.bottom),left:String(setup.margins.left)}), [columns,setColumns] = useState(String(section.columns?.count ?? 1)), [gap,setGap] = useState(String(section.columns?.gap ?? 24)), [vertical,setVertical] = useState(section.verticalAlign ?? "top"), [lineNumbers,setLineNumbers] = useState(!!section.lineNumbers);
-  return <WordDialogFrame runtime={r} slot="page-settings" title="页面设置" onSubmit={() => r.editor.session.setWordSection(section.sectionId, { pageSetup: { ...setup,width:Number(width),height:Number(height),margins:Object.fromEntries(Object.entries(margins).map(([key,value])=>[key,Number(value)])) as typeof setup.margins }, columns:{count:Number(columns),gap:Number(gap)},verticalAlign:vertical,lineNumbers:lineNumbers ? {start:1,countBy:1,distance:18,restart:"newPage"}:null })} tabs={[
-    {label:"页边距",content:<>{(["top","bottom","left","right"] as const).map((key,index)=><WordField key={key} label={["上边距","下边距","左边距","右边距"][index]!+" (pt)"} type="number" min={0} value={margins[key]} onChange={value=>setMargins({...margins,[key]:value})}/>)}</>},
-    {label:"纸张",content:<><WordField label="纸张宽度 (pt)" type="number" min={1} value={width} onChange={setWidth}/><WordField label="纸张高度 (pt)" type="number" min={1} value={height} onChange={setHeight}/><button type="button" onClick={()=>{setWidth(height);setHeight(width);}}>切换横向／纵向</button></>},
-    {label:"版式",content:<><WordField label="分栏数量" type="number" min={1} max={12} value={columns} onChange={setColumns}/><WordField label="栏间距 (pt)" type="number" min={0} value={gap} onChange={setGap}/><WordField label="页面垂直对齐" value={vertical} onChange={value=>setVertical(value as typeof vertical)}>{wordOptions([["top","顶端"],["center","居中"],["both","两端对齐"],["bottom","底端"]])}</WordField><WordFlag label="显示行号" checked={lineNumbers} onChange={setLineNumbers}/></>},
-  ]}/>;
 }
 function SymbolDialog({ runtime:r }: {readonly runtime:WordWorkbenchRuntime}):ReactElement {
   const [value,setValue] = useState("★");
@@ -248,16 +238,6 @@ function CoverPageDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):Re
  return <WordDialogFrame runtime={r} slot="cover-page" title="内置封面页库" submitLabel="插入封面" onSubmit={()=>r.editor.session.insertCoverPage({title,subtitle,author,date,style})} extraFooterButtons={[{label:"删除当前封面",run:async()=>{await r.run(()=>r.editor.session.removeCoverPage());r.closeDialog("cover-page");}}]}><WordField label="封面样式" value={style} onChange={value=>setStyle(value as typeof style)}>{wordOptions([["austin","奥斯汀"],["banded","带状"],["facet","运动型"],["grid","网格"],["integral","积分"],["slice","切片"]])}</WordField><WordField label="封面文档标题" value={title} onChange={setTitle} required/><WordField label="封面副标题" value={subtitle} onChange={setSubtitle}/><WordField label="封面作者" value={author} onChange={setAuthor}/><WordField label="封面日期" value={date} onChange={setDate}/></WordDialogFrame>;
 }
 
-function TablePropertiesDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
- const cell=r.state.inTable!,view=r.editor.session.getChunk(cell.chunkId)!,table=view.nodes.get(cell.tableId)!,node=view.nodes.get(cell.cellNodeId)!,grid=wordV3TableCells(table),row=grid.rows[cell.row]!,properties=(n:typeof node,key:string,fallback:string):string=>String(n.properties["css:"+key]??fallback);
- const [layout,setLayout]=useState(properties(table,"table-layout","fixed")),[width,setWidth]=useState(properties(table,"width","100%")),[align,setAlign]=useState(properties(node,"vertical-align","top")),[direction,setDirection]=useState(String(node.attributes["data-word-text-direction"]??properties(node,"--word-cell-text-direction","lrTb"))),[height,setHeight]=useState(properties(row,"height","")),[tab,setTab]=useState(0);
- return <WordDialogFrame runtime={r} slot="table-properties" title="表格属性" activeTab={tab} onTabChange={setTab} onSubmit={async()=>{const session=r.editor.session;await session.formatNodes([{target:{chunkId:cell.chunkId,nodeId:table.nodeId},properties:{"table-layout":layout,width}},{target:{chunkId:cell.chunkId,nodeId:node.nodeId},properties:{"vertical-align":align,"--word-cell-text-direction":direction}},{target:{chunkId:cell.chunkId,nodeId:row.nodeId},properties:{height:height||null}}]);}} tabs={[
- {label:"表格",content:<div role="region" aria-label="表格设置"><WordField label="表格布局算法" value={layout} onChange={setLayout}>{wordOptions([["fixed","固定列宽"],["auto","根据内容自动调整"]])}</WordField><WordField label="表格宽度" value={width} onChange={setWidth}/></div>},
- {label:"行",content:<WordField label="行高" value={height} onChange={setHeight}/>},
- {label:"列",content:<p>选中列数：{grid.columns}。使用“分布列”将当前表格的列调整为等宽。</p>},
- {label:"单元格",content:<div role="region" aria-label="表格设置"><WordField label="单元格垂直对齐" value={align} onChange={setAlign}>{wordOptions([["top","顶端"],["middle","居中"],["bottom","底端"]])}</WordField><WordField label="单元格文字方向" value={direction} onChange={setDirection}>{wordOptions([["lrTb","横排"],["tbRl","垂直从右到左"],["btLr","垂直从左到右"]])}</WordField><div role="group" aria-label="单元格九宫格对齐">{["top","middle","bottom"].flatMap(vertical=>["left","center","right"].map(horizontal=><button key={vertical+horizontal} type="button" aria-label={vertical+" "+horizontal} onClick={()=>void r.run(()=>r.editor.session.formatNode({chunkId:cell.chunkId,nodeId:cell.cellNodeId},{"vertical-align":vertical,"text-align":horizontal})).catch(error=>r.report(error))}>{vertical+" "+horizontal}</button>))}</div></div>},
- ]}/>;
-}
 function TableSortDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
  const [column,setColumn]=useState("1"),[descending,setDescending]=useState(false),[numeric,setNumeric]=useState(false),[header,setHeader]=useState(true),cell=r.state.inTable!;
  return <WordDialogFrame runtime={r} slot="table-sort" title="排序" onSubmit={()=>r.editor.session.sortTable({chunkId:cell.chunkId,nodeId:cell.tableId},Number(column)-1,{descending,numeric,header})}><WordField label="排序列" type="number" min={1} value={column} onChange={setColumn}/><WordFlag label="降序" checked={descending} onChange={setDescending}/><WordFlag label="按数字排序" checked={numeric} onChange={setNumeric}/><WordFlag label="包含标题行" checked={header} onChange={setHeader}/></WordDialogFrame>;
@@ -278,6 +258,9 @@ function ParagraphSortDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}
 export function wordParityCatalogControl(r:WordWorkbenchRuntime,id:string,label:string,icon:OfficeIconName,large:boolean):ReactElement|undefined {
  const section=wordParitySection(r),setup=section.pageSetup??r.editor.session.getStyles().word.metadata.pageSetup;
  const update=(changes:Parameters<typeof r.editor.session.setWordSection>[1]):Promise<void>=>r.run(()=>r.editor.session.setWordSection(section.sectionId,changes));
+ if(id==="wordRotateMenu")return <DrawingRotateMenu runtime={r} icon={icon} label={label} large={large}/>;
+ if(id==="wordAlignMenu")return <DrawingAlignMenu runtime={r} icon={icon} label={label} large={large}/>;
+ if(id==="wordBreaksMenu")return <WordBreaksMenu runtime={r} icon={icon} label={label} large={large}/>;
  if(id==="wordPageColorMenu")return <span className="wb-word-page-color-menu"><OfficeColorMenu label={label} commandId="page-color" fill value={"#"+(r.editor.session.getStyles().word.metadata.word?.pageBackground?.color??"ffffff")} disabled={!r.editor.editable} themeColors={r.state.selection?.themeColors??[]} apply={color=>r.run(()=>r.editor.session.setWordOptions({pageBackground:color==="none"||color==="auto"?null:{color:color.replace(/^#/,"")}}))} onError={error=>r.report(error)}/></span>;
  if(id==="wordMarginsMenu")return <WordMenuButton label={label} icon={icon} large={large} runtime={r} commandId="page-margins" items={()=>[["普通",72],["窄",36],["适中",54],["宽",108]].map(([name,margin])=>({label:String(name),run:()=>update({pageSetup:{...setup,margins:{top:Number(margin),right:Number(margin),bottom:Number(margin),left:Number(margin)}}})}))}/>;
  if(id==="wordOrientationMenu")return <WordMenuButton label={label} icon={icon} large={large} runtime={r} commandId="page-orientation" items={()=>["纵向","横向"].map((name,index)=>({label:name,run:()=>update({pageSetup:{...setup,width:index?Math.max(setup.width,setup.height):Math.min(setup.width,setup.height),height:index?Math.min(setup.width,setup.height):Math.max(setup.width,setup.height)}})}))}/>;

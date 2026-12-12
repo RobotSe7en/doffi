@@ -1,3 +1,8 @@
+import { editedChart, equationValue, type EquationInput, type WordEquationValue, type EditableChart } from "./rich-objects.js";
+import { hasWordObject, routedConnections } from "./drawing-connections.js";
+import { type WordWatermark, watermarkFrame, storyEmbeds, firstStoryParagraph, resolveSection, storyUsers, type PageStoryOptions, type PageNumberOptions, type PageStory } from "./page-stories.js";
+import { sectionIndexAt } from "./section-runs.js";
+import { drawingEntries, type DrawingEntry } from "./drawing-directory.js";
 import { ReviewIndex } from "../kernel/review-index.js";
 import { drawingGroup, fixedDrawing, groupSource, ungroupedGeometry } from "./drawing-groups.js";
 import type { WordDrawingMeasurements } from "./drawing-groups.js";
@@ -47,7 +52,7 @@ import { wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
 import { projectWordChunk, WordTextIndex } from "./block-projection.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { cleanWordClipboardText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
-import type { WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
+import type { WordParagraphItemRange, WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
   readonly nodeId: string;
@@ -110,8 +115,13 @@ export interface WordStyleInput {
 export interface WordNumberingInput { readonly numberingId: string; readonly name?:string; readonly multiLevelType?:"singleLevel"|"multilevel"|"hybridMultilevel"; readonly styleLink?:string; readonly numStyleLink?:string; readonly preset?: "disc" | "circle" | "square" | "decimal" | "lowerLetter" | "upperRoman"; readonly levels?: readonly { readonly level: number; readonly start: number; readonly format: WordMetadata["numbering"][number]["levels"][number]["format"]; readonly text: string; readonly suffix: "tab" | "space" | "nothing"; readonly font?: string; readonly indent?: number; readonly hanging?: number; readonly pStyle?: string; readonly isLgl?: boolean; readonly pictureBullet?: boolean; readonly pictureBulletAssetPath?: string; readonly pictureBulletWidthPt?: number; readonly pictureBulletHeightPt?: number }[] }
 
 export interface WordDrawingChanges {
+  readonly fillColor?: string | null;
+  readonly strokeColor?: string | null;
+  readonly strokeWidth?: number;
+  readonly connector?:Extract<WordDrawing,{kind:"connector"}>["connector"];
   readonly crop?: NonNullable<Extract<WordDrawing, { kind: "image" }>["crop"]>;
-  readonly chart?: DeepReadonly<Partial<Pick<Extract<WordDrawing, { kind: "chart" }>["chart"], "title" | "legend" | "showLabels" | "series">>>;
+  readonly chart?:DeepReadonly<Partial<EditableChart>>;
+  readonly replaceChart?:DeepReadonly<EditableChart>;
   readonly name?:string;readonly hidden?:boolean;readonly zOrder?:number;readonly geometry?:WordDrawing["geometry"];readonly layout?:Partial<Omit<WordDrawingLayout,"alignH"|"alignV">>&{readonly alignH?:WordDrawingLayout["alignH"]|null;readonly alignV?:WordDrawingLayout["alignV"]|null};readonly properties?:Readonly<Record<string,string|null>>}
 export interface WordParagraphProperties {
   readonly align?: "left" | "right" | "center" | "justify" | "distributed";
@@ -227,6 +237,7 @@ export function validateWordClipboardContent(value: unknown): asserts value is W
   }
 }
 interface DrawingStoryCopy {
+  readonly children?: ReadonlyMap<string,DrawingStoryCopy>;
   readonly blocks: readonly WordNodeView[];
   readonly records: WordChunkView["records"];
 }
@@ -236,6 +247,8 @@ class WordTransaction {
   private readonly registers = new Map<string, KernelValue | undefined>();
   private readonly insertions = new Map<string, OpEnvelope>();
   readonly operations: OpEnvelope[] = [];
+  readonly rerouteChunks = new Set<string>();
+  readonly bindingChanges = new Set<string>();
   readonly inverse: {
     chunkId: string;
     payload: KernelOpPayload;
@@ -315,6 +328,8 @@ export class WordKernelSession {
   private readonly loaded = new Map<string, Loaded>();
   private readonly chunkOrder = new Map<string, number>();
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
+  private readonly readPins = new Set<() => ReadonlySet<string>>();
+  private readonly releasing = new Map<string, Promise<boolean>>();
   private readonly pendingLoads = new Map<string, Promise<WordChunkView>>();
   private manifest!: ChunkManifest;
   private styles!: WordStyles;
@@ -485,7 +500,37 @@ export class WordKernelSession {
       result.push(await this.ensure(id));
     return result;
   }
+  /** Viewports and editors own their live endpoints. A concurrent scan never
+   * releases an input surface or an in-flight measurement. */
+  protectReadChunks(collect: () => ReadonlySet<string>): () => void {
+    this.readPins.add(collect);
+    return () => { this.readPins.delete(collect); };
+  }
+  /** Drop only unchanged snapshots. Kernel owns the authoritative dirty,
+   * branch and unresolved-operation checks. Releases serialize with edits.
+   * A subsequent read waits for the matching worker release and rehydrates. */
+  releaseReadChunks(ids: readonly string[]): Promise<readonly string[]> {
+    return this.enqueue(async () => {
+      if (this.disposed || !this.client.releaseChunk || !ids.length) return [];
+      const released: string[] = [], definition = this.definitionChunk();
+      for (const id of ids) {
+        if (id === definition || !this.loaded.has(id) || this.pendingLoads.has(id) ||
+          this.definitionRecords.has(id) || [...this.readPins].some(collect => collect().has(id))) continue;
+        const release = this.client.releaseChunk(id);
+        this.releasing.set(id, release);
+        try {
+          if (await release) {
+            this.loaded.delete(id);
+            released.push(id);
+          }
+        } finally { this.releasing.delete(id); }
+      }
+      return released;
+    });
+  }
   private async ensure(chunkId: string): Promise<WordChunkView> {
+    const releasing = this.releasing.get(chunkId);
+    if (releasing) await releasing;
     const existing = this.loaded.get(chunkId);
     if (existing)
       return existing.view;
@@ -648,7 +693,18 @@ export class WordKernelSession {
     // not write the shared style package or hash any source.
     const promoted = new Set<string>();
     for (const [id, ops] of chunks) if (this.styles.word.chunks[this.chunkOrder.get(id)!]?.mayHaveTables !== true && ops.some(op => this.operationMayIntroduceTable(op))) promoted.add(id);
-    if (promoted.size) {
+    // Durable hints cover a reopen before flush. Never persist suggestion
+    // values in the main selection pane. A hinted owner is projected first.
+    const drawingDeltaChunks = new Set(this.styles.word.drawingDeltaChunks);
+    const previousSize = drawingDeltaChunks.size;
+    for (const [id, ops] of chunks) if (ops.some(({payload}) =>
+      (payload.kind === "map-set" || payload.kind === "map-delete") &&
+      (payload.key.startsWith("record:drawings:") || payload.key.startsWith("record:") &&
+        payload.kind === "map-set" && (payload.value as { field?: string } | null)?.field === "drawings")))
+      drawingDeltaChunks.add(id);
+    if (previousSize !== drawingDeltaChunks.size)
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, drawingDeltaChunks: [...drawingDeltaChunks] });
+    if (promoted.size || previousSize !== drawingDeltaChunks.size) {
       this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks: this.styles.word.chunks.map(descriptor => promoted.has(descriptor.chunkId) ? { ...descriptor, mayHaveTables: true } : descriptor) });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
     }
@@ -715,6 +771,7 @@ export class WordKernelSession {
       const protection=this.styles.word.metadata.word?.protection;
       if(protection?.enforcement && protection.edit!=="none" && options.permission!=="settings" && (protection.edit==="readOnly" || protection.edit==="forms" || protection.edit==="comments" && options.permission!=="comment")) throw new DocumentError("InvalidOperation","Document protection does not allow this edit.");
       const tx = new WordTransaction(this, options), result = await work(tx);
+      for(const chunkId of tx.rerouteChunks)this.routeConnectors(tx,chunkId);
       if (tx.operations.length) {
         if (tx.operations[0]!.branchId !== "main" && tx.operations.length > 1) {
           const chunkId = tx.operations[0]!.chunkId, root = this.root(chunkId);
@@ -960,7 +1017,7 @@ export class WordKernelSession {
           const path = `assets/${stored.sha256}.${ext}`; ref = { ...stored, mimeType: image.mimeType, path }; assets[path] = ref;
           assetIndex[stored.sha256] = addedAssets[stored.sha256] = { mimeType: image.mimeType, byteLength: stored.byteLength }; assetsChanged = true;
         }
-        images.set(run, { source: { kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] }, sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
+        images.set(run, { source: this.imageDrawing(tx,chunkId,{ kind: "element", tagName: "img", attributes: { "data-node-id": this.newId("image"), src: ref!.path, width: String(image.width), height: String(image.height), alt: cleanWordClipboardText(image.alt ?? "") }, children: [] }), sha256: ref!.sha256, mimeType: ref!.mimeType, byteLength: ref!.byteLength });
       }
       const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
@@ -1160,7 +1217,9 @@ export class WordKernelSession {
   }
 
   splitParagraph(target: WordNodeTarget, offset: number): Promise<string> {
-    return this.edit(async (tx) => {
+    return this.edit(tx => this.splitParagraphIn(tx, target, offset));
+  }
+  private async splitParagraphIn(tx: WordTransaction, target: WordNodeTarget, offset: number): Promise<string> {
       const part = (await this.textParts(target, offset))[0]!, { chunkId, node } = part;
       offset = part.from;
       this.textRange(node, offset);
@@ -1238,6 +1297,59 @@ export class WordKernelSession {
         tx.set(next.chunkId, next.nodeId, "continuationOf", { chunkId, nodeId });
       }
       return nodeId;
+  }
+  sectionAt(chunkId: string, nodeId: string): DeepReadonly<DocumentSection> {
+    const view = this.getChunk(chunkId);
+    const index = view ? sectionIndexAt(this.styles.word, view, nodeId) :
+      this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex ?? 0;
+    return this.styles.word.metadata.sections[index]!;
+  }
+  insertSectionBreak(target: WordNodeTarget, offset: number, kind: "continuous" | "nextPage" | "evenPage" | "oddPage"): Promise<{chunkId:string;nodeId:string;sectionId:string}> {
+    return this.edit(async tx => {
+      const { chunkId, node } = (await this.textParts(target, offset))[0]!;
+      const view = this.loadedChunk(chunkId).view;
+      if (!view.blocks.includes(node) || this.styles.word.chunks[this.chunkOrder.get(chunkId)!]?.sectionIndex === undefined)
+        fail("分节符只能插入正文顶层段落。");
+      const current = this.sectionAt(chunkId, node.nodeId), sectionId = this.newId("section");
+      const section = DocumentSectionSchema.parse({...current, sectionId, rootNodeId:this.newId("section-root"),breakType:kind});
+      const position = this.positionAfter(chunkId,node.nodeId);
+      const nodeId = await this.splitParagraphIn(tx,target,offset);
+      const owner = this.definitionChunk(); await this.ensure(owner);
+      tx.set(owner,this.root(owner),"record:sectionStarts:"+sectionId,{
+        field:"sectionStarts",index:1000000+this.serial,value:{sectionId,section,start:{chunkId,nodeId,position}},
+      });
+      return {chunkId,nodeId,sectionId};
+    },{permission:"settings"});
+  }
+  removeSectionBreak(sectionId: string): Promise<void> {
+    return this.edit(async tx => {
+      const section = this.styles.word.metadata.sections.findIndex(value=>value.sectionId===sectionId);
+      if (section < 1) fail("请选择分节符之后的一节。");
+      const start = this.styles.word.sectionStarts?.[section];
+      if (start?.nodeId) {
+        const view = await this.ensure(start.chunkId), index = view.blocks.findIndex(node=>node.nodeId===start.nodeId);
+        const previous = view.blocks[index-1], current = view.blocks[index];
+        if (previous?.text !== undefined && current?.text !== undefined)
+          await this.joinParagraphs(tx,[{chunkId:start.chunkId,nodeId:previous.nodeId},{chunkId:start.chunkId,nodeId:current.nodeId}]);
+      }
+      const owner = this.definitionChunk(); await this.ensure(owner);
+      tx.set(owner,this.root(owner),"record:sectionStarts:"+sectionId,{field:"sectionStarts",index:1000000,value:{sectionId,removed:true}});
+    },{permission:"settings"});
+  }
+  insertWordBreak(target: WordNodeTarget, offset: number, kind: "page" | "column" | "textWrapping"): Promise<void> {
+    if (kind === "page") return this.insertPageBreak(target,offset);
+    if (kind !== "column" && kind !== "textWrapping") fail("Invalid Word break.");
+    return this.embed(target,offset,"br",{kind:"element",tagName:"br",attributes:{"data-node-id":this.newId("break"),
+      ...(kind==="column"?{"data-word-break":"column"}:{})},children:[]});
+  }
+  removeWordBreak(target: WordNodeTarget, offset: number): Promise<void> {
+    return this.edit(async tx => {
+      const {chunkId,node,from} = (await this.textParts(target,offset))[0]!;
+      const embeds = (node.properties.embeds ?? []) as unknown as WordEmbed[], loaded = this.loadedChunk(chunkId);
+      const match = [from, from-1].map(at => embeds.find(e=>e.kind==="br" && loaded.index.locate(e.itemId)?.offset === node.from! + at)).find(Boolean);
+      if (!match) return fail("请把光标放在分隔符旁。");
+      tx.delete(chunkId,[{start:match.itemId,length:1}]);
+      tx.set(chunkId,node.nodeId,"embeds",embeds.filter(e=>e!==match));
     });
   }
   /** Merge an ordered adjacent paragraph chain using permanent item streams. */
@@ -1329,27 +1441,222 @@ export class WordKernelSession {
         tx.set(chunkId, this.root(chunkId), `record:sectionProperties:${section.sectionId}:${key}`, { field: "sectionProperties", index: 1000000, value: { sectionId: section.sectionId, key, value } });
     });
   }
-  insertWordStory(sectionId: string, kind: "header" | "footer", variant: "default" | "first" | "even", text: string): Promise<{chunkId:string;nodeId:string;storyId:string}> {
-    if (!["header","footer"].includes(kind) || !["default","first","even"].includes(variant) || text.length > 65536 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) return Promise.reject(new DocumentError("InvalidOperation","Invalid Word story."));
-    return this.edit(async tx => {
-      const section = this.styles.word.metadata.sections.find(s=>s.sectionId===sectionId||s.rootNodeId===sectionId) ?? fail("Unknown Word section.");
-      const owner = this.definitionChunk(); await this.ensure(owner);
-      const storyId=this.newId(kind),rootNodeId=this.newId("story"),nodeId=this.newId("p"),chunkId=owner;
-      tx.create(chunkId,rootNodeId,this.root(chunkId),"z"+storyId,"story","div");tx.set(chunkId,rootNodeId,"attr:data-office-story",kind);tx.set(chunkId,rootNodeId,"attr:data-story-id",storyId);
-      tx.create(chunkId,nodeId,rootNodeId,"0","paragraph","p");const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_V3_SEPARATOR+text+WORD_V3_SEPARATOR);tx.set(chunkId,nodeId,"textRange",{start:op.opId,end:item(op,text.length+1)});tx.set(chunkId,nodeId,"origins",[]);tx.set(chunkId,nodeId,"embeds",[]);
-      tx.set(owner,this.root(owner),`record:storyDefinitions:${storyId}`,{field:"storyDefinitions",index:1000000,value:{chunkId,story:{storyId,rootNodeId,kind},source:{kind:"chunks",chunkIds:[chunkId],nodeId:rootNodeId}}});
-      const refs=kind==="header"?section.headers:section.footers,key=kind==="header"?"headers":"footers";
-      tx.set(owner,this.root(owner),`record:sectionProperties:${section.sectionId}:${key}`,{field:"sectionProperties",index:1000000,value:{sectionId:section.sectionId,key,value:{...refs,[variant]:storyId}}});
-      return {chunkId,nodeId,storyId};
+  private sectionValue(tx: WordTransaction, sectionId:string, key:string, value:unknown): void {
+    const owner=this.definitionChunk();
+    tx.set(owner,this.root(owner),"record:sectionProperties:"+sectionId+":"+key,
+      {field:"sectionProperties",index:1000000,value:{sectionId,key,value}});
+  }
+  private setStoryReference(tx: WordTransaction, target:PageStoryOptions, storyId?:string): void {
+    const shared=this.styles.word, {key,id,index}=resolveSection(shared,target);
+    for(let i=index;i<shared.metadata.sections.length;i++) {
+      const section=shared.metadata.sections[i]!;
+      if (i!==index && (!id || section[key]?.[target.variant]!==id)) break;
+      const owner=this.definitionChunk();
+      const pending=tx.value(owner,this.root(owner),"record:sectionProperties:"+section.sectionId+":"+key) as unknown as {value:{value:DocumentSection["headers"]}} | undefined;
+      const refs:NonNullable<DocumentSection["headers"]>={...pending?.value.value??section[key]};
+      if(storyId) refs[target.variant]=storyId;
+      else delete refs[target.variant];
+      this.sectionValue(tx,section.sectionId,key,refs);
+    }
+  }
+  private activateVariant(tx:WordTransaction,target:PageStoryOptions):void {
+    const {section}=resolveSection(this.styles.word,target);
+    if(target.variant==="first" && !section.differentFirstPage) this.sectionValue(tx,section.sectionId,"differentFirstPage",true);
+    if(target.variant==="even" && !this.styles.word.metadata.word?.evenAndOddHeaders)
+      this.documentOptions(tx,this.definitionChunk(),{evenAndOddHeaders:true});
+  }
+  private createPageStory(tx:WordTransaction,target:PageStoryOptions,content:string|DrawingStoryCopy|null) {
+    const chunkId=this.definitionChunk(),storyId=this.createDrawingStory(tx,chunkId,content,target.kind);
+    const entry=tx.value(chunkId,this.root(chunkId),"record:storyDefinitions:"+storyId) as unknown as {value:{paragraphId:string;story:{rootNodeId:string}}};
+    this.setStoryReference(tx,target,storyId);
+    return {chunkId,nodeId:entry.value.paragraphId,storyId,rootNodeId:entry.value.story.rootNodeId};
+  }
+  private async pageStory(id:string) {
+    const shared=this.styles.word;
+    const story=shared.metadata.word?.stories.find(story=>story.storyId===id)??fail("Missing Word story.");
+    const chunkId=shared.nodeChunks[story.rootNodeId]??shared.chunks.find(chunk=>chunk.storyIds.includes(id))?.chunkId??fail("Missing story owner.");
+    const view=await this.ensure(chunkId),root=view.nodes.get(story.rootNodeId)??fail("Missing story root.");
+    return {chunkId,root,view,paragraph:firstStoryParagraph(root)};
+  }
+  insertWordStory(sectionId: string, kind: PageStory, variant: PageStoryOptions["variant"], text: string): Promise<{chunkId:string;nodeId:string;storyId:string}> {
+    if (typeof text!=="string" || text.length>65536 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff]/u.test(text)) return Promise.reject(new DocumentError("InvalidOperation","Invalid Word story."));
+    return this.edit(async tx=>{
+      const target={sectionId,kind,variant};
+      await this.ensure(this.definitionChunk());
+      this.activateVariant(tx,target);
+      return this.createPageStory(tx,target,text);
     });
   }
-  formatNode(target:WordNodeTarget|readonly WordNodeTarget[],properties:Readonly<Record<string,string|null>>):Promise<void>{return this.formatNodes((Array.isArray(target)?target:[target as WordNodeTarget]).map(target=>({target,properties})));}
-  formatNodes(edits:readonly {readonly target:WordNodeTarget;readonly properties:Readonly<Record<string,string|null>>}[]):Promise<void>{
-    const owned=edits.map(edit=>({target:typeof edit.target==="string"?edit.target:{...edit.target},properties:{...edit.properties}}));
+  private async storySource(id:string,ancestors:readonly string[]=[]):Promise<DrawingStoryCopy> {
+    if(ancestors.length>=64 || ancestors.includes(id)) return fail("A Word story cannot contain itself.");
+    const {view,root}=await this.pageStory(id), children=new Map<string,DrawingStoryCopy>();
+    const nodes=new Set(storyEmbeds(root).map(item=>item.id));
+    for(const record of view.records) {
+      if(record.field!=="drawings") continue;
+      const drawing=record.value as unknown as WordDrawing;
+      if(nodes.has(drawing.nodeId) && "textStoryId" in drawing && drawing.textStoryId)
+        children.set(drawing.textStoryId,await this.storySource(drawing.textStoryId,[...ancestors,id]));
+    }
+    return {blocks:root.children,records:view.records,children};
+  }
+  private async discardOrphanHeader(tx:WordTransaction,id:string):Promise<void> {
+    for(const section of this.styles.word.metadata.sections) for(const key of ["headers","footers"] as const) {
+      const owner=this.definitionChunk();
+      const pending=tx.value(owner,this.root(owner),"record:sectionProperties:"+section.sectionId+":"+key) as unknown as {value:{value:DocumentSection["headers"]}} | undefined;
+      if(Object.values(pending?.value.value??section[key]??{}).includes(id)) return;
+    }
+    const {chunkId,root}=await this.pageStory(id),owner=this.definitionChunk();
+    const definitions=this.drawingDefinitions(chunkId);
+    const drawings=storyEmbeds(root).map(item=>item.id).filter(id=>definitions.has(id));
+    if(drawings.length) await this.removeDrawingSet(tx,drawings);
+    tx.deleted(chunkId,root.nodeId);
+    tx.set(owner,this.root(owner),"record:storyRemovals:"+id,{field:"storyRemovals",index:1000000,value:{storyId:id}});
+  }
+  linkWordStoryToPrevious(target:PageStoryOptions, linked:boolean):Promise<void> {
     return this.edit(async tx=>{
-      if(owned.length>10000)fail("Node formatting exceeds its budget.");for(const edit of owned)validateWordProperties(edit.properties);
-      const targets=[];for(const edit of owned){const target=await this.target(edit.target);if(Object.hasOwn(edit.properties,"--word-cell-text-direction")&&(target.node.kind!=="cell"||edit.properties["--word-cell-text-direction"]!==null&&!["lrTb","tbRl","btLr","lrTbV","tbRlV","tbLrV"].includes(edit.properties["--word-cell-text-direction"]!)))fail("Invalid table cell text direction.");targets.push({...target,properties:edit.properties});}
-      for(const{chunkId,node,properties}of targets){if(Object.hasOwn(properties,"--word-cell-text-direction"))tx.removeKey(chunkId,node.nodeId,"attr:data-word-text-direction");for(const[key,value]of Object.entries(properties))value===null?tx.removeKey(chunkId,node.nodeId,"css:"+key):tx.set(chunkId,node.nodeId,"css:"+key,value);}
+      const {prior,id,previous}=resolveSection(this.styles.word,target);
+      if(!previous) fail("第一节没有可链接的上一节。");
+      await this.ensure(this.definitionChunk());
+      if(linked) {
+        const storyId=prior??this.createPageStory(tx,{...target,sectionId:previous!.sectionId},"").storyId;
+        this.setStoryReference(tx,target,storyId);
+        if(id && id!==storyId) await this.discardOrphanHeader(tx,id);
+      } else if (!id || id===prior) {
+        this.createPageStory(tx,target,id?await this.storySource(id):"");
+      }
+    },{permission:"settings"});
+  }
+  removeWordStory(target:PageStoryOptions):Promise<void> {
+    return this.edit(async tx=>{
+      const shared=this.styles.word,{id,prior}=resolveSection(shared,target);
+      if(!id) return;
+      const owner=this.definitionChunk();await this.ensure(owner);
+      // An omitted reference inherits in Word. A local empty story is the
+      // explicit native override when the previous section has contents.
+      if(prior) this.createPageStory(tx,target,"");
+      else this.setStoryReference(tx,target);
+      await this.discardOrphanHeader(tx,id);
+    },{permission:"settings"});
+  }
+  private async pageSlot(tx:WordTransaction,options:PageStoryOptions) {
+    const {id}=resolveSection(this.styles.word,options);
+    if(id) {
+      const story=await this.pageStory(id),p=story.paragraph??fail("页眉或页脚没有可编辑段落。");
+      return {chunkId:story.chunkId,nodeId:p.nodeId,itemId:tx.insert(story.chunkId,p.from!+wordParagraphContentEnd(p),WORD_V3_OBJECT).opId};
+    }
+    const {chunkId,nodeId}=this.createPageStory(tx,options,null);
+    const range=tx.value(chunkId,nodeId,"textRange") as unknown as WordParagraphItemRange;
+    return {chunkId,nodeId,itemId:{actor:range.start.actor,seq:range.start.seq+1}};
+  }
+  async setWordWatermark(sectionId:string,input:WordWatermark|null):Promise<void> {
+    const mark=input?{...input}:null;
+    const base={sectionId,kind:"header" as const,variant:"default" as const};
+    resolveSection(this.styles.word,base);
+    const image=mark?.kind==="image"?await this.storeImage(mark.bytes.slice(),mark.mimeType):undefined;
+    const frame=mark?watermarkFrame(mark,image?image.width/image.height:4):undefined;
+    return this.edit(async tx=>{
+      const {section}=resolveSection(this.styles.word,base);
+      const owner=this.definitionChunk(),seen=new Set<string>();
+      await this.ensure(owner);
+      for(const variant of ["default","first","even"] as const) {
+        const target={...base,variant}, {id,prior}=resolveSection(this.styles.word,target);
+        if(id) {
+          if(seen.has(id)) continue;
+          seen.add(id);
+          const {chunkId,root,paragraph}=await this.pageStory(id);
+          const records=this.drawingDefinitions(chunkId);
+          const marked=storyEmbeds(root).filter(entry=>records.get(entry.id)?.record.value.watermark);
+          if(marked.length) {
+            await this.removeDrawingSet(tx,marked.map(entry=>entry.id));
+            if(!mark && !prior && root.children.length===1 && paragraph?.text===WORD_V3_OBJECT.repeat(marked.length)
+              && storyUsers(this.styles.word,id).length===1 && Object.values(section.headers??{}).filter(v=>v===id).length===1) {
+              this.setStoryReference(tx,target);
+              tx.deleted(chunkId,root.nodeId);
+              tx.set(owner,this.root(owner),"record:storyRemovals:"+id,{field:"storyRemovals",index:1000000,value:{storyId:id}});
+            }
+          }
+        }
+        if(!mark || !frame || (variant==="first"&&!section.differentFirstPage) || (variant==="even"&&!this.styles.word.metadata.word?.evenAndOddHeaders)) continue;
+        const {chunkId,nodeId,itemId}=await this.pageSlot(tx,target),drawingId=this.newId("watermark");
+        const textStoryId=mark.kind==="text"?this.createDrawingStory(tx,chunkId,mark.text):undefined;
+        if(textStoryId && mark.kind==="text") {
+          const record=tx.value(chunkId,this.root(chunkId),"record:storyDefinitions:"+textStoryId) as unknown as {value:{paragraphId:string}};
+          const p=record.value.paragraphId, size=Math.max(1,Math.min(frame.geometry.height*.65,frame.geometry.width/(Array.from(mark.text).length+1)));
+          tx.set(chunkId,p,"css:text-align","center");
+          tx.set(chunkId,p,"css:color","#c0c0c0");
+          tx.set(chunkId,p,"css:font-size",size+"pt");
+        }
+        const value=WordDrawingSchema.parse({...frame,nodeId:drawingId,name:"DoffiWatermark-"+drawingId,
+          ...(textStoryId?{kind:"textBox",textStoryId,text:{wrap:false,vertical:"middle",autoFit:"none"}}:{kind:"image"})});
+        const source:WordSourceElement={kind:"element",tagName:image?"img":"span",
+          attributes:{"data-node-id":drawingId,"data-word-drawing":value.kind,
+            ...(image?{src:image.path,alt:"水印"}:{style:"--office-line-kind:none;--office-fill-kind:none"})},
+          children:image?[]:[{kind:"text",text:WORD_V3_OBJECT}]};
+        const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
+        tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"drawing",source,path:[],...image?.asset}]);
+        tx.set(chunkId,this.root(chunkId),"record:drawings:"+drawingId,{field:"drawings",index:1000000+this.serial,value});
+      }
+    },{permission:"settings"});
+  }
+  insertPageNumber(options:PageNumberOptions):Promise<void> {
+    return this.edit(async tx=>{
+      const {section}=resolveSection(this.styles.word,options);
+      if(options.field!=="PAGE" && options.field!=="NUMPAGES" && options.field!=="none") fail("Invalid Word page field.");
+      const parsed=DocumentSectionSchema.parse({...section,...(options.start!=null?{pageNumberStart:options.start}:{}),
+        ...(options.format?{pageNumberFormat:options.format}:{})});
+      await this.ensure(this.definitionChunk());
+      for (const key of ["headerDistance","footerDistance"] as const) if(options[key]!==undefined)
+        this.sectionValue(tx,section.sectionId,key,DocumentSectionSchema.parse({...section,[key]:options[key]})[key]);
+      if(options.start!==undefined) this.sectionValue(tx,section.sectionId,"pageNumberStart",options.start===null?null:parsed.pageNumberStart);
+      if(options.format) this.sectionValue(tx,section.sectionId,"pageNumberFormat",parsed.pageNumberFormat);
+      if(options.field==="none") return;
+      this.activateVariant(tx,options);
+      const {chunkId,nodeId,itemId}=await this.pageSlot(tx,options);
+      const fieldId=this.newId("field"),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":fieldId,"data-word-field":"simple"},children:[{kind:"text",text:String(options.field==="PAGE"?options.start??1:1)}]};
+      const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
+      tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"field",source,path:[]}]);
+      tx.set(chunkId,this.root(chunkId),"record:fields:"+fieldId,{field:"fields",index:1000000+this.serial,value:{nodeId:fieldId,instruction:options.field,resultState:"cached"}});
+    },{permission:"settings"});
+  }
+  formatNode(target:WordNodeTarget|readonly WordNodeTarget[],properties:Readonly<Record<string,string|null>>):Promise<void>{return this.formatNodes((Array.isArray(target)?target:[target as WordNodeTarget]).map(target=>({target,properties})));}
+  /** Table grid changes and CSS must be committed as one history item. */
+  formatNodes(edits: readonly {
+    readonly target: WordNodeTarget;
+    readonly properties: Readonly<Record<string, string | null>>;
+    readonly columnWidths?: readonly number[];
+  }[]): Promise<void> {
+    const owned = edits.map(edit => ({
+      target: typeof edit.target === "string" ? edit.target : { ...edit.target },
+      properties: { ...edit.properties },
+      columnWidths: edit.columnWidths?.slice(),
+    }));
+    return this.edit(async tx => {
+      if (owned.length > 10000) fail("Node formatting exceeds its budget.");
+      for (const {target, properties, columnWidths} of owned) {
+        validateWordProperties(properties);
+        const {chunkId, node} = await this.target(target);
+        const direction = properties["--word-cell-text-direction"];
+        if (direction !== undefined) {
+          if (node.kind !== "cell" || (direction !== null && !["lrTb","tbRl","btLr","lrTbV","tbRlV","tbLrV"].includes(direction)))
+            fail("Invalid table cell text direction.");
+          tx.removeKey(chunkId, node.nodeId, "attr:data-word-text-direction");
+        }
+        const header = properties["--word-row-repeat-header"];
+        if (header !== undefined) {
+          if (node.kind !== "row" || (header !== null && header !== "0" && header !== "1")) fail("Invalid table row header.");
+          if (header === null) tx.removeKey(chunkId, node.nodeId, "attr:data-word-repeat-header");
+          else tx.set(chunkId, node.nodeId, "attr:data-word-repeat-header", header === "1" ? "true" : "false");
+          tx.removeKey(chunkId, node.nodeId, "attr:data-word-tbl-header");
+        }
+        if (columnWidths) {
+          if (node.kind !== "table" || !columnWidths.length || (node.properties.grid as number[]|undefined)?.length !== columnWidths.length)
+            fail("Table widths must match its grid.");
+          for (const width of columnWidths) finite(width);
+          tx.set(chunkId, node.nodeId, "grid", columnWidths);
+        }
+        for (const [key, value] of Object.entries(properties))
+          value === null ? tx.removeKey(chunkId, node.nodeId, "css:" + key) : tx.set(chunkId, node.nodeId, "css:" + key, value);
+      }
     });
   }
   insertRuby(target: WordNodeTarget, from: number, to: number, rubyText: string, options:{readonly align?:"center"|"distributeLetter"|"distributeSpace"|"left"|"right"|"rightVertical";readonly fontSize?:number;readonly raise?:number;readonly languageId?:string}={}): Promise<void> {
@@ -1774,14 +2081,34 @@ export class WordKernelSession {
     for(const loaded of this.loaded.values()){const view=loaded.view;let records=this.drawingRecords.get(view);if(!records){const ids=new Set(view.nodes.keys()),source=(node:import("./types.js").WordSourceNode):void=>{if(node.kind!=="element")return;if(node.attributes["data-node-id"])ids.add(node.attributes["data-node-id"]);for(const child of node.children)source(child);};for(const node of view.nodes.values()){if(node.properties.opaque)source(node.properties.opaque as unknown as WordSourceElement);for(const run of node.runs??[]){for(const path of run.path)source(path);if(run.embed)source(run.embed.source);}}records=view.records.filter(record=>record.field==="drawings"&&ids.has((record.value as unknown as WordDrawing).nodeId)).map(record=>record.value as unknown as WordDrawing);this.drawingRecords.set(view,records);}result.push(...records);}
     return result;
   }
-  async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));return this.getDrawings();}
-  private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | DrawingStoryCopy): string {
-    const root = this.root(chunkId), storyId = this.newId("textBox"), rootNodeId = this.newId("story");
+  /** No page reads for a saved document, even if thousands of objects exist. */
+  getDrawingDirectory(story?: "main" | { rootNodeId: string }): readonly DrawingEntry[] {
+    const entries = (this.styles.word.drawingDirectory ?? []).filter(entry => !this.loaded.has(entry.chunkId));
+    for (const { view } of this.loaded.values()) entries.push(...drawingEntries(view));
+    return story ? entries.filter(entry => entry.storyRootId === (story === "main" ? undefined : story.rootNodeId)) : entries;
+  }
+  async prepareDrawingDirectory(): Promise<void> {
+    await this.ensureChunksLoaded(this.styles.word.drawingDeltaChunks ?? []);
+  }
+  async readDrawings(): Promise<readonly DeepReadonly<WordDrawing>[]> {
+    await this.prepareDrawingDirectory();
+    const owners = new Set(this.getDrawingDirectory().map(entry => entry.chunkId));
+    await this.ensureChunksLoaded([...owners]);
+    return this.getDrawings();
+  }
+  private createDrawingStory(tx: WordTransaction, chunkId: string, content: string | DrawingStoryCopy | null, kind: PageStory | "textBox" = "textBox"): string {
+    const root = this.root(chunkId), storyId = this.newId(kind), rootNodeId = this.newId("story");
     tx.create(chunkId, rootNodeId, root, "z" + storyId, "story", "div");
-    tx.set(chunkId, rootNodeId, "attr:data-office-story", "textBox");
+    tx.set(chunkId, rootNodeId, "attr:data-office-story", kind);
     tx.set(chunkId, rootNodeId, "attr:data-story-id", storyId);
     let paragraphId: string | undefined;
-    if (typeof content === "string") paragraphId = this.textParagraph(tx, chunkId, rootNodeId, "0", content);
+    if (content===null) {
+      paragraphId=this.newId("p");
+      tx.create(chunkId,paragraphId,rootNodeId,"0","paragraph","p");
+      const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_V3_SEPARATOR+WORD_V3_OBJECT+WORD_V3_SEPARATOR);
+      tx.set(chunkId,paragraphId,"textRange",{start:op.opId,end:item(op,2)});
+      tx.set(chunkId,paragraphId,"origins",[]);
+    } else if (typeof content === "string") paragraphId = this.textParagraph(tx, chunkId, rootNodeId, "0", content);
     else {
       // Clone source identities together with their semantic records. A bookmark
       // link has no URL mark and cannot be reconstructed from formatted text.
@@ -1824,11 +2151,13 @@ export class WordKernelSession {
       };
       append(rootNodeId, content.blocks);
       for (const { field, value } of content.records) {
-        const record = value as unknown as { nodeId: string; endNodeId?: string; resultNodeIds?: string[]; styleContexts?: { nodeId: string }[] };
+        const record = value as unknown as { nodeId: string; textStoryId?: string; endNodeId?: string; resultNodeIds?: string[]; styleContexts?: { nodeId: string }[] };
         const nodeId = ids.get(record.nodeId);
         if (!nodeId) continue;
+        const nested=record.textStoryId && content.children?.get(record.textStoryId);
         tx.set(chunkId, root, "record:" + field + ":" + nodeId, {
           field, index: 1000000 + this.serial, value: { ...record, nodeId,
+            ...(nested?{textStoryId:this.createDrawingStory(tx,chunkId,nested)}:{}),
             ...(record.endNodeId ? { endNodeId: fresh(record.endNodeId) } : {}),
             ...(record.resultNodeIds ? { resultNodeIds: record.resultNodeIds.map(fresh) } : {}),
             ...(record.styleContexts ? { styleContexts: record.styleContexts.map(ctx => ({ ...ctx, nodeId: fresh(ctx.nodeId) })) } : {}),
@@ -1839,35 +2168,85 @@ export class WordKernelSession {
     if (!paragraphId) fail("Missing text box paragraph.");
     tx.set(chunkId, root, "record:storyDefinitions:" + storyId, {
       field: "storyDefinitions", index: 1000000 + this.serial,
-      value: { chunkId, story: { storyId, rootNodeId, kind: "textBox" }, source: { kind: "chunks", chunkIds: [chunkId], nodeId: rootNodeId }, paragraphId },
+      value: { chunkId, story: { storyId, rootNodeId, kind }, source: { kind: "chunks", chunkIds: [chunkId], nodeId: rootNodeId }, paragraphId },
     });
     return storyId;
   }
   /** Attach the first editable paragraph to the existing shape in one undo step. */
   ensureDrawingText(nodeId: string): Promise<void> {
     return this.edit(async tx => {
-      const drawing = this.getDrawings().find(d => d.nodeId === nodeId)
-        ?? (await this.readDrawings()).find(d => d.nodeId === nodeId);
-      if (!drawing || (drawing.kind !== "shape" && drawing.kind !== "textBox")) return fail("请选择一个形状或文本框。");
+      const chunkId = await this.drawingOwner(nodeId);
+      const entry = this.drawingDefinitions(chunkId).get(nodeId)!, drawing = entry.record.value;
+      if (drawing.kind !== "shape" && drawing.kind !== "textBox") return fail("请选择一个形状或文本框。");
       if (drawing.textStoryId) return;
-      for (const chunkId of this.loaded.keys()) {
-        const entry = this.drawingDefinitions(chunkId).get(nodeId);
-        if (!entry) continue;
-        const textStoryId = this.createDrawingStory(tx, chunkId, "");
-        tx.set(chunkId, this.root(chunkId), entry.key, { ...entry.record, value: WordDrawingSchema.parse({ ...drawing, textStoryId }) });
-        return;
-      }
-      fail("Missing drawing definition.");
+      const textStoryId = this.createDrawingStory(tx, chunkId, "");
+      tx.set(chunkId, this.root(chunkId), entry.key, { ...entry.record, value: WordDrawingSchema.parse({ ...drawing, textStoryId }) });
     });
   }
   insertWordDrawing(target:WordNodeTarget,offset:number,input:{readonly geometry:WordDrawing["geometry"];readonly layout:WordDrawingLayout;readonly object:z.infer<typeof WordDrawingInputSchema>;readonly properties?:Readonly<Record<string,string>>}):Promise<string>{
     return this.edit(async tx=>{const geometry=DrawingGeometrySchema.parse(input.geometry),layout=WordDrawingLayoutSchema.parse(input.layout),object=WordDrawingInputSchema.parse(input.object),properties=input.properties??{};validateWordProperties(properties);const part=(await this.textParts(target,offset))[0]!,{chunkId,node}=part,id=this.newId("drawing");
-      if(!["shape","textBox","connector"].includes(object.kind))fail("Use authorized image/chart commands for this object.");
+      if(object.kind==="connector"){tx.rerouteChunks.add(chunkId);tx.bindingChanges.add(id);}
+      if(object.kind==="image")fail("Use authorized image commands for this object.");
+      if(object.kind!=="connector" && (!(geometry.width>0)||!(geometry.height>0)))fail("Word drawings need positive dimensions.");
       const storyId = object.kind === "textBox" || (object.kind === "shape" && object.text !== undefined)
         ? this.createDrawingStory(tx, chunkId, object.text ?? "") : undefined;
-      const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
+      const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="chart"?{kind:"chart",chart:editedChart(object.chart)}:object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
       const op=tx.insert(chunkId,node.from!+part.from,WORD_V3_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_V3_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
     });
+  }
+  getWordEquation(nodeId:string):DeepReadonly<WordEquationValue>|undefined{
+    for(const {view} of this.loaded.values()) {
+      const record=view.records.find(record=>record.field==="equations"&&(record.value as {nodeId?:string}).nodeId===nodeId);
+      if(record && hasWordObject(view,nodeId)) return record.value as unknown as WordEquationValue;
+    }
+    return undefined;
+  }
+  insertWordEquation(target:WordNodeTarget,offset:number,input:EquationInput):Promise<string>{
+    const nodeId=this.newId("equation"),value=equationValue(nodeId,input);
+    return this.edit(async tx=>{
+      const {chunkId,node,from}=(await this.textParts(target,offset))[0]!;
+      const op=tx.insert(chunkId,node.from!+from,WORD_V3_OBJECT);
+      const source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-equation":"true"},children:[{kind:"text",text:WORD_V3_OBJECT}]};
+      const embeds=(node.properties.embeds??[]) as unknown as WordEmbed[];
+      tx.set(chunkId,node.nodeId,"embeds",[...embeds,{itemId:op.opId,kind:"equation",source,path:[]}]);
+      tx.set(chunkId,this.root(chunkId),"record:equations:"+nodeId,{field:"equations",index:1000000+this.serial,value});
+      return nodeId;
+    });
+  }
+  setWordEquation(nodeId:string,input:EquationInput):Promise<void>{
+    return this.edit(async tx=>{
+      const chunkId=await this.objectOwner(nodeId),root=this.root(chunkId);
+      const entry=Object.entries(this.loadedChunk(chunkId).projection.properties[root]??{}).find(([key,raw])=>{
+        const record=raw as unknown as WordRecord;
+        return key.startsWith("record:")&&record.field==="equations"&&(record.value as {nodeId?:string}).nodeId===nodeId;
+      })??fail("请选择有效的公式。");
+      const record=entry[1] as unknown as WordRecord;
+      tx.set(chunkId,root,entry[0],{...record,value:equationValue(nodeId,input,record.value as unknown as WordEquationValue)});
+    });
+  }
+  private routeConnectors(tx:WordTransaction,chunkId:string):void {
+    const root=this.root(chunkId), definitions=this.drawingDefinitions(chunkId),anchors=new Set<string>();
+    for(const op of tx.operations) {
+      if(op.chunkId!==chunkId || op.payload.kind!=="map-set")continue;
+      const {nodeId,key,value}=op.payload;
+      if(key==="embeds"||key==="opaque")anchors.add(nodeId);
+      if(nodeId!==root||!key.startsWith("record:"))continue;
+      const record=value as unknown as DrawingDefinition["record"];
+      if(record?.field==="drawings")definitions.set(record.value.nodeId,{key,record});
+    }
+    const drawings:WordDrawing[]=[];
+    for(const {key} of definitions.values()) {
+      const record=tx.value(chunkId,root,key) as unknown as DrawingDefinition["record"]|undefined;
+      if(!record)continue;
+      const drawing=record.value;
+      drawings.push(drawing.kind==="connector"?{...drawing,connector:{...drawing.connector}}:drawing);
+    }
+    const updates=routedConnections({drawings,view:this.loadedChunk(chunkId).view,anchors,strict:tx.bindingChanges,
+      value:(id,key)=>tx.value(chunkId,id,key)});
+    for(const value of updates) {
+      const {record,key}=definitions.get(value.nodeId)!;
+      tx.set(chunkId,root,key,{...record,value});
+    }
   }
   private async drawingOwner(nodeId: string): Promise<string> {
     const hasDrawing = (view: WordChunkView) => view.records.some(record =>
@@ -1875,8 +2254,7 @@ export class WordKernelSession {
     const known = this.styles.word.nodeChunks[nodeId];
     if (known && hasDrawing(await this.ensure(known))) return known;
     for (const { view } of this.loaded.values()) if (hasDrawing(view)) return view.chunkId;
-    // A newly persisted delta can predate the next flush of the source index.
-    for (const { chunkId } of this.styles.word.chunks)
+    for (const chunkId of this.styles.word.drawingDeltaChunks ?? [])
       if (!this.loaded.has(chunkId) && hasDrawing(await this.ensure(chunkId))) return chunkId;
     return fail("Unknown Word drawing.");
   }
@@ -1894,19 +2272,38 @@ export class WordKernelSession {
       ...changes.zOrder === undefined ? {} : { zOrder: changes.zOrder } };
     for (const field of ["alignH", "alignV"] as const) if (layout[field] === null) delete layout[field];
     if (changes.crop && (old.kind !== "image" || changes.crop.left + changes.crop.right >= 1 || changes.crop.top + changes.crop.bottom >= 1)) fail("图片裁剪范围无效。");
-    if (changes.chart && old.kind !== "chart") fail("请选择图表。");
+    if(changes.connector) {
+      if(old.kind!=="connector") fail("请选择连接线。");
+      tx.bindingChanges.add(nodeId);
+    }
+    if(changes.geometry||changes.connector||changes.layout) tx.rerouteChunks.add(chunkId);
+    if ((changes.chart||changes.replaceChart) && old.kind !== "chart") fail("请选择图表。");
     if (Object.keys(changes).some(field => field !== "properties")) {
       const next = WordDrawingSchema.parse({ ...old,
         ...changes.crop ? { crop: changes.crop } : {},
-        ...changes.chart && old.kind === "chart" ? { chart: { ...old.chart, ...changes.chart } } : {},
+        ...changes.connector ? { connector: changes.connector } : {},
+        ...(changes.replaceChart || changes.chart) && old.kind === "chart" ? {chart:editedChart(changes.replaceChart??changes.chart!,old.chart,!!changes.replaceChart)} : {},
         ...changes.name !== undefined ? { name: changes.name } : {},
         ...changes.geometry ? { geometry: changes.geometry } : {}, layout });
       tx.set(chunkId, root, key, { ...current, value: next });
     }
-    if (!Object.keys(properties).length) return;
+    const paint=changes.fillColor!==undefined||changes.strokeColor!==undefined||changes.strokeWidth!==undefined;
+    if (!Object.keys(properties).length && !paint) return;
     const update = (source: WordSourceElement): WordSourceElement => {
       if (source.attributes["data-node-id"] === nodeId) {
         const style = wordCssProperties(source.attributes.style ?? "");
+        for(const [key,value] of [["--office-fill",changes.fillColor],["--office-line",changes.strokeColor]] as const) {
+          if(value===undefined) continue;
+          if(value!==null && !/^#[a-fA-F0-9]{6}$/.test(value)) fail("Invalid drawing paint.");
+          for(const name of Object.keys(style)) if(name.startsWith(key+"-") && name!==key+"-width") delete style[name];
+          style[key+"-kind"]=value===null?"none":"solid";
+          if(value!==null) style[key+"-color"]=value;
+          if(key==="--office-fill") style["background-color"]=value??"transparent";
+        }
+        if(changes.strokeWidth!==undefined) {
+          if(!Number.isFinite(changes.strokeWidth)||changes.strokeWidth<0) fail("Invalid drawing stroke width.");
+          style["--office-line-width"]=changes.strokeWidth+"pt";
+        }
         for (const [name, value] of Object.entries(properties)) value === null ? delete style[name] : style[name] = value;
         return { ...source, attributes: { ...source.attributes, style: Object.entries(style).map(([k, v]) => k + ":" + v).join(";") } };
       }
@@ -1978,13 +2375,19 @@ export class WordKernelSession {
     }
     return records;
   }
-  private *drawingAnchors(ids: ReadonlySet<string>) {
-    for (const [chunkId, loaded] of this.loaded) {
+  private async drawingOwners(ids: ReadonlySet<string>): Promise<Map<string, string>> {
+    const owners = new Map<string, string>();
+    for (const id of ids) owners.set(id, await this.drawingOwner(id));
+    return owners;
+  }
+  private *drawingAnchors(owners: ReadonlyMap<string, string>) {
+    for (const chunkId of new Set(owners.values())) {
+      const loaded = this.loadedChunk(chunkId);
       let records: Map<string, DrawingDefinition> | undefined;
       for (const node of loaded.view.nodes.values()) {
         const embeds = node.properties.embeds as unknown as WordEmbed[] | undefined;
         if (!embeds) continue;
-        const selected = embeds.filter(({ source }) => source.attributes["data-word-drawing"] && ids.has(source.attributes["data-node-id"]!));
+        const selected = embeds.filter(({ source }) => source.attributes["data-word-drawing"] && owners.has(source.attributes["data-node-id"]!));
         if (!selected.length) continue;
         const offset = (embed: WordEmbed): number => loaded.index.locate(embed.itemId)?.offset ?? fail("Missing drawing anchor.");
         selected.sort((a, b) => offset(a) - offset(b));
@@ -1995,8 +2398,7 @@ export class WordKernelSession {
     }
   }
   private async drawingAnchor(ids: ReadonlySet<string>) {
-    await this.readDrawings();
-    for (const anchor of this.drawingAnchors(ids)) if (anchor.selected.length === ids.size) return anchor;
+    for (const anchor of this.drawingAnchors(await this.drawingOwners(ids))) if (anchor.selected.length === ids.size) return anchor;
     return fail("请选择同一段落中的顶层绘图对象。");
   }
   /** A session-local clipboard. Capture immutable source values before a cut.
@@ -2004,12 +2406,25 @@ export class WordKernelSession {
   async copyDrawings(nodeIds: readonly string[]): Promise<() => Promise<readonly string[]>> {
     if (!nodeIds.length || nodeIds.length > 10000) fail("Invalid drawing selection.");
     const ids = new Set(nodeIds);
-    await this.readDrawings();
+    const owners = await this.drawingOwners(ids);
     const placements: { chunkId: string; nodeId: string; items: { embed: WordEmbed; offset: number }[] }[] = [];
     const definitions = new Map<string, { chunkId: string; original: WordDrawing }>();
     const stories = new Map<string, DrawingStoryCopy>();
     let storyRoots: Map<string, string> | undefined;
-    for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(ids)) {
+    for (const { chunkId, node, selected, lookup, offset } of this.drawingAnchors(owners)) {
+      const preload = async (source: WordSourceElement): Promise<void> => {
+        const id = source.attributes["data-node-id"];
+        if (id && source.attributes["data-word-drawing"]) {
+          const drawing = lookup(id).record.value;
+          if ("textStoryId" in drawing && drawing.textStoryId) {
+            storyRoots ??= new Map(this.styles.word.metadata.word?.stories.map(s => [s.storyId, s.rootNodeId]));
+            const root = storyRoots.get(drawing.textStoryId), owner = root && this.styles.word.nodeChunks[root];
+            if (owner) await this.ensure(owner);
+          }
+        }
+        for (const child of source.children) if (child.kind === "element") await preload(child);
+      };
+      for (const embed of selected) await preload(embed.source);
       const capture = (source: WordSourceElement): void => {
         if (source.attributes["data-word-drawing"]) {
           const id = source.attributes["data-node-id"]!, value = lookup(id).record.value;
@@ -2104,6 +2519,7 @@ export class WordKernelSession {
       const first = selected[0]!, source = groupSource(id, selected.map(embed => embed.source));
       tx.delete(chunkId, selected.slice(1).map(embed => ({ start: embed.itemId, length: 1 })));
       tx.set(chunkId, node.nodeId, "embeds", [...embeds.filter(e => !ids.has(e.source.attributes["data-node-id"]!)), { ...first, kind: "drawing", source }]);
+      tx.rerouteChunks.add(chunkId);
       tx.set(chunkId, root, "record:drawings:" + id, { field: "drawings", index: 1000000 + this.serial, value: WordDrawingSchema.parse(group) });
       return id;
     }, measurements ? { expectedVersionVector: measurements.expectedVersionVector } : {});
@@ -2111,6 +2527,7 @@ export class WordKernelSession {
   ungroupDrawing(nodeId: string, measurements?: WordDrawingMeasurements): Promise<readonly string[]> {
     return this.edit(async tx => {
       const { chunkId, root, node, selected, embeds, lookup, at } = await this.drawingAnchor(new Set([nodeId]));
+      tx.rerouteChunks.add(chunkId);
       const { key, record } = lookup(nodeId), group = fixedDrawing(record.value, measurements);
       if (group.kind !== "group") return fail("请选择一个组合。");
       const first = selected[0]!, children = first.source.children.filter((child): child is WordSourceElement => child.kind === "element");
@@ -2134,12 +2551,15 @@ export class WordKernelSession {
     }, measurements ? { expectedVersionVector: measurements.expectedVersionVector } : {});
   }
   removeDrawing(nodeId:string):Promise<void>{return this.removeDrawings([nodeId]);}
-  removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(async tx=>{
-    if(nodeIds.length>10000)fail("Drawing deletion budget exceeded.");await this.ensureChunksLoaded(this.styles.word.chunks.map(chunk=>chunk.chunkId));const selected=new Set(nodeIds),parents=this.drawingParents();
+  removeDrawings(nodeIds:readonly string[]):Promise<void>{return this.edit(tx=>this.removeDrawingSet(tx,nodeIds));}
+  private async removeDrawingSet(tx:WordTransaction,nodeIds:readonly string[]):Promise<void> {
+    if(nodeIds.length>10000)fail("Drawing deletion budget exceeded.");
+    const selected=new Set(nodeIds), owners=await this.drawingOwners(selected), chunks=new Set(owners.values());
+    const parents = new Map([...chunks].flatMap(chunk => drawingEntries(this.loadedChunk(chunk).view).map(entry => [entry.nodeId, entry.parentId] as const)));
     const ids=[...selected].filter(id=>{let parent=parents.get(id);while(parent){if(selected.has(parent))return false;parent=parents.get(parent);}return true;});
-    for(const nodeId of ids){const definition=this.getDrawings().find(d=>d.nodeId===nodeId);if(!definition)fail("Unknown Word drawing.");let found=false;
+    for(const nodeId of ids){const chunkId=owners.get(nodeId)!;let found=false;
       const prune=(source:WordSourceElement):WordSourceElement=>({...source,children:source.children.flatMap<import("./types.js").WordSourceNode>(child=>{if(child.kind!=="element")return[child];if(child.attributes["data-node-id"]===nodeId){found=true;return[];}return[prune(child)];})});
-      for(const[chunkId,loaded]of this.loaded)for(const node of loaded.view.nodes.values()){
+      for(const node of this.loadedChunk(chunkId).view.nodes.values()){
         const embeds=tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]|undefined;if(embeds){let changed=false;const next=embeds.flatMap(embed=>{if(embed.source.attributes["data-node-id"]===nodeId){tx.delete(chunkId,[{start:embed.itemId,length:1}]);found=true;changed=true;return[];}const before:boolean=found,source=prune(embed.source);if(found!==before)changed=true;return[{...embed,source}];});if(changed)tx.set(chunkId,node.nodeId,"embeds",next);}
         if(node.properties.opaque){const before:boolean=found,source=prune((tx.value(chunkId,node.nodeId,"opaque")??node.properties.opaque) as unknown as WordSourceElement);if(found!==before)tx.set(chunkId,node.nodeId,"opaque",source);}
       }
@@ -2148,15 +2568,22 @@ export class WordKernelSession {
     const removed = new Set(ids);
     // drawingParents records the parent before its descendants.
     for (const [id, parent] of parents) if (parent && removed.has(parent)) removed.add(id);
-    for (const chunkId of this.loaded.keys()) {
-      for (const [id, definition] of this.drawingDefinitions(chunkId))
-        if (removed.has(id)) tx.removeKey(chunkId, this.root(chunkId), definition.key);
+    for (const chunkId of chunks) {
+      tx.rerouteChunks.add(chunkId);
+      for (const [id, { key, record: { value } }] of this.drawingDefinitions(chunkId)) {
+        if (!removed.has(id)) continue;
+        tx.removeKey(chunkId, this.root(chunkId), key);
+        if (!("textStoryId" in value) || !value.textStoryId) continue;
+        const story = this.styles.word.metadata.word?.stories.find(story => story.storyId === value.textStoryId);
+        if (!story) continue;
+        const owner = this.definitionChunk(), storyOwner = this.styles.word.nodeChunks[story.rootNodeId] ?? chunkId;
+        await this.ensure(owner);
+        await this.ensure(storyOwner);
+        tx.set(owner,this.root(owner),`record:storyRemovals:${story.storyId}`,{field:"storyRemovals",index:1000000,value:{storyId:story.storyId}});
+        tx.deleted(storyOwner,story.rootNodeId);
+      }
     }
-    for (const definition of this.getDrawings()) {
-      if (!removed.has(definition.nodeId)) continue;
-      if("textStoryId"in definition&&definition.textStoryId){const story=this.styles.word.metadata.word?.stories.find(story=>story.storyId===definition.textStoryId);if(story){const owner=this.definitionChunk();await this.ensure(owner);tx.set(owner,this.root(owner),`record:storyRemovals:${story.storyId}`,{field:"storyRemovals",index:1000000,value:{storyId:story.storyId}});const chunkId=this.styles.word.nodeChunks[story.rootNodeId]??[...this.loaded].find(([,loaded])=>loaded.view.nodes.has(story.rootNodeId))?.[0];if(chunkId)tx.deleted(chunkId,story.rootNodeId);}}
-    }
-  });}
+  }
   private rows(table: WordNodeView): WordNodeView[] {
     return table.children.flatMap(child => child.kind === "row" ? [child] : child.children.filter(n => n.kind === "row"));
   }
@@ -2332,14 +2759,19 @@ export class WordKernelSession {
     return this.edit(async (tx) => {
       const part = (await this.textParts(target, offset))[0]!, { chunkId, node } = part;
       offset = part.from;
+      if(kind==="img")source=this.imageDrawing(tx,chunkId,source);
       const op = tx.insert(chunkId, node.from! + offset, WORD_V3_OBJECT), embed: WordEmbed = { itemId: op.opId, kind, source, path: [], ...asset };
       tx.set(chunkId, node.nodeId, "embeds", [...(node.properties.embeds as unknown as WordEmbed[] ?? []), embed]);
     });
   }
-  async insertImage(target: WordNodeTarget, offset: number, bytes: Uint8Array, mimeType: string, dimensions: {
-    readonly width?: number;
-    readonly height?: number;
-  } = {}): Promise<string> {
+  private imageDrawing(tx:WordTransaction,chunkId:string,source:WordSourceElement):WordSourceElement{
+    const a=source.attributes,id=a["data-node-id"]!;
+    const geometry={x:0,y:0,width:Number(a.width)*.75,height:Number(a.height)*.75,rotation:0,flipH:false,flipV:false};
+    const drawing=WordDrawingSchema.parse({nodeId:id,kind:"image",geometry,layout:{mode:"inline"}});
+    tx.set(chunkId,this.root(chunkId),"record:drawings:"+id,{field:"drawings",index:1000000+this.serial,value:drawing});
+    return {...source,attributes:{...a,"data-word-drawing":"image"}};
+  }
+  private async storeImage(bytes:Uint8Array,mimeType:string,dimensions:{width?:number;height?:number}={}) {
     this.ready();
     validateAssetFormat({ path: "assets/pending", mimeType, sha256: "" }, bytes);
     const intrinsic = wordImageSize(bytes, mimeType), width = dimensions.width ?? (dimensions.height && intrinsic ? dimensions.height * intrinsic.width / intrinsic.height : intrinsic?.width), height = dimensions.height ?? (dimensions.width && intrinsic ? dimensions.width * intrinsic.height / intrinsic.width : intrinsic?.height);
@@ -2354,6 +2786,13 @@ export class WordKernelSession {
       if (!indexed.assetIndex[asset.sha256]) await this.store.writeManifest(encodeChunkManifest({ ...indexed, assetIndex: { ...indexed.assetIndex, [asset.sha256]: { mimeType, byteLength: asset.byteLength } } }));
     }
     this.manifest = { ...this.manifest, assetIndex: { ...this.manifest.assetIndex, [asset.sha256]: { mimeType, byteLength: asset.byteLength } } };
+    return {width,height,asset,path};
+  }
+  async insertImage(target: WordNodeTarget, offset: number, bytes: Uint8Array, mimeType: string, dimensions: {
+    readonly width?: number;
+    readonly height?: number;
+  } = {}): Promise<string> {
+    const {width,height,asset,path}=await this.storeImage(bytes,mimeType,dimensions);
     const attributes: Record<string, string> = { "data-node-id": this.newId("image"), src: path, alt: "" };
     attributes.width = String(width);
     attributes.height = String(height);
@@ -2628,12 +3067,18 @@ export class WordKernelSession {
       return { kind: "item-range", chunkId, start: index.itemAt(node.from! + from), end: index.itemAt(node.from! + to - 1), bias: "after", quoteFallback: node.text!.slice(from, to), originalSpans: index.spans(node.from! + from, node.from! + to) };
     });
   }
+  private async objectOwner(id:string):Promise<string>{
+    const owner=this.styles.word.nodeChunks[id]??this.getDrawingDirectory().find(entry=>entry.nodeId===id)?.chunkId;
+    if(owner && hasWordObject(await this.ensure(owner),id))return owner;
+    for(const [chunkId,{view}] of this.loaded) if(hasWordObject(view,id))return chunkId;
+    return fail("请选择有效的 Word 对象。");
+  }
   addAnnotation(anchor: ItemRangeAnchor | MovableContainerAnchor, body: string, options: { readonly replyTo?: string } = {}): Promise<string> {
     return this.edit(async (tx) => {
       if(anchor.kind==="item-range")ItemRangeAnchorSchema.parse(anchor);
       if (!body.trim())
         fail("An annotation needs a body.");
-      const chunkId = anchor.kind === "item-range" ? anchor.chunkId : (await this.target(anchor.nodeId)).chunkId;
+      const chunkId = anchor.kind==="item-range"?anchor.chunkId:await this.objectOwner(anchor.nodeId);
       await this.ensure(chunkId);
       if (options.replyTo !== undefined) {
         const parents = await this.annotationParts(options.replyTo);
@@ -2911,6 +3356,7 @@ export class WordKernelSession {
       for (const view of main) {
         for (const node of view.nodes.values()) {
           nodeChunks[node.nodeId] = view.chunkId;
+          if (node.properties.opaque) sourceIds(node.properties.opaque as unknown as WordSourceElement, view.chunkId);
           for (const run of node.runs ?? []) {
             for (const path of run.path)
               sourceIds(path, view.chunkId);
@@ -2937,7 +3383,9 @@ export class WordKernelSession {
         const table = descriptor.tableRows ? view.nodes.get(descriptor.tableRows.tableId) : undefined;
         return { ...descriptor, mayHaveTables: view.blocks.some(wordTablePresence), topNodeIds: view.blocks.map(n => n.nodeId), ...(table && descriptor.tableRows ? { tableRows: { ...descriptor.tableRows, to: wordTableLayout(table).rows.length, total: wordTableLayout(table).rows.length } } : {}) };
       });
-      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { pendingHunks: this.reviews.directory(), agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
+      const drawingDirectory = [...(this.styles.word.drawingDirectory ?? []).filter(entry => !active.has(entry.chunkId)), ...main.flatMap(drawingEntries)];
+      const drawingDeltaChunks = this.styles.word.drawingDeltaChunks?.filter(id => !active.has(id)) ?? [];
+      this.styles = setWordStyles(this.styles.tokens, this.styles.themeCss, { ...this.styles.word, chunks, nodeChunks, drawingDirectory, drawingDeltaChunks, annotationChunks, annotationFragments, revisionChunks, collaboration: { pendingHunks: this.reviews.directory(), agentRunChunks: Object.fromEntries([...this.agentRunChunks].map(([id, chunks]) => [id, [...chunks]])), branchChunks: Object.fromEntries([...this.branchChunks].map(([id, chunks]) => [id, [...chunks]])) } });
       await this.store.writeStyles(this.styles.tokens, this.styles.themeCss);
       const latest = decodeChunkManifest(await this.store.readManifest()), headings = main.flatMap(v => v.headings);
       const outline = [...latest.outline.filter(entry => !active.has(entry.chunkId)), ...headings].sort((a, b) => this.chunkOrder.get(a.chunkId)! - this.chunkOrder.get(b.chunkId)!);
@@ -2962,6 +3410,7 @@ export class WordKernelSession {
     await this.client.dispose();
     this.assetCache.dispose();
     this.loaded.clear();
+    this.readPins.clear();
     this.definitionRecords.clear();
     this.chunkOrder.clear();
     this.pendingLoads.clear();

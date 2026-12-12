@@ -1076,3 +1076,331 @@ it("previews a rotated Word resize around the opposite corner without publishing
       .toMatchObject({x:150,y:120,width:120,height:60});
   } finally { await h.close(); }
 });
+
+it("W08 inserts a native page field and edits first-page header independently", async () => {
+  const h = await openMacParityWorkbench(), page = h.page;
+  try {
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await page.getByRole("tab", { name: "插入", exact: true }).click();
+    await button("页码").click({ timeout: 3000 });
+    const dialog = page.getByRole("dialog", { name: "页码与页眉页脚位置" });
+    await dialog.getByLabel("重新编号").check();
+    await dialog.getByLabel("起始页码").fill("5");
+    await dialog.getByLabel("编号格式").selectOption("upperRoman");
+    await dialog.getByLabel("页脚底端距离 (pt)").fill("44");
+    await dialog.getByRole("button", { name:"确定", exact: true }).click();
+    await dialog.waitFor({ state:"hidden", timeout: 3000 });
+    expect(await page.evaluate(() => (window as any).mac.session.getStyles().word.metadata.sections[0])).toMatchObject({
+      pageNumberStart: 5, pageNumberFormat: "upperRoman", footerDistance: 44,
+    });
+    await button("页眉").click();
+    await page.getByLabel("页眉页脚类型").selectOption("first");
+    await page.waitForFunction(() => (window as any).mac.session.getStyles().word.metadata.sections[0].headers.first);
+    expect(await page.getByLabel("首页不同").isChecked()).toBe(true);
+    await button("删除页眉").click();
+    await page.getByRole("tab", { name:"页眉和页脚",exact:true }).waitFor({state:"hidden"});
+    const section = await page.evaluate(() => (window as any).mac.session.getStyles().word.metadata.sections[0]);
+    expect(section.headers.first).toBeUndefined();
+    expect(section.headers.default).toBeTruthy();
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {
+    await h.close();
+  }
+});
+
+it("W09 edits text and image watermarks behind the page without retaining empty header DOM",async()=>{
+ const h=await openMacParityWorkbench(),page=h.page;
+ try {
+   await page.getByRole("tab",{name:"设计",exact:true}).click();
+   const dialog=page.getByRole("dialog",{name:"水印",exact:true});
+   const open=()=>page.getByRole("button",{name:"水印",exact:true}).click();
+   const submit=async()=>{
+     await dialog.getByRole("button",{name:"确定",exact:true}).click();
+     await dialog.waitFor({state:"hidden",timeout:3000});
+   };
+   await open();
+   await dialog.getByLabel("水印文字").fill("初稿");
+   await submit();
+   const mark=page.locator("[data-word-watermark]").first();
+   await mark.waitFor({timeout:3000});
+   expect(await mark.textContent()).toBe("初稿");
+   expect(await mark.evaluate(node=>getComputedStyle(node).zIndex)).toBe("-1");
+   await open();
+   await dialog.getByLabel("水印类型").selectOption("image");
+   await dialog.getByLabel("水印图片").setInputFiles({name:"watermark.png",mimeType:"image/png",buffer:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=","base64")});
+   await submit();
+   await expect.poll(()=>mark.evaluate(node=>(node as HTMLImageElement).naturalWidth)).toEqual(1);
+   await open();
+   await dialog.getByLabel("水印类型").selectOption("none");
+   await submit();
+   await mark.waitFor({state:"detached",timeout:3000});
+   expect(await page.locator('.sdk-page-story[data-office-story="header"]').count()).toBe(0);
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ } finally {await h.close();}
+});
+
+const stage4Table = () => macosWordDocx(wordParagraph(wordRun("表格")) +
+  '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="4000"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>' +
+  [["12","8"],["23",""]].map(row => "<w:tr>"+row.map(t=>'<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr>'+wordParagraph(t?wordRun(t):"")+'</w:tc>').join("")+"</w:tr>").join("") +
+  '</w:tbl>'+wordParagraph(""));
+it("W11 commits grid, row and cell properties together and writes both header states and a calculated formula",async()=>{
+  const h=await openMacParityWorkbench(stage4Table()),page=h.page;
+  try {
+    const cells=page.locator(".word-v3-body table td");
+    const tab=(name:string)=>page.getByRole("tab",{name,exact:true}).click({timeout:3000});
+    const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+    const xml=async()=>new TextDecoder().decode(readDocumentZip(new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()))).get("word/document.xml"));
+    await cells.last().click();
+    await tab("表格布局");
+    await button("公式");
+    const formula=page.getByRole("dialog",{name:"表格公式"});
+    await formula.getByLabel("公式",{exact:true}).fill("=SUM(A1:A2)");
+    expect(await formula.getByLabel("计算结果").textContent()).toBe("35");
+    await formula.getByRole("button",{name:"确定",exact:true}).click();
+    await formula.waitFor({state:"hidden",timeout:3000});
+    expect(await xml()).toContain("SUM(A1:A2)");
+    await cells.first().click();
+    await tab("表格布局");
+    const header=page.getByRole("button",{name:"重复标题行",exact:true});
+    await header.click();
+    await expect.poll(()=>header.getAttribute("aria-pressed")).toBe("true");
+    expect(await xml()).toContain("<w:tblHeader");
+    await header.click();
+    await expect.poll(()=>header.getAttribute("aria-pressed")).toBe("false");
+    expect(await xml()).toMatch(/<w:tblHeader w:val="(?:false|0)"/);
+    await button("属性");
+    const props=page.getByRole("dialog",{name:"表格属性"}),field=(name:string)=>props.getByLabel(name,{exact:true});
+    await field("表格对齐").selectOption("center");
+    await field("文字环绕").selectOption("1");
+    await tab("行");
+    await field("行高").fill("32pt");
+    await field("行高值是").selectOption("exact");
+    await field("禁止跨页断行").check();
+    await tab("列");
+    await field("第 1 列宽度 (pt)").fill("96");
+    await tab("单元格");
+    await field("单元格右边距").fill("8pt");
+    await tab("边框和底纹");
+    await field("右上至左下斜线").check();
+    await field("单元格底纹").fill("#22ccdd");
+    await props.getByRole("button",{name:"确定",exact:true}).click();
+    await props.waitFor({state:"hidden",timeout:3000});
+    const output=await xml();
+    for(const part of ['<w:tblpPr','<w:jc w:val="center"', '<w:trHeight','w:hRule="exact"','<w:cantSplit','<w:gridCol w:w="1920"','<w:tcMar','w:w="160"','<w:tr2bl','22CCDD']) expect(output.toUpperCase()).toContain(part.toUpperCase());
+    await page.evaluate(()=>(window as any).mac.reopen());
+    await page.getByRole("button",{name:"撤销",exact:true}).first().click();
+    await expect.poll(xml).not.toContain("<w:tr2bl");
+    expect(await xml()).not.toContain('w:hRule="exact"');
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("W11 erases an interior border with Shift, merges on a normal click and exits via Escape",async()=>{
+  const h=await openMacParityWorkbench(stage4Table()),page=h.page;
+  try {
+    const cells=page.locator(".word-v3-body table td");
+    await cells.first().click();
+    await page.getByRole("tab",{name:"表格布局",exact:true}).click();
+    const eraser=page.getByRole("button",{name:"擦除",exact:true});
+    await eraser.click();
+    const edge=async(only:boolean)=>{
+      const box=(await cells.first().boundingBox())!;
+      if(only)await page.keyboard.down("Shift");
+      await page.mouse.click(box.x+box.width-2,box.y+box.height/2);
+      if(only)await page.keyboard.up("Shift");
+    };
+    await edge(true);
+    await expect.poll(()=>cells.first().evaluate(node=>(node as HTMLElement).style.borderRightStyle)).toBe("none");
+    expect(await cells.count()).toBe(4);
+    await edge(false);
+    await expect.poll(()=>cells.count()).toBe(3);
+    await page.keyboard.press("Escape");
+    expect(await eraser.getAttribute("aria-pressed")).toBe("false");
+    expect(await cells.first().textContent()).toContain("128");
+    expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("W13 W33 uses the existing canvas to marquee several shapes and aligns them after selection",async()=>{
+  const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Targets")))),page=h.page;
+  try{
+    await page.evaluate(async()=>{
+      const {session,select,adapter}=(window as any).mac,point=select();
+      for(const [x,y] of [[12,38],[102,56],[262,92]]) await session.insertWordDrawing(point,0,{
+        geometry:{x,y,width:60,height:40,rotation:0,flipH:false,flipV:false},
+        layout:{mode:"floating",wrap:"none"},object:{kind:"shape",preset:"rect"}});
+      await adapter.handle.editor.idle();
+    });
+    const objects=page.locator(".word-v3-front [data-sdk-word-object]");
+    await expect.poll(()=>objects.count()).toBe(3);
+    const rect=await objects.evaluateAll(nodes=>{
+      const boxes=nodes.map(node=>node.getBoundingClientRect());return {left:Math.min(...boxes.map(b=>b.left)),right:Math.max(...boxes.map(b=>b.right)),top:Math.min(...boxes.map(b=>b.top)),bottom:Math.max(...boxes.map(b=>b.bottom))};
+    });
+    await page.getByRole("tab",{name:"布局",exact:true}).click();
+    await page.getByRole("button",{name:"选择区域",exact:true}).click({timeout:3000});
+    const dom=()=>page.evaluate(()=>(window as any).mac.adapter.handle.editor.canvas.element.shadowRoot.querySelectorAll("*").length);
+    const before=await dom();
+    await page.mouse.move(rect.left-5,rect.top-5);await page.mouse.down();await page.mouse.move(rect.right+5,rect.bottom+5,{steps:3});
+    expect(await dom()).toBe(before);
+    await page.mouse.up();
+    await page.getByRole("tab",{name:"形状格式",exact:true}).waitFor({timeout:3000});
+    expect(await dom()).toBe(before);
+    const align=async(label:string)=>{
+      await page.getByRole("button",{name:"对齐",exact:true}).click({timeout:3000});
+      await page.getByRole("menuitem",{name:label,exact:true}).click({timeout:3000});
+    };
+    await align("顶端对齐");
+    const geometry=()=>page.evaluate(()=>(window as any).mac.session.getDrawings().map((d:any)=>d.geometry));
+    await expect.poll(async()=>new Set((await geometry()).map((g:any)=>Math.round(g.y))).size).toBe(1);
+    await align("横向分布");
+    await expect.poll(async()=>(await geometry()).map((g:any)=>Math.round(g.x)).sort((a:number,b:number)=>a-b)).toEqual([12,137,262]);
+    await page.getByRole("button",{name:"旋转",exact:true}).click();
+    await page.getByRole("menuitem",{name:"水平翻转",exact:true}).click();
+    await expect.poll(async()=>(await geometry()).every((g:any)=>g.flipH)).toBe(true);
+    expect(h.errors).toEqual([]);
+  }finally{await h.close();}
+});
+it("W13 rotates and crops a CAS picture through canvas hit regions and creates a movable image comment",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Picture")))),page=h.page;
+ try{
+   const id=await page.evaluate(async()=>{
+     const {session,adapter,select}=(window as any).mac;
+     const bytes=Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),c=>c.charCodeAt(0));
+     await session.insertImage(select(),0,bytes,"image/png",{width:160,height:100});
+     const pic=session.getDrawings()[0];
+     await session.updateDrawing(pic.nodeId,{geometry:{...pic.geometry,x:84,y:84},layout:{mode:"floating",wrap:"none"}});
+     await adapter.handle.editor.idle();return pic.nodeId;
+   });
+   const frame=page.locator(".word-v3-front [data-sdk-word-object]").first();
+   await frame.click({timeout:3000});
+   const source=()=>page.evaluate(()=>(window as any).mac.session.getDrawings()[0]);
+   const box=(await frame.boundingBox())!,x=box.x+box.width/2,y=box.y+box.height/2;
+   await page.mouse.move(x,box.y-23);await page.mouse.down();await page.mouse.move(x+80,y,{steps:4});await page.mouse.up();
+   await expect.poll(async()=>Math.round((await source()).geometry.rotation)).toBe(90);
+   await page.getByRole("button",{name:"撤销",exact:true}).first().click();
+   await expect.poll(async()=>(await source()).geometry.rotation).toBe(0);
+   await frame.click();
+   await page.getByRole("button",{name:"裁剪",exact:true}).click({timeout:3000});
+   await page.mouse.move(box.x+1,y);await page.mouse.down();await page.mouse.move(box.x+41,y,{steps:4});await page.mouse.up();
+   await expect.poll(async()=>Math.round((await source()).crop?.left*100)).toBe(25);
+   await page.getByRole("button",{name:"新建批注",exact:true}).first().click({timeout:3000});
+   await page.getByLabel("批注内容或回复").fill("图片内容");
+   await page.getByRole("button",{name:"发送",exact:true}).click({timeout:3000});
+   await expect.poll(()=>page.evaluate(()=>(window as any).mac.session.getAnnotations()[0]?.anchor)).toEqual({kind:"node-item",nodeId:id});
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});
+it("W14 creates a text box and a connected elbow, then sets reference boxes, fill, stroke and wrap distances",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Objects")))),page=h.page;
+ try {
+   const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+   const insert=()=>page.getByRole("tab",{name:"插入",exact:true}).click({timeout:3000});
+   const dialog=(name:string)=>page.getByRole("dialog",{name,exact:true});
+   const submit=async(name:string)=>{await dialog(name).getByRole("button",{name:"确定",exact:true}).click({timeout:3000});await dialog(name).waitFor({state:"hidden",timeout:3000});};
+   await insert();await button("文本框");
+   await dialog("插入文本框").getByLabel("文本框内容").fill("原生文本");
+   await submit("插入文本框");
+   await button("布局和属性");
+   const props=dialog("对象布局与属性");
+   await props.getByRole("tab",{name:"文字环绕"}).click();
+   await props.getByLabel("水平位置相对于").selectOption("page");
+   await props.getByLabel("垂直位置相对于").selectOption("page");
+   await props.getByLabel("右侧环绕距离 (pt)").fill("16");
+   await props.getByRole("tab",{name:"填充与轮廓"}).click();
+   await props.getByLabel("形状填充").fill("#ccccff");
+   await props.getByLabel("轮廓颜色").fill("#006600");
+   await props.getByLabel("轮廓宽度 (pt)").fill("2");
+   await submit("对象布局与属性");
+   await insert();await button("连接线");
+   const line=dialog("插入连接线");
+   await line.getByLabel("连接线类型").selectOption("elbow");
+   await line.getByLabel("起点对象").selectOption({index:1});
+   await submit("插入连接线");
+   const reopened=await page.evaluate(()=>(window as any).mac.reopen());
+   expect(reopened.find((d:any)=>d.kind==="connector")).toMatchObject({connector:{routing:"elbow",startNodeId:expect.any(String)}});
+   expect(reopened.find((d:any)=>d.kind==="textBox")).toMatchObject({layout:{horizontal:"page",vertical:"page",distances:{right:16}}});
+   const bytes=new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()));
+   const xml=new TextDecoder().decode(readDocumentZip(bytes).get("word/document.xml")).toUpperCase();
+   expect(xml).toContain("CCCCFF");expect(xml).toContain("006600");
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ } finally {await h.close();}
+});
+
+it("W15 creates a combination chart and edits a secondary series into a scatter plot with native data",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Chart")))),page=h.page;
+ try{
+   const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+   const dialog=page.getByRole("dialog"),field=(name:string)=>dialog.getByLabel(name,{exact:true});
+   const submit=async()=>{await dialog.getByRole("button",{name:"确定",exact:true}).click({timeout:3000});await dialog.waitFor({state:"hidden",timeout:3000});};
+   await page.getByRole("tab",{name:"插入",exact:true}).click();
+   await button("图表");
+   await field("图表类型").selectOption("combo",{timeout:3000});
+   await field("图表标题").fill("需求与单价");
+   await button("添加系列");
+   await button("删除系列");
+   await button("添加分类");
+   await field("分类 4").fill("上海");
+   await field("选择系列").selectOption("1");
+   await field("系列名称").fill("单价");
+   await field("系列颜色").fill("#cc3300");
+   await field("数据标记").selectOption("square");
+   await field("数值 4").fill("102");
+   await field("编辑坐标轴").selectOption("secondaryValue");
+   await field("坐标轴标题").fill("价格");
+   await field("最大值").fill("300");
+   await field("最小值").fill("0");
+   expect(await dialog.locator("svg").count()).toBeGreaterThan(0);
+   await submit();
+   const first=(await page.evaluate(()=>(window as any).mac.reopen()))[0].chart;
+   expect(first).toMatchObject({kind:"combo",title:"需求与单价",secondaryMaximum:300,axes:{secondaryValue:{title:"价格"}}});
+   expect(first.categories.at(-1)).toBe("上海");
+   expect(first.series[1]).toMatchObject({name:"单价",marker:"square",axis:"secondary",kind:"line",values:[2,4,6,102]});
+   await button("编辑图表");
+   await field("选择系列").selectOption("1");
+   await field("系列类型").selectOption("scatter");
+   await field("X 值 1").fill("0.5");
+   await button("删除分类 2");
+   await submit();
+   const edited=(await page.evaluate(()=>(window as any).mac.reopen()))[0].chart;
+   expect(edited.series[1]).toMatchObject({kind:"scatter",axis:"secondary",xValues:[0.5,3,4],values:[2,6,102]});
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});
+
+it("W15 previews math, inserts native OMML, edits the tree by double click and reopens the new equation",async()=>{
+ const h=await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("Equation")))),page=h.page;
+ try{
+   const button=(name:string)=>page.getByRole("button",{name,exact:true}).click({timeout:3000});
+   const dialog=page.getByRole("dialog"),field=(name:string)=>dialog.getByLabel(name,{exact:true});
+   const submit=async()=>{await dialog.getByRole("button",{name:"确定",exact:true}).click({timeout:3000});await dialog.waitFor({state:"hidden",timeout:3000});};
+   await page.getByRole("tab",{name:"插入",exact:true}).click();
+   await button("公式");
+   await button("分数");
+   await dialog.locator("math mfrac").waitFor({timeout:3000});
+   await submit();
+   const math=page.locator(".word-v3-body .sdk-word-equation-view").first();
+   await math.dblclick({timeout:3000});
+   await field("公式文本 1").fill("z",{timeout:3000});
+   expect(await dialog.locator("math").textContent()).toContain("z");
+   await submit();
+   await expect.poll(()=>math.textContent()).toContain("z");
+   const bytes=new Uint8Array(await page.evaluate(()=>(window as any).mac.exportBytes()));
+   const xml=new TextDecoder().decode(readDocumentZip(bytes).get("word/document.xml"));
+   expect(xml).toContain("<m:f>");expect(xml).toContain(">z</m:t>");
+   const reopened=await openMacParityWorkbench(bytes);
+   try{
+    await reopened.page.locator(".sdk-word-equation-view mfrac").first().waitFor({timeout:3000});
+    expect(await reopened.page.locator(".sdk-word-equation-view").first().textContent()).toContain("z");
+    expect(reopened.errors).toEqual([]);
+   }finally{await reopened.close();}
+   expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);
+   expect(h.errors).toEqual([]);
+ }finally{await h.close();}
+});

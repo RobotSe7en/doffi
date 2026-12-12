@@ -710,9 +710,14 @@ export function pageFlow(
     );
   }
   function cellBlocks(cell: HTMLTableCellElement): HTMLElement[] {
-    const blocks = [...cell.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li")].filter(
-      (node) => !node.querySelector("p,h1,h2,h3,h4,h5,h6,li"),
-    );
+    // A floating textbox is a separate story. Its nested paragraphs must
+    // neither suppress pagination of the anchor paragraph nor be split as
+    // ordinary cell text. Lists still resolve to their innermost blocks.
+    const selector = "p,h1,h2,h3,h4,h5,h6,li";
+    const inStory = (node: Element): boolean => !!node.closest("[data-word-drawing],.sdk-word-drawing-text");
+    const blocks = [...cell.querySelectorAll<HTMLElement>(selector)].filter(node =>
+      !inStory(node) && ![...node.querySelectorAll(selector)].some(child => !inStory(child)));
+
     return blocks.length ? blocks : [cell];
   }
   function canStartRow(blocks: readonly HTMLElement[][], end: number): boolean {

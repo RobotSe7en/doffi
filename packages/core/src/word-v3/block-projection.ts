@@ -1,3 +1,4 @@
+import { hasWordObject } from "./drawing-connections.js";
 import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "./mark-css.js";
 import { DocumentError } from "../errors.js";
 import { escapeHtmlWithCr as escapeHtml } from "../internal/html-utils.js";
@@ -254,7 +255,7 @@ export function projectWordChunk(snapshot: ChunkProjectionSnapshot, _styles: Wor
     if (props.annotation) {
       const annotation = props.annotation as unknown as WordAnnotation, anchor = annotation.anchor;
       if (anchor.kind === "node-item") {
-        const node = nodes.get(anchor.nodeId) ?? [...nodes.values()].find(node => (node.runs ?? []).some(run => run.path.some(p => p.attributes["data-node-id"] === anchor.nodeId) || run.embed?.source.attributes["data-node-id"] === anchor.nodeId));
+        const node = hasWordObject({nodes},anchor.nodeId);
         annotations.push({ ...annotation, ...(!node ? { status: "needs_reanchor" as const } : {}) });
         continue;
       }

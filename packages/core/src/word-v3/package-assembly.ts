@@ -1,3 +1,4 @@
+import { sectionShell } from "./section-runs.js";
 import { overlayWordDefinitions, wordDefinitionRecord } from "./definition-overlay.js";
 import { DocumentError } from "../errors.js";
 import { encode } from "../document/package.js";
@@ -95,7 +96,8 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   for (const view of views) for (const node of view.nodes.values()) if (node.kind === "story") nodeIds(node);
   const reservedIds = new Set(live);
   const reserveSource = (source: import("./types.js").WordSourceNode): void => { if (source.kind !== "element") return; if (source.attributes["data-node-id"]) reservedIds.add(source.attributes["data-node-id"]); for (const child of source.children) reserveSource(child); };
-  reserveSource(styles.word.shell);
+  const shell = sectionShell(styles.word, chunks);
+  reserveSource(shell);
   for (const view of views) for (const node of view.nodes.values()) if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as import("./types.js").WordSourceElement);
   const projectedOwners = new Set<string>();
   for (const node of logicalNodes.values()) for (const run of node.runs ?? [])
@@ -218,7 +220,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
       const node = logicalNodes.get(range.nodeId)!, from = wordNativeOffset(node, range.from), to = wordNativeOffset(node, range.to);
       return { nodeId: range.nodeId, from, to, quote: wordNativeText(node).slice(from, to) };
     };
-    const anchor = ranges.length === 1 ? { kind: "text" as const, ...nativeRange(ranges[0]!) } : ranges.length ? { kind: "text-set" as const, ranges: ranges.map(nativeRange) } : original?.anchor ?? { kind: "node" as const, nodeId: annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : styles.word.chunks[0]!.ownerNodeId };
+    const anchor = ranges.length === 1 ? { kind: "text" as const, ...nativeRange(ranges[0]!) } : ranges.length ? { kind: "text-set" as const, ranges: ranges.map(nativeRange) } : annotation.anchor.kind==="node-item" && (original?.anchor.kind==="text" || original?.anchor.kind==="text-set") && live.has(annotation.anchor.nodeId) ? {kind:"node" as const,nodeId:annotation.anchor.nodeId} : original?.anchor ?? { kind: "node" as const, nodeId: annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : styles.word.chunks[0]!.ownerNodeId };
     const replies = [...original?.replies ?? [], ...[...annotationGroups.values()].map(parts => parts[0]!).filter(reply => reply.replyTo === annotation.annotationId).map(reply => ({ replyId: reply.annotationId, instruction: reply.body, ...(reply.status === "needs_reanchor" ? {} : { status: reply.status }) }))];
     annotations.push({ ...(original ?? { documentId, baseRevision: 0 }), annotationId: annotation.annotationId, documentId, baseRevision: 0, status: alive[0]?.status ?? "needs_reanchor", anchor, ...(replies.length ? { replies } : {}), ...(original && "bodyNodeId" in original ? {} : { instruction: annotation.body || "Comment" }) } as Annotation);
   }
@@ -254,7 +256,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   };
   reference(metadata);
   reference(annotations);
-  sourceReferences(styles.word.shell);
+  sourceReferences(shell);
   for (const node of logicalNodes.values()) {
     reference(node.attributes);
     if (node.properties.opaque)
@@ -270,7 +272,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
   const paths = styles.word.stylePaths.length ? styles.word.stylePaths : ["styles.css"];
   for (const [path, index] of paths.map((path, index) => [path, index] as const))
     files.set(path, encode((styleParts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === paths.length - 1 ? "\n" + styleDefinitions.join("\n") : "")));
-  const html = "<!doctype html>" + wordSourceHtml(styles.word.shell, resolve, undefined, reservedIds);
+  const html = "<!doctype html>" + wordSourceHtml(shell, resolve, undefined, reservedIds);
   if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(html))
     throw new DocumentError("InvalidDocument", "Native Word text cannot contain incomplete UTF-16 or control separators.");
   if(metadata.word && revisionAliases.size){const revisions=new Map(metadata.word.revisions.map(revision=>[revision.nodeId,revision]));for(const[id,original]of revisionAliases){const revision=revisions.get(original);if(revision)metadata.word.revisions.push({...revision,nodeId:id,revisionId:id,groupId:revision.groupId??revision.revisionId??original});}}

@@ -1,3 +1,4 @@
+import { wordPageSetup } from "../word-grid.js";
 import { DocumentError, encodeThemeCss, isDocumentTextBoundary, wordNodeHtml } from "@doffi/core";
 import type { WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
@@ -306,6 +307,29 @@ export class OffscreenMeasurePool {
     return [...ids];
   }
   get pendingCount(): number { return this.jobs.size; }
+  /** LayoutIndex keeps lightweight page/line offsets. Revisit an evicted
+   * physical source through request(), which reconstructs its paint tree. */
+  releasePaintCache(retained: ReadonlySet<string>, limit = 32): string[] {
+    if (this.results.size <= limit) return [];
+    const ids: string[] = [];
+    for (const id of this.results.keys()) {
+      if (this.results.size <= limit) break;
+      if (retained.has(id) || this.jobs.has(id) || this.sweepLeases.has(id)) continue;
+      this.dropReflow(id);
+      this.measuredSources.delete(id);
+      this.results.delete(id);
+      this.floatingTableContexts.delete(id);
+      for (const [key, proof] of this.tocLabels) if (proof.chunkId === id) this.tocLabels.delete(key);
+      ids.push(id);
+    }
+    return ids;
+  }
+  protectedSources(): Set<string> {
+    const ids = new Set([...this.jobs.keys(), ...this.sweepLeases.keys(), ...this.results.keys()]);
+    for (const [id, dependents] of this.dependents)
+      if ([...dependents].some(owner => ids.has(owner))) ids.add(id);
+    return ids;
+  }
   get measuredChunkIds(): readonly string[] { return [...this.results.keys()]; }
   get(chunkId: string): WordMeasuredChunk | undefined { return this.results.get(chunkId); }
   tryPatchTocLabels(fieldId: string, labels: ReadonlyMap<string, string>): boolean {
@@ -530,7 +554,7 @@ export class OffscreenMeasurePool {
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
-      const context = tableContexts.length ? undefined : this.reuseContext(view, numbering);
+      const context = tableContexts.length || currentStyles.word.sectionStarts ? undefined : this.reuseContext(view, numbering);
       const prior = this.measuredSources.get(job.id);
       const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss && prior.key === context.key && prior.signatures.length === context.signatures.length ? prior : undefined;
       const floatingDrawingIds = new Set(view.records.flatMap(record => {
@@ -566,7 +590,21 @@ export class OffscreenMeasurePool {
       node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "v3:continuations": projections } };
     }
     this.indexEndnotes(view);
-    const descriptor = this.index.descriptor(job.id), setup = this.index.setupForChunk(job.id), pitch = this.index.pitchForChunk(job.id);
+    const descriptor = this.index.descriptor(job.id), pitch = this.index.pitchForChunk(job.id);
+    const starts = currentStyles.word.sectionStarts, sectionIndex = starts
+      ? currentStyles.word.metadata.sections.indexOf(this.session.sectionAt(job.id, node.nodeId))
+      : descriptor.sectionIndex!;
+    const section = currentStyles.word.metadata.sections[sectionIndex]!;
+    const setup = !this.index.draft && sectionIndex !== descriptor.sectionIndex
+      ? wordPageSetup(section, currentStyles.word.metadata.pageSetup) : this.index.setupForChunk(job.id);
+    const isBoundary = (id:string): boolean => !!starts?.some(start => start.chunkId === job.id && start.nodeId === id);
+    if (!this.index.draft && isBoundary(node.nodeId) && section.breakType !== "continuous" && progress.row === 0) {
+      const absolute = progress.initialInset + progress.advance;
+      let first = Math.ceil((absolute - .001)/pitch);
+      const physical = this.index.firstPageForChunk(job.id) + first + 1;
+      if (section.breakType === "evenPage" && physical % 2 || section.breakType === "oddPage" && physical % 2 === 0) first++;
+      progress.advance = first * pitch - progress.initialInset;
+    }
     const area = wordPx(setup.height - setup.margins.top - setup.margins.bottom), width = wordPx(setup.width - setup.margins.left - setup.margins.right);
     // Layout coordinates are quantized to 1/64 CSS px. A painted bottom
     // a few thousandths before the logical pitch must start the next unit on
@@ -600,18 +638,17 @@ export class OffscreenMeasurePool {
       let cost = wordNodeCost(node);
       for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
         const next = progress.nodes[i]!, nextCost = wordNodeCost(next);
-        if (!batchableParagraph(next) || /(?:break-before|page-break-before)\s*:\s*(?:page|always|left|right)/.test(next.attributes.style ?? "") || cost + nextCost > 400) break;
+        if (isBoundary(next.nodeId) || !batchableParagraph(next) || /(?:break-before|page-break-before)\s*:\s*(?:page|always|left|right)/.test(next.attributes.style ?? "") || cost + nextCost > 400) break;
         batch.push(next); cost += nextCost;
       }
     } else if (batchableParagraph(node)) {
       let cost = wordNodeCost(node);
       for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
         const next = progress.nodes[i]!;
-        if (!batchableParagraph(next) || cost + wordNodeCost(next) > 200) break;
+        if (isBoundary(next.nodeId) || !batchableParagraph(next) || cost + wordNodeCost(next) > 200) break;
         batch.push(next); cost += wordNodeCost(next);
       }
     }
-    const section = this.session.getStyles().word.metadata.sections[descriptor.sectionIndex!]!;
     const columns = this.index.draft ? 1 : section.columns?.count ?? 1;
     const columnPhase = inset / area * columns, startColumn = Math.floor(columnPhase + 0.00001), columnInset = Math.max(0, columnPhase - startColumn) * area;
     const flowInset = columns === 1 ? inset : startColumn * area + columnInset;
@@ -695,7 +732,7 @@ export class OffscreenMeasurePool {
       if (reflow) dom = restoreWordReflowUnit(this.element, reflow, this.limits.maxNodes, section, this.theme);
       if (dom) this.reflowHits++;
       else dom = await createWordChunkDom(this.element.ownerDocument, this.element, measurementView, this.session.getStyles(), {
-        ...latestDescriptor, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart,
+        ...latestDescriptor, sectionIndex, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart,
       }, {
         ...(captureReflow ? { captureReflow } : {}), blocks: [...tableCarriers, ...batch],
         ...(rows ? { rowOffset: descriptor.tableRows!.from + progress.row, totalRows: descriptor.tableRows!.total } : {}),
