@@ -3,6 +3,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
+import { preview } from "vite";
+import { resolveLocalBrowserExecutable } from "../scripts/playwright.mjs";
 import ts from "typescript";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { packPackages } from "../scripts/pack.mjs";
@@ -168,6 +171,92 @@ window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, cre
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
+
+test("packed Office codecs transfer data and release dedicated browser Workers on all exit paths", async () => {
+  for (const suffix of ["Docx", "Pptx"]) {
+    writeFileSync(join(consumer, suffix + ".js"),
+      `import { start${suffix}CodecWorker } from "@doffi/office"; start${suffix}CodecWorker(self);`);
+  }
+  writeFileSync(join(consumer, "fault.js"), 'self.onmessage = () => { throw new Error("codec worker stopped"); };');
+  buildHost(consumer, `
+import { InMemoryChunkStore } from "@doffi/core";
+import { importDocxInWorker, exportDocxInWorker, importPptxInWorker, exportPptxInWorker } from "@doffi/office";
+window.exercise = async function (kind) {
+  const word = kind === "document";
+  const decode = word ? importDocxInWorker : importPptxInWorker;
+  const encode = word ? exportDocxInWorker : exportPptxInWorker;
+  const source = new Uint8Array(await (await fetch(word ? "/input.docx" : "/input.pptx")).arrayBuffer());
+  const store = () => new InMemoryChunkStore({
+    formatVersion:2, documentId:"packed", kind, outline:[], chunkIndex:{}, assetIndex:{}, versionVector:{}
+  });
+  const tasks = [];
+  const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)));
+  observer.observe({type:"longtask"});
+  let started = 0, terminated = 0;
+  function spawn(fault = false) {
+    const worker = fault ? new Worker(new URL("./fault.js", import.meta.url), {type:"module"}) :
+      word ? new Worker(new URL("./Docx.js", import.meta.url), {type:"module"}) :
+        new Worker(new URL("./Pptx.js", import.meta.url), {type:"module"});
+    if (fault) worker.addEventListener("error", event => event.preventDefault());
+    started++;
+    const terminate = worker.terminate.bind(worker);
+    worker.terminate = () => { terminated++; terminate(); };
+    return worker;
+  }
+  const open = (target, bytes, signal, fault) => decode(spawn(fault), bytes, target, {documentId:"packed",signal});
+  const failure = async pending => {
+    try { await pending; } catch (error) { return { code:error.code, message:error.message }; }
+    throw new Error("Expected codec failure");
+  };
+  // Start a replacement file while the first Worker is awaiting host storage.
+  const obsolete = store(), current = store(), controller = new AbortController(), bytes = source.slice();
+  let replacement;
+  obsolete.writeStyles = async () => {
+    controller.abort();
+    replacement = open(current, bytes);
+  };
+  const cancelled = await failure(open(obsolete, source.slice(), controller.signal));
+  const imported = await replacement;
+  const detached = bytes.byteLength === 0;
+  const saved = await encode(spawn(), current);
+  const outputBytes = saved.bytes.length;
+  const reopened = await open(store(), saved.bytes);
+  const denied = store();
+  denied.writeStyles = async () => { throw new Error("host write failed"); };
+  const write = await failure(open(denied, source.slice()));
+  const crash = await failure(open(store(), source.slice(), undefined, true));
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  observer.disconnect();
+  return {kind, started, terminated, detached, outputBytes, cancelled, write, crash,
+    original:imported.chunkIds.length, reopened:reopened.chunkIds.length, longestMs:Math.max(0, ...tasks)};
+};
+`);
+  for (const ext of ["docx", "pptx"]) {
+    writeFileSync(join(consumer, "dist/input." + ext), readFileSync(join(consumer, "input." + ext)));
+  }
+  const server = await preview({root:consumer, configFile:false, preview:{host:"127.0.0.1",port:0,open:false}});
+  try {
+    const executablePath = resolveLocalBrowserExecutable();
+    const browser = await chromium.launch({headless:true, ...(executablePath ? {executablePath} : {})});
+    try {
+      const page = await browser.newPage();
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      await page.goto(server.resolvedUrls!.local[0]!);
+      for (const kind of ["document", "presentation"]) {
+        const report = await page.evaluate(value => (window as any).exercise(value), kind);
+        console.log("Packed Office Worker", JSON.stringify(report));
+        expect(report).toMatchObject({kind, started:6, terminated:6, detached:true,
+          cancelled:{code:"OperationCancelled"}, write:{message:"host write failed"}, crash:{code:"HostSubmissionFailed"}});
+        expect(report.original).toBeGreaterThan(0);
+        expect(report.reopened).toBe(report.original);
+        expect(report.outputBytes).toBeGreaterThan(0);
+        await expect.poll(() => page.workers().length).toBe(0);
+      }
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  } finally { await server.close(); }
+}, 120_000);
 
 test("independent React 19 host builds all three thin wrappers and checks public declarations", () => {
   install(reactConsumer, { react: "19.3.1", "react-dom": "19.3.1", "@types/react": rootManifest.devDependencies["@types/react"], "@types/react-dom": rootManifest.devDependencies["@types/react-dom"] });
