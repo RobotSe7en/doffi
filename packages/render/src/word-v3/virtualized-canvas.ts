@@ -257,10 +257,35 @@ export class VirtualizedWordCanvas {
     } finally { this.changingLayout = false; }
   }
   private onScroll = (): void => { this.sweepScrollDelta = 0; this.schedule(); };
+  private visibleInputPin(top: number): Pin | undefined {
+    if (this.mode !== "pages" || this.layoutHeld || this.measuringAll || this.navigationChunks.size) return;
+    for (const { owner } of this.pins.values()) {
+      if (!owner?.chunkId) continue;
+      const page = owner.resolved?.page ?? owner.pageIndex!;
+      if (page >= this.layout.pageAtScrollY(top) && page <= this.layout.pageAtScrollY(top + this.element.clientHeight / this.magnification)) return owner;
+    }
+    return;
+  }
+  private inputTop(pin: Pin): number | undefined {
+    const id = pin.chunkId!, metrics = this.layout.getChunk(id);
+    const block = metrics.blocks.find(item => item.blockId === pin.nodeId);
+    if (!block || metrics.estimated || metrics.startInsetPx === undefined) return;
+    // Until a shifted chunk remeasures, its old first-page inset is still
+    // baked into the mounted fragments. Follow the same block across both
+    // the initial page shift and the later fractional inset correction.
+    return this.layout.scrollTopForPage(this.layout.firstPageForChunk(id)) + metrics.startInsetPx + block.relTopPx;
+  }
   private measured(result: WordMeasuredChunk): void {
     if (this.disposed) return;
     const top = this.element.scrollTop / this.scale + this.sweepScrollDelta;
-    const delta = this.layout.updateChunkMetrics(result.chunkId, result.metrics, top).scrollDeltaPx;
+    // A partial fragment can already be visible beyond its chunk's estimated
+    // end. Anchoring to the next estimated chunk would scroll the caret by the
+    // entire newly measured suffix. Use the actual visible block instead.
+    const input = this.visibleInputPin(top);
+    const previous = input && this.inputTop(input);
+    const update = this.layout.updateChunkMetrics(result.chunkId, result.metrics, input?.chunkId === result.chunkId ? undefined : top);
+    const current = previous !== undefined && input ? this.inputTop(input) : undefined;
+    const delta = previous !== undefined && current !== undefined ? current - previous : update.scrollDeltaPx;
     // The explicit ordered sweep publishes one settled viewport. Repainting
     // every changing global prefix needlessly rebuilds identical tail DOM.
     // Scroll events still request an interactive window during the sweep.

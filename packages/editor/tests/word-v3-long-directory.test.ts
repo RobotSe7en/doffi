@@ -60,11 +60,19 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
             labels: entries.map((entry: any) => entry.pageLabel) };
         };
         const first = await refresh(), second = await refresh();
+        let rejected: string | undefined;
+        try {
+          const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts, maxNodes: 900 });
+          print.dispose();
+        } catch (error) { rejected = (error as { code?: string }).code; }
+        const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+        const printedRows = print.pages.reduce((sum: number, page: HTMLElement) => sum + page.querySelectorAll(".sdk-field-line").length, 0);
+        print.dispose();
         await session.flush();
         const bytes = (await w.wordV3Office.exportChunkedPackageToDocx(store)).bytes;
         const xml = new TextDecoder().decode(w.wordV3Office.readDocumentZip(bytes).get("word/document.xml"));
         const fieldsWritten = xml.match(/<w:fldSimple\b[^>]*\bTOC\b|<w:instrText\b[^>]*>\s*TOC\b/g)?.length ?? 0;
-        return { first, second, peak, maxBatchRows, fieldsWritten, errors };
+        return { first, second, peak, maxBatchRows, fieldsWritten, errors, rejected, printedRows };
       } finally { observer.disconnect(); await editor.dispose(); await session.dispose(); }
     }, await wordStoreData(store));
     console.log("Word long TOC", { peak: result.peak, maxBatchRows: result.maxBatchRows, pages: result.first.pages, fields: result.fieldsWritten });
@@ -75,5 +83,7 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
     expect(result.maxBatchRows).toBeGreaterThan(0); expect(result.maxBatchRows).toBeLessThanOrEqual(128);
     expect(result.peak).toBeLessThan(8000);
     expect(result.fieldsWritten).toBe(1);
+    expect(result.rejected).toBe("ResourceLimitExceeded");
+    expect(result.printedRows).toBe(2500);
   } finally { await harness.close(); }
 }, 120000);

@@ -164,3 +164,86 @@ it.each([true, false])("moves a typing lease and paints the new page while a sta
       echo: true, page: true, active: true, focus: 2, nativeId: crossed ? "p20" : "p31", nativeOffset: 2, errors: [] });
   } finally { await harness.close(); }
 }, 30000);
+
+it("honors a newly selected page during redo refresh and advances queued typing from the same native caret", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
+      const session = w.wordV3.createWordKernelSession({ actorId: "queued-input", store, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+      });
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
+      const select = (id: string): void => {
+        const span = stage.querySelector<HTMLElement>('[data-word-source-node="' + id + '"]')!;
+        stage.focus({ preventScroll: true }); native.collapse(span.firstChild, 0);
+        document.dispatchEvent(new Event("selectionchange"));
+      };
+      const type = (data: string): void => { stage.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data, bubbles: true, cancelable: true })); };
+      const text = (id: string): string => session.getChunk("s0.c0").nodes.get(id).text;
+      try {
+        await editor.ready; await canvas.measureAll(); await editor.idle();
+        const original = text("p0"), target = text("p1");
+        select("p0"); type("A"); await editor.idle();
+        await editor.run(() => session.undo()); await canvas.jumpToNode("p1", "s0.c0"); await editor.idle();
+        let enter!: () => void, release!: () => void;
+        const entered = new Promise<void>(yes => { enter = yes; }), gate = new Promise<void>(yes => { release = yes; });
+        const invalidate = canvas.invalidateChunks.bind(canvas);
+        canvas.invalidateChunks = async (ids: string[]) => { canvas.invalidateChunks = invalidate; enter(); await gate; return invalidate(ids); };
+        const redo = editor.run(() => session.redo()); await entered;
+        select("p1"); type("B"); type("C");
+        release(); await redo; await editor.idle();
+        const caret = native.getRangeAt(0).getBoundingClientRect(), box = canvas.element.getBoundingClientRect();
+        return { old: text("p0") === "A" + original, target: text("p1") === "BC" + target,
+          id: editor.selection.range.focus.nodeId, offset: editor.selection.range.focus.offset,
+          visible: caret.height > 0 && caret.bottom > box.top && caret.top < box.bottom,
+          nativeId: native.focusNode?.parentElement?.closest("[data-word-source-node]")?.dataset.wordSourceNode, errors };
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(await syntheticWordV3EditorStore(24)));
+    expect(result).toEqual({ old: true, target: true, id: "p1", offset: 2, visible: true, nativeId: "p1", errors: [] });
+  } finally { await harness.close(); }
+}, 30000);
+
+it("anchors a visible partial page to its input chunk, retaining fractional prefix shifts", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data);
+      const session = w.wordV3.createWordKernelSession({ actorId: "partial-input", store, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts },
+      });
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement, layout = canvas.layout;
+      const chunk = "s0.c1", prefix = "s0.c0";
+      try {
+        await editor.ready; await canvas.measureAll(); await canvas.jumpToNode("p25", chunk); await editor.idle();
+        const span = stage.querySelector<HTMLElement>('[data-word-source-node="p25"]')!;
+        const page = Number(span.closest<HTMLElement>("[data-word-page-index]")!.dataset.wordPageIndex);
+        const start = layout.scrollTopForPage(page), native = canvas.element.shadowRoot.getSelection();
+        stage.focus({ preventScroll: true }); native.collapse(span.firstChild, 0); editor.input.capture();
+        canvas.element.scrollTop = start + 64;
+        const top = canvas.element.scrollTop, full = layout.getChunk(chunk), before = layout.getChunk(prefix);
+        // The provisional fragment extends into the end page of an estimate.
+        // Its last 32px of estimated height are above the current viewport.
+        layout.updateChunkMetrics(chunk, { ...full, estimated: true, heightPx: start - layout.chunkTop(chunk) + 32 });
+        const caret = native.getRangeAt(0).getBoundingClientRect(), box = canvas.element.getBoundingClientRect();
+        const visible = caret.height > 0 && caret.bottom > box.top && caret.top < box.bottom;
+        canvas.measured({ chunkId: chunk, metrics: full });
+        const ownDelta = canvas.element.scrollTop - top, shift = 2.75 * layout.pitchForChunk(prefix);
+        canvas.measured({ chunkId: prefix, metrics: { ...before, heightPx: before.heightPx + shift, pageCount: before.pageCount + 3 } });
+        const prefixDelta = canvas.element.scrollTop - top;
+        const baked = layout.scrollTopForPage(layout.firstPageForChunk(chunk)) + full.startInsetPx;
+        const expected = baked - (layout.chunkTop(chunk) - shift);
+        const correction = -42;
+        const blocks = full.blocks.map((block: any) => block.blockId === "p25" ? { ...block, relTopPx: block.relTopPx + correction } : block);
+        canvas.measured({ chunkId: chunk, metrics: { ...full, blocks, startInsetPx: layout.chunkStartInset(chunk) } });
+        return { visible, ownDelta, prefixApplied: Math.abs(prefixDelta - expected) < 1,
+          settled: Math.abs(canvas.element.scrollTop - top - shift - correction) < 1 };
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(await syntheticWordV3EditorStore(64)));
+    expect(result).toEqual({ visible: true, ownDelta: 0, prefixApplied: true, settled: true });
+  } finally { await harness.close(); }
+}, 30000);
