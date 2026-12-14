@@ -347,21 +347,18 @@ export class WordV3Editor {
           await this.canvas.refreshFieldsForPages(retainedPages);
           await this.activatePatchedMedia();
           this.structureDirty = true; this.decorate(); decorated = true; this.input.restore();
-          const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;
-          const restored = this.selection.range?.focus;
-          if (this.editable && restored && (active === this.canvas.stage || this.canvas.stage.contains(active))) {
-            const boundary = wordV3DomBoundary(this.canvas.stage, restored, this.pins.focusPage);
-            if (boundary && !this.input.composing) {
-              const follow = moved && this.pins.has("focus");
-              this.pins.pin("focus", restored, wordV3DomPage(boundary.node));
-              if (follow) {
-                const caret = this.canvas.stage.ownerDocument.createRange();
-                caret.setStart(boundary.node, boundary.offset); caret.collapse(true);
-                const rect = caret.getBoundingClientRect(), viewport = this.canvas.element.getBoundingClientRect();
-                const delta = rect.top < viewport.top ? rect.top - viewport.top : Math.max(0, rect.bottom - viewport.bottom);
-                if (rect.height && delta) { this.canvas.element.scrollTop += delta; await this.canvas.syncViewport(); }
-              }
-            }
+          // Even an unchanged lease can be many pages away after a scroll.
+          // Recheck once if mounting the new viewport shifts its input again.
+          for (let pass = 0; pass < 2; pass++) {
+            const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;
+            const range = this.selection.range;
+            if (!this.editable || !range || this.input.composing || !(active === this.canvas.stage || this.canvas.stage.contains(active))) break;
+            const restored = range.focus, boundary = wordV3DomBoundary(this.canvas.stage, restored, this.pins.focusPage);
+            if (!boundary) break;
+            this.pins.pin("focus", restored, wordV3DomPage(boundary.node));
+            if (range.anchor.chunkId !== restored.chunkId || range.anchor.nodeId !== restored.nodeId ||
+                range.anchor.offset !== restored.offset || !this.input.revealInputCaret(restored, boundary)) break;
+            await this.canvas.syncViewport();
           }
           this.collaboration.sendPresence("typing");
         } finally { resume(); }

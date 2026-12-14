@@ -247,3 +247,53 @@ it("anchors a visible partial page to its input chunk, retaining fractional pref
     expect(result).toEqual({ visible: true, ownDelta: 0, prefixApplied: true, settled: true });
   } finally { await harness.close(); }
 }, 30000);
+
+it("reveals typing on a distant mounted caret even after a second viewport shift, without following background updates", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
+      const session = w.wordV3.createWordKernelSession({ actorId: "distant-caret", store, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+      });
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
+      const id = "p1", chunkId = "s0.c0", token = "Zq012qZ";
+      try {
+        await editor.ready; await canvas.measureAll(); await canvas.jumpToNode(id, chunkId); await editor.idle();
+        const target = (): HTMLElement => stage.querySelector<HTMLElement>('[data-word-source-node="' + id + '"]')!;
+        stage.focus({ preventScroll: true }); native.collapse(target().firstChild, 0); editor.input.capture();
+        const originalPage = editor.pins.focusPage;
+        await canvas.jumpToPage(51); await editor.idle();
+        const far = canvas.element.scrollTop;
+        await session.replaceText({ chunkId, nodeId: "p2" }, 0, 0, "更新"); await editor.idle();
+        const untouched = canvas.element.scrollTop === far;
+        // The span has no box but its text is editable and still pinned.
+        target().style.display = "contents";
+        native.collapse(target().firstChild, 0); document.dispatchEvent(new Event("selectionchange"));
+        const offscreen = native.getRangeAt(0).getBoundingClientRect().bottom < canvas.element.getBoundingClientRect().top;
+        let shifted = false;
+        const sync = canvas.syncViewport.bind(canvas);
+        canvas.syncViewport = async () => {
+          await sync();
+          if (!shifted && canvas.element.scrollTop < far / 2) {
+            shifted = true; canvas.element.scrollTop += 2 * canvas.element.clientHeight;
+          }
+        };
+        stage.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: token, bubbles: true, cancelable: true }));
+        await editor.idle();
+        const caret = native.getRangeAt(0).getBoundingClientRect(), box = canvas.element.getBoundingClientRect();
+        const marker = document.createRange(); marker.selectNodeContents(target());
+        const rect = marker.getBoundingClientRect();
+        return { untouched, offscreen, shifted, samePage: editor.pins.focusPage === originalPage,
+          text: target().textContent?.startsWith(token), source: session.getChunk(chunkId).nodes.get(id).text.startsWith(token),
+          visible: rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom && rect.left < box.right && rect.right > box.left,
+          caret: caret.height > 0 && caret.bottom <= box.bottom && caret.top >= box.top,
+          active: canvas.element.shadowRoot.activeElement === stage, offset: editor.selection.range.focus.offset, errors };
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(await syntheticWordV3EditorStore(64)));
+    expect(result).toEqual({ untouched: true, offscreen: true, shifted: true, samePage: true, text: true, source: true,
+      visible: true, caret: true, active: true, offset: 7, errors: [] });
+  } finally { await harness.close(); }
+}, 30000);
