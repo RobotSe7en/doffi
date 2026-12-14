@@ -40,6 +40,45 @@ interface ChunkState {
   history: AgentHistory; text: FugueText; marks: KernelPeritext; tree: KernelMovableTree; map: KernelLwwMap;
   seen: SeenIntervals; textSeen: SeenIntervals; operations: Map<string, OpEnvelope>; compactedSeen: SeenIntervals; checkpoint: KernelTextCheckpoint | undefined;
 }
+type MarkSegment = ReturnType<KernelPeritext["segments"]>[number];
+function indexMarks(state: ChunkState): Map<string, MarkSegment[]> {
+  const index = new Map<string, MarkSegment[]>();
+  for (const segment of state.marks.segments(state.text)) {
+    const p = segment.operation.payload;
+    if (p.kind !== "mark") continue;
+    let list = index.get(p.key);
+    if (!list) index.set(p.key, list = []);
+    list.push(segment);
+  }
+  return index;
+}
+/** A proposed format can start or end inside a pending insertion. Only its
+ * original spans have live marks to compare before the batch is published. */
+function matchesMarks(text: FugueText, segments: readonly MarkSegment[], p: Extract<KernelOpPayload, { kind: "mark" }>,
+  spans: readonly ItemSpan[] | undefined, expected: readonly ItemId[]): boolean {
+  let seen = 0, previous: MarkSegment | undefined;
+  function compare(start: ItemId, end: ItemId): boolean {
+    const range = text.positions(start, end);
+    if (!range) return true;
+    let lo = 0, hi = segments.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (segments[mid]!.to <= range.from) lo = mid + 1;
+      else hi = mid;
+    }
+    for (let i = lo; i < segments.length && segments[i]!.from < range.to; i++) {
+      const segment = segments[i]!;
+      if (previous === segment) continue;
+      if (seen >= expected.length || !sameItem(expected[seen++]!, segment.operation.opId)) return false;
+      previous = segment;
+    }
+    return true;
+  }
+  const matches = spans?.length
+    ? spans.every(({ start, length }) => compare(start, { actor: start.actor, seq: start.seq + length - 1 }))
+    : compare(p.start, p.end);
+  return matches && seen === expected.length;
+}
 function invalid(message: string): never { throw new DocumentError("InvalidOperation", message); }
 function mainText(op: OpEnvelope): boolean { return op.branchId === "main" && op.payload.kind.startsWith("text-"); }
 function agentBranch(runId: string): `sug:${string}` {
@@ -314,18 +353,20 @@ export class DocumentKernelState implements DocumentKernel {
       return this.applyLocalOps([]);
     }
     const groups = new Map<string, OpEnvelope[]>();
+    const marks = new Map<ChunkState, ReturnType<typeof indexMarks>>();
     if (accept) for (const op of selected) {
       const check = op.condition;
       if (!check) continue;
       const state = this.chunk(op.chunkId), p = op.payload;
-      if (check.nodeId && !state.tree.project().some(n => n.nodeId === check.nodeId && !n.deleted))
+      if (check.nodeId && !state.tree.hasLive(check.nodeId))
         throw new DocumentError("RevisionConflict", "The suggested target no longer exists.");
       if (check.previous !== undefined && (p.kind === "map-set" || p.kind === "map-delete")
           && !sameItem(check.previous, state.map.get(p.nodeId, p.key)?.opId ?? null))
         throw new DocumentError("RevisionConflict", "The suggested property was edited.");
       if (check.marks && p.kind === "mark") {
-        const actual = this.markVersions(op.chunkId, p.start, p.end).filter(mark => mark.key === p.key);
-        if (actual.length !== check.marks.length || check.marks.some((id, i) => !sameItem(id, actual[i]!.opId)))
+        let index = marks.get(state);
+        if (!index) marks.set(state, index = indexMarks(state));
+        if (!matchesMarks(state.text, index.get(p.key) ?? [], p, check.spans, check.marks))
           throw new DocumentError("RevisionConflict", "The suggested formatting was edited.");
       }
       if (check.spans?.some(span => !state.text.matchesInterval(span)))

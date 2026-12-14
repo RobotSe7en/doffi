@@ -464,6 +464,7 @@ export type AgentPatchOperation = {
 export interface AgentPatch {
     readonly documentId: string;
     readonly versionVector: VersionVector;
+    /** Apply in order. Text offsets are UTF-16 positions after earlier edits to the same target. */
     readonly operations: readonly AgentPatchOperation[];
 }
 export interface AgentPatchOptions {

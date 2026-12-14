@@ -169,3 +169,191 @@ it("Wave 0 scopes formatting by property and interval through acceptance", async
     await expect(reviewer.acceptBranch("sug:one")).rejects.toMatchObject({ code: "RevisionConflict" });
     await reviewer.dispose();
 });
+
+it.each([
+    ["suggestion_overlay", "甲乙", 2],
+    ["direct_commit", "甲乙", 2],
+    ["suggestion_overlay", "甲乙", 4],
+    ["suggestion_overlay", "比原段落更长的一整段替换内容𠀀", 0],
+] as const)("formats the result of a scoped %s replacement of two characters with %s (end %i)", async (mode, text, end) => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const to = end || text.length;
+    const patch = { documentId: read.documentId, versionVector: read.versionVector, operations: [
+        { op: "replaceText", nodeId: "p0", from: 0, to: 2, text },
+        { op: "formatText", nodeId: "p0", from: 0, to, format: { bold: true } },
+    ] } as const;
+    const result = await buildOpsFromAgentPatch(store, patch, { ...agent, ...scoped, scope: read.scope, mode, allowDirectCommit: true });
+    const mark = result.operations.find(op => op.payload.kind === "mark")!;
+    expect(mark.condition?.spans?.reduce((total, span) => total + span.length, 0) ?? 0).toBe(to - text.length);
+    expect(decodeOpLogFrame(result.opLogFrame)).toEqual(result.operations);
+    await appendOps(store, result.operations);
+    const reviewer = createWordKernelSession({ actorId: "reviewer", clientOptions, store, allowDirectCommit: true });
+    try {
+        await reviewer.open();
+        if (mode === "suggestion_overlay") await reviewer.acceptBranch("sug:one");
+        const node = reviewer.getChunk("s0.c0")!.nodes.get("p0")!;
+        expect(node.text).toBe(text + read.chunks[0]!.nodes[0]!.text!.slice(2));
+        expect(node.runs!.filter(run => run.marks.bold).map(run => run.text).join("")).toBe(node.text!.slice(0, to));
+    } finally { await reviewer.dispose(); }
+});
+
+it.each(["format", "replace"] as const)("protects old characters around a longer replacement against a concurrent %s at commit and review", async action => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const human = createWordKernelSession({ actorId: "human", clientOptions, store });
+    await human.open();
+    await human.formatText("p0", 0, 4, { bold: true });
+    await human.flush();
+    const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const options = { ...agent, ...scoped, scope: read.scope };
+    const patch = { documentId: read.documentId, versionVector: read.versionVector, operations: [
+        { op: "replaceText", nodeId: "p0", from: 1, to: 2, text: "更长的内容" },
+        { op: "formatText", nodeId: "p0", from: 2, to: 8, format: { bold: false } },
+    ] } as const;
+    await human.insertText("p0", 0, "前");
+    await human.flush();
+    const result = await buildOpsFromAgentPatch(store, patch, options);
+    const mark = result.operations.find(op => op.payload.kind === "mark")!;
+    expect(mark.condition?.marks).toHaveLength(1);
+    expect(mark.condition?.spans).toMatchObject([{ length: 2 }]);
+    if (action === "format") await human.formatText("p0", 4, 5, { bold: false });
+    else await human.replaceText("p0", 4, 5, "改");
+    await human.flush();
+    await expect(validateAgentPatchForCommit(store, patch, options)).rejects.toMatchObject({ code: "RevisionConflict" });
+    await human.dispose();
+    await appendOps(store, result.operations);
+    const reviewer = createWordKernelSession({ actorId: "reviewer", clientOptions, store });
+    try {
+        await reviewer.open();
+        await expect(reviewer.acceptBranch("sug:one")).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(reviewer.getChunk("s0.c0")!.nodes.get("p0")!.text).toMatch(/^前中文/);
+    } finally { await reviewer.dispose(); }
+});
+
+it("rebases subsequent replacement and comment coordinates in patch order without persisting temporary identities", async () => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const human = createWordKernelSession({ actorId: "human", clientOptions, store });
+    await human.open();
+    await human.insertText("p0", 0, "前");
+    await human.flush();
+    await human.dispose();
+    const patch = { documentId: read.documentId, versionVector: read.versionVector, operations: [
+        { op: "replaceText", nodeId: "p0", from: 0, to: 2, text: "一二三四五六七八九十一二三四五六七" },
+        { op: "replaceText", nodeId: "p0", from: 15, to: 17, text: "新尾" },
+        { op: "wordComment", nodeId: "p0", from: 15, to: 17, body: "备注" },
+        { op: "formatText", nodeId: "p0", from: 14, to: 19, format: { bold: true } },
+    ] } as const;
+    const result = await buildOpsFromAgentPatch(store, patch, { ...agent, ...scoped, scope: read.scope });
+    await appendOps(store, result.operations);
+    const reviewer = createWordKernelSession({ actorId: "reviewer", clientOptions, store });
+    try {
+        await reviewer.open();
+        await reviewer.acceptBranch("sug:one");
+        const view = reviewer.getChunk("s0.c0")!;
+        expect(view.nodes.get("p0")!.text).toMatch(/^前一二三四五六七八九十一二三四五新尾 ABC/);
+        expect(view.annotations[0]).toMatchObject({ body: "备注", range: { nodeId: "p0", from: 16, to: 18 } });
+        expect(view.nodes.get("p0")!.runs!.filter(r => r.marks.bold).map(r => r.text).join("")).toBe("五新尾 A");
+    } finally { await reviewer.dispose(); }
+});
+
+it("protects a prior insertion by the same actor when that actor formats new and existing text", async () => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const first = await buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
+        operations: [{ op: "replaceText", nodeId: "p0", from: 0, to: 0, text: "旧" }] },
+        { ...agent, mode: "direct_commit", allowDirectCommit: true });
+    await appendOps(store, first.operations);
+    const next = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const result = await buildOpsFromAgentPatch(store, { documentId: next.documentId, versionVector: next.versionVector, operations: [
+        { op: "replaceText", nodeId: "p0", from: 0, to: 0, text: "新" },
+        { op: "formatText", nodeId: "p0", from: 0, to: 2, format: { bold: true } },
+    ] }, { ...agent, ...scoped, agentRunId: "two", scope: next.scope });
+    for (const op of result.operations.filter(op => op.payload.kind === "text-insert" || op.payload.kind === "mark"))
+        expect(op.condition?.spans).toEqual([{ start: first.operations[0]!.opId, length: 1 }]);
+});
+
+it("accepts scoped Word insertion at the seam of removed characters", async () => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const human = createWordKernelSession({ actorId: "human", clientOptions, store });
+    await human.open();
+    await human.deleteText("p0", 1, 3);
+    await human.flush();
+    await human.dispose();
+    const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+    const result = await buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
+        operations: [{ op: "replaceText", nodeId: "p0", from: 1, to: 1, text: "新" }] }, { ...agent, ...scoped, scope: read.scope });
+    await appendOps(store, result.operations);
+    const reviewer = createWordKernelSession({ actorId: "reviewer", clientOptions, store });
+    try {
+        await reviewer.open();
+        await reviewer.acceptBranch("sug:one");
+        expect(reviewer.getChunk("s0.c0")!.nodes.get("p0")!.text).toMatch(/^中新ABC/);
+    } finally { await reviewer.dispose(); }
+});
+
+it("accepts scoped PPT insertion at the seam of removed characters", async () => {
+    const store = await nativeStore("pptx"), chunkId = (await readDocumentOutline(store)).chunks[0]!.chunkId;
+    const slice = await readSemanticChunk(store, { chunkIds: [chunkId] });
+    const node = flatten(slice.chunks[0]!.nodes).find(n => n.itemIds?.length && (n.text?.length ?? 0) >= 4)!;
+    const nodeId = node.nodeId;
+    const human = createPresentationKernelSession({ actorId: "human", clientOptions, store });
+    await human.open({ initialChunkIds: [chunkId] });
+    await human.deleteText({ chunkId, nodeId }, 1, 3);
+    await human.flush();
+    await human.dispose();
+    const read = await readSemanticChunk(store, { objects: { chunkId, nodeIds: [nodeId] } }, scoped);
+    const result = await buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
+        operations: [{ op: "replaceText", chunkId, nodeId, from: 1, to: 1, text: "新" }] }, { ...agent, ...scoped, scope: read.scope });
+    await appendOps(store, result.operations);
+    const reviewer = createPresentationKernelSession({ actorId: "reviewer", clientOptions, store });
+    try {
+        await reviewer.open({ initialChunkIds: [chunkId] });
+        await reviewer.acceptBranch("sug:one");
+        expect(reviewer.getSlide(chunkId)!.nodes.get(nodeId)!.text).toBe(node.text!.slice(0, 1) + "新" + node.text!.slice(3));
+    } finally { await reviewer.dispose(); }
+});
+
+it("reviews a PPT replacement and format spanning its newly generated and original text", async () => {
+    const store = await nativeStore("pptx"), chunkId = (await readDocumentOutline(store)).chunks[0]!.chunkId;
+    const slice = await readSemanticChunk(store, { chunkIds: [chunkId] });
+    const node = flatten(slice.chunks[0]!.nodes).find(n => n.itemIds?.length && (n.text?.length ?? 0) >= 4)!;
+    const nodeId = node.nodeId, selector = { objects: { chunkId, nodeIds: [nodeId] } };
+    const read = await readSemanticChunk(store, selector, scoped);
+    const result = await buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
+        operations: [
+            { op: "replaceText", chunkId, nodeId, from: 1, to: 2, text: "修改" },
+            { op: "formatText", chunkId, nodeId, from: 0, to: 4, format: { bold: true } },
+        ] }, { ...agent, ...scoped, scope: read.scope });
+    const mark = result.operations.find(op => op.payload.kind === "mark")!;
+    expect(mark.condition?.spans).toMatchObject([{ length: 1 }, { length: 1 }]);
+    await appendOps(store, result.operations);
+    const reviewer = createPresentationKernelSession({ actorId: "reviewer", clientOptions, store });
+    try {
+        await reviewer.open({ initialChunkIds: [chunkId] });
+        await reviewer.acceptBranch("sug:one");
+        await reviewer.flush();
+        const edited = (await readSemanticChunk(store, selector)).chunks[0]!.nodes[0]!;
+        expect(edited.text).toBe(node.text!.slice(0, 1) + "修改" + node.text!.slice(2));
+        expect(edited.marks).toContainEqual({ key: "bold", from: 0, to: 4, value: true });
+    } finally { await reviewer.dispose(); }
+});
+
+it("rechecks source deltas written while generating a scoped patch even if the manifest vector is unchanged", async () => {
+    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const human = createWordKernelSession({ actorId: "human", clientOptions, store });
+    try {
+        await human.open();
+        const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
+        const original = store.readChunk.bind(store);
+        vi.spyOn(store, "readChunk").mockImplementationOnce(async id => {
+            const current = await original(id);
+            await human.deleteText("p0", 1, 2);
+            return current;
+        });
+        const result = buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
+            operations: [{ op: "replaceText", nodeId: "p0", from: 0, to: 2, text: "修改" }] }, { ...agent, ...scoped, scope: read.scope });
+        await expect(result).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect((await readDocumentOutline(store)).versionVector).toEqual(read.versionVector);
+    } finally { await human.dispose(); }
+});

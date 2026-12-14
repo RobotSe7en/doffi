@@ -1,5 +1,5 @@
-import { presentationDefinitionScope, DocumentError, tileOffset, workbookTileId } from "@doffi/core";
-import type { DocumentKernelState, ItemId, ItemSpan, OpEnvelope, VersionVector, WorkbookKernelSession } from "@doffi/core";
+import { presentationDefinitionScope, DocumentError, WorkbookKernelSession, workbookTileId } from "@doffi/core";
+import type { DocumentKernelState, ItemId, ItemSpan, OpEnvelope, VersionVector } from "@doffi/core";
 import type { AgentPatchOperation, SemanticChunkSelector, SemanticNode } from "./agent-bridge.js";
 
 export interface AgentReadTarget {
@@ -18,7 +18,7 @@ export interface AgentReadScope {
 }
 export function cellTarget(session: WorkbookKernelSession, sheetId: string, row: number, column: number): AgentReadTarget {
     const chunkId = workbookTileId(sheetId, row >>> 8, column >>> 5);
-    const stamp = session.store.tiles.get(chunkId)?.clocks.get(tileOffset(row, column));
+    const stamp = WorkbookKernelSession.loadedCellVersion(session, chunkId, row, column);
     const structure = session.getStyles().workbook.catalogStamp?.parts?.structure;
     return { chunkId, nodeId: row + "." + column, text: [], registers: {
         ...(stamp ? { cell: { actor: stamp.actor, seq: stamp.seq } } : {}),
@@ -54,12 +54,13 @@ function anchor(spans: readonly ItemSpan[], offset: number): ItemId | undefined 
     }
     return undefined;
 }
-function position(spans: readonly ItemSpan[], id: ItemId): number {
-    let offset = 0;
-    for (const span of spans) {
+function position(spans: readonly ItemSpan[], id: ItemId, cursor = { index: 0, offset: 0 }): number {
+    while (cursor.index < spans.length) {
+        const span = spans[cursor.index]!;
         if (span.start.actor === id.actor && id.seq >= span.start.seq && id.seq - span.start.seq < span.length)
-            return offset + id.seq - span.start.seq;
-        offset += span.length;
+            return cursor.offset + id.seq - span.start.seq;
+        cursor.offset += span.length;
+        cursor.index++;
     }
     return conflict();
 }
@@ -85,11 +86,32 @@ function rebase(old: readonly ItemSpan[], current: readonly ItemSpan[], from: nu
     }
     return start;
 }
+function sliceSpans(text: readonly ItemSpan[], from: number, to: number): ItemSpan[] {
+    const spans: ItemSpan[] = [];
+    let offset = 0;
+    for (const span of text) {
+        if (offset >= to) break;
+        const a = Math.max(offset, from), b = Math.min(offset + span.length, to);
+        if (b > a) spans.push({ start: { actor: span.start.actor, seq: span.start.seq + a - offset }, length: b - a });
+        offset += span.length;
+    }
+    return spans;
+}
+function replaceSpans(text: readonly ItemSpan[], from: number, to: number, inserted: ItemSpan): ItemSpan[] {
+    const result = sliceSpans(text, 0, from);
+    if (inserted.length) result.push(inserted);
+    return result.concat(sliceSpans(text, to, Infinity));
+}
 export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, changes: readonly AgentPatchOperation[]): AgentPatchOperation[] {
     if (scope.documentId !== current.documentId) conflict();
     const before = index(scope), after = index(current);
     const owners = new Map(scope.targets.map(t => [t.nodeId, t.chunkId]));
     const editing = new Set<string>(), fields = new Map<string, Set<string>>();
+    // Offsets are sequential within a patch. The same temporary identities on
+    // both sides let later operations straddle a replacement and original text.
+    // Empty actor names are outside the ItemId domain and never leave this pass.
+    const drafts = new Map<string, { old: readonly ItemSpan[]; now: readonly ItemSpan[] }>();
+    let sequence = 1;
     const result = changes.map(change => {
         if (change.op === "structure") {
             // The scope establishes the source sheet and its structure clock.
@@ -120,14 +142,21 @@ export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, ch
             fields.set(id, keys);
         }
         if (change.op !== "replaceText" && change.op !== "formatText" && change.op !== "wordComment") return change;
-        const from = rebase(previous.text, latest.text, change.from, change.to);
-        if (change.op === "formatText") for (const name of Object.keys(change.format)) {
-            const old = markIds(previous, name, change.from, change.to);
-            const now = markIds(latest, name, from, from + change.to - change.from);
-            if (old.length !== now.length || old.some((op, i) => !same(op, now[i]))) conflict();
+        const draft = drafts.get(id), oldText = draft?.old ?? previous.text, nowText = draft?.now ?? latest.text;
+        const from = rebase(oldText, nowText, change.from, change.to), to = from + change.to - change.from;
+        if (change.op === "replaceText") {
+            const inserted = { start: { actor: "", seq: sequence }, length: change.text.length };
+            sequence += inserted.length;
+            drafts.set(id, { old: replaceSpans(oldText, change.from, change.to, inserted), now: replaceSpans(nowText, from, to, inserted) });
+        } else if (change.op === "formatText") {
+            const original = sliceSpans(oldText, change.from, change.to).filter(span => span.start.actor !== "");
+            for (const name of Object.keys(change.format)) {
+                const old = markIds(previous, name, original), now = markIds(latest, name, original);
+                if (old.length !== now.length || old.some((op, i) => !same(op, now[i]))) conflict();
+            }
         }
         editing.add(id);
-        return { ...change, from, to: from + change.to - change.from };
+        return { ...change, from, to };
     });
     for (const [id, old] of before) {
         const now = after.get(id) ?? conflict();
@@ -140,11 +169,48 @@ export function rebaseChanges(scope: AgentReadScope, current: AgentReadScope, ch
     }
     return result;
 }
-function markIds(target: AgentReadTarget, name: string, from: number, to: number): ItemId[] {
-    return (target.marks ?? []).filter(m => m.key === name && m.to > from && m.from < to).map(m => m.opId);
+/** Look up only surviving original intervals. A mark crossing multiple text
+ * runs contributes once, just as it does in the Kernel's segment projection. */
+function markIds(target: AgentReadTarget, name: string, spans: readonly ItemSpan[]): ItemId[] {
+    if (!target.marks?.length || !spans.length) return [];
+    const cursor = { index: 0, offset: 0 };
+    const intervals = spans.map(span => {
+        const from = position(target.text, span.start, cursor);
+        return { from, to: from + span.length };
+    });
+    const result: ItemId[] = [];
+    let i = 0;
+    for (const mark of target.marks) {
+        if (mark.key !== name) continue;
+        while (i < intervals.length && intervals[i]!.to <= mark.from) i++;
+        if (i < intervals.length && intervals[i]!.from < mark.to) result.push(mark.opId);
+    }
+    return result;
 }
 export function attachConditions(scope: AgentReadScope, operations: readonly OpEnvelope[], sources: readonly AgentPatchOperation[]): OpEnvelope[] {
     const targets = index(scope);
+    // Each actor allocates in increasing sequence order. Earlier writes by
+    // that same actor are still part of the committed read scope.
+    const inserted = new Map<string, ItemSpan[]>();
+    function original(span: ItemSpan): ItemSpan[] {
+        const { actor, seq } = span.start, list = inserted.get(actor);
+        if (!list) return [span];
+        let lo = 0, hi = list.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1, item = list[mid]!;
+            if (item.start.seq + item.length <= seq) lo = mid + 1;
+            else hi = mid;
+        }
+        const parts: ItemSpan[] = [], end = seq + span.length;
+        let at = seq;
+        for (let i = lo; i < list.length && list[i]!.start.seq < end; i++) {
+            const { start, length } = list[i]!;
+            if (start.seq > at) parts.push({ start: { actor, seq: at }, length: start.seq - at });
+            at = start.seq + length;
+        }
+        if (at < end) parts.push({ start: { actor, seq: at }, length: end - at });
+        return parts;
+    }
     return operations.map((op, i) => {
         const p = op.payload, source = sources[i]!;
         const node = "nodeId" in source ? targets.get(key(op.chunkId, source.nodeId)) : undefined;
@@ -153,21 +219,20 @@ export function attachConditions(scope: AgentReadScope, operations: readonly OpE
             const target = (source.op === "wordDrawing" || source.op === "wordControl") && node?.registers[p.key] ? node : targets.get(key(op.chunkId, p.nodeId));
             if (target) return { ...op, condition: { nodeId: p.nodeId, previous: target.registers[p.key] ?? null } };
         }
-        if (p.kind === "text-delete") return { ...op, condition: { ...owner, spans: p.spans } };
+        if (p.kind === "text-delete") return { ...op, condition: { ...owner, spans: p.spans.flatMap(original) } };
         if (p.kind === "mark" && node && source.op === "formatText") {
-            const from = position(node.text, p.start), to = position(node.text, p.end) + 1;
-            const spans: ItemSpan[] = [];
-            let offset = 0;
-            for (const span of node.text) {
-                const a = Math.max(offset, from), b = Math.min(offset + span.length, to);
-                if (b > a) spans.push({ start: { actor: span.start.actor, seq: span.start.seq + a - offset }, length: b - a });
-                offset += span.length;
-            }
-            return { ...op, condition: { ...owner, spans, marks: markIds(node, p.key, from, to) } };
+            // Word and PPT record the visible interval plus its neighbours in
+            // context. Its endpoints can both be absent from the old node.
+            const text = p.context ?? node.text;
+            const spans = sliceSpans(text, position(text, p.start), position(text, p.end) + 1).flatMap(original);
+            return { ...op, condition: { ...owner, ...(spans.length ? { spans, marks: markIds(node, p.key, spans) } : {}) } };
         }
         if (p.kind === "text-insert") {
+            const list = inserted.get(op.opId.actor) ?? [];
+            list.push({ start: op.opId, length: p.text.length });
+            inserted.set(op.opId.actor, list);
             const neighbor = p.right ?? p.left;
-            if (neighbor && neighbor.actor !== op.opId.actor) return { ...op, condition: { ...owner, spans: [{ start: neighbor, length: 1 }] } };
+            if (neighbor) return { ...op, condition: { ...owner, spans: original({ start: neighbor, length: 1 }) } };
         }
         return op;
     });
