@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { decodeChunkSnapshot, encodeChunkSnapshot } from "../src/chunk-package/codec.js";
+import { itemAnchorToUtf16Range } from "../src/kernel/anchors.js";
 import { FugueText } from "../src/kernel/fugue-text.js";
 import { createDocumentKernel } from "../src/kernel/document-kernel.js";
 import type { ItemId, KernelOpPayload, OpEnvelope } from "../src/kernel/types.js";
@@ -66,4 +68,85 @@ it("keeps deleted text in mark boundary context after a checkpoint reopen", () =
   const restore = reader.createLocalOp("c", { kind: "text-restore", deletion: deletion.opId, spans: deletion.payload.spans }); reader.applyLocalOps([restore]);
   expect(reader.projectChunk("c").text).toBe("abc");
   expect(reader.projectChunk("c").marks).toEqual([{ from: 2, to: 3, key: "bold", value: true }]);
+});
+
+it("keeps 50,000 alternating same-gap operations bounded and reopens their original and compacted snapshots", () => {
+  const writer = createDocumentKernel({ actorId: "churn" }), elapsed: number[] = [];
+  for (let batch = 0; batch < 200; batch++) {
+    const start = performance.now(), ops: OpEnvelope[] = [];
+    for (let i = 0; i < 125; i++) {
+      const add = writer.createLocalOp("c", { kind: "text-insert", left: null, right: null, text: "字" });
+      ops.push(add, writer.createLocalOp("c", { kind: "text-delete", spans: [{ start: add.opId, length: 1 }] }));
+    }
+    writer.applyLocalOps(ops);
+    elapsed.push(performance.now() - start);
+    expect(writer.text("c").length).toBe(0);
+  }
+  // Compare windows to keep GC pauses outside the algorithmic scaling check.
+  const median = (window: number[]) => window.sort((a, b) => a - b)[Math.floor(window.length / 2)]!;
+  expect(median(elapsed.slice(-15))).toBeLessThan(6 * median(elapsed.slice(0, 15)));
+  expect(writer.text("c").runCount).toBe(25_000);
+  const reopen = () => {
+    const next = createDocumentKernel({ actorId: "reader" });
+    next.loadChunk(decodeChunkSnapshot(encodeChunkSnapshot(writer.exportChunk("c"))));
+    return next;
+  };
+  const original = reopen();
+  writer.compact({ confirmedVector: writer.versionVector() });
+  const compacted = reopen();
+  const late = writer.insertText("c", 0, "续");
+  for (const reader of [original, compacted]) {
+    expect(reader.text("c").text()).toBe("");
+    expect(reader.text("c").positions({ actor: "churn", seq: 1 }, { actor: "churn", seq: 49_999 })).toEqual({ from: 0, to: 0, live: 0 });
+    reader.applyRemoteOps([late, late]);
+    expect(reader.text("c").text()).toBe("续");
+    expect(reader.text("c").itemAt(0)).toEqual(late.opId);
+  }
+});
+
+it("matches every UTF-16 item and anchor across padded tree growth, middle splits, merges and shuffled siblings", () => {
+  const text = new FugueText();
+  const reference: { id: ItemId; unit: string; deleted: boolean }[] = [];
+  const apply = (actor: string, seq: number, payload: KernelOpPayload) => {
+    const op: OpEnvelope = { opId: { actor, seq }, clock: seq, chunkId: "c", branchId: "main", actorKind: "human", payload };
+    expect(text.apply(op)).toBe(true);
+    return op;
+  };
+  const add = (at: number, actor: string, seq: number, value: string) => {
+    reference.splice(at, 0, ...value.split("").map((unit, i) => ({ id: { actor, seq: seq + i }, unit, deleted: false })));
+  };
+  const verify = (source: FugueText) => {
+    const live = reference.filter(value => !value.deleted);
+    expect(source.text()).toBe(live.map(value => value.unit).join(""));
+    expect(live.map((_, i) => source.itemAt(i))).toEqual(live.map(value => value.id));
+    const actual = reference.map(({ id, unit }) => itemAnchorToUtf16Range(source, {
+      kind: "item-range", chunkId: "c", start: id, end: id, bias: "after", quoteFallback: unit,
+    }));
+    let i = 0;
+    expect(actual).toEqual(reference.map(({ deleted, unit }) => deleted
+      ? { status: "needs_reanchor", quoteFallback: unit } : { status: "ok", from: i, to: ++i }));
+  };
+  for (let i = 0; i < 271; i++) {
+    const seq = i * 5 + 1, value = i % 2 ? "甲𠀀乙" : "abc";
+    apply("base", seq, { kind: "text-insert", left: null, right: null, text: value });
+    add(reference.length, "base", seq, value);
+    // Force an incremental lookup on each block append, including capacity crossings.
+    expect(text.itemAt(text.length - 1)).toEqual(reference[reference.length - 1]!.id);
+  }
+  const removal = text.deletePayload(113, 751), originalCount = text.runCount;
+  const deletion = apply("erase", 1, removal);
+  reference.slice(113, 751).forEach(value => { value.deleted = true; });
+  verify(text);
+  apply("erase", 2, { kind: "text-restore", spans: removal.spans, deletion: deletion.opId });
+  reference.forEach(value => { value.deleted = false; });
+  expect(text.runCount).toBe(originalCount);
+  verify(text);
+  const gap = text.insertPayload(323, "x");
+  for (const seq of [9, 1, 5, 7, 3]) apply("middle", seq, { ...gap, text: String(seq) });
+  for (const seq of [9, 7, 5, 3, 1]) add(323, "middle", seq, String(seq));
+  verify(text);
+  const saved = text.checkpoint(), reader = new FugueText();
+  reader.loadCheckpoint(saved);
+  expect(reader.checkpoint()).toEqual(saved);
+  verify(reader);
 });
