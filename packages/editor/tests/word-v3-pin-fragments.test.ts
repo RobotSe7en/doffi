@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
+import { completeDocxV3Fixture } from "../../office/tests/docx-v3-complete-fixture.js";
+import { strFromU8, unzipSync } from "../../../tests/office-parity-v3/word-zip.js";
 import { WordV3Pins } from "../src/word-v3/table-resize.js";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
@@ -295,5 +298,56 @@ it("reveals typing on a distant mounted caret even after a second viewport shift
     }, await wordStoreData(await syntheticWordV3EditorStore(64)));
     expect(result).toEqual({ untouched: true, offscreen: true, shifted: true, samePage: true, text: true, source: true,
       visible: true, caret: true, active: true, offset: 7, errors: [] });
+  } finally { await harness.close(); }
+}, 30000);
+
+it("routes a mounted native footnote edit to the note story and persists it only in the footnotes part", async () => {
+  const documentId = "footnote-input";
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 1, revisions: 0, tableRows: 2 }), store, { documentId, blocksPerChunk: 4 });
+  const harness = await createWordV3EditorBrowser(), pageErrors: string[] = [];
+  harness.page.on("pageerror", (error: Error) => pageErrors.push(error.message));
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
+      const session = w.wordV3.createWordKernelSession({ actorId: "footnote-typing", store, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+      });
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
+      try {
+        await editor.ready; await canvas.measureAll(); await editor.idle();
+        const noteId = session.getNotes().find((note: any) => note.kind === "footnote").noteId;
+        const note = await session.readNote(noteId), selector = '.word-v3-body [data-word-source-node="' + note.nodeId + '"]';
+        const span = stage.querySelector<HTMLElement>(selector)!;
+        const owner = span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId;
+        const body = span.closest<HTMLElement>('[data-word-layer="body"][data-word-chunk-id]')?.dataset.wordChunkId;
+        stage.focus({ preventScroll: true }); native.collapse(span.firstChild, 0); document.dispatchEvent(new Event("selectionchange"));
+        const prevented = !stage.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "NoteEdit", bubbles: true, cancelable: true }));
+        await editor.idle();
+        const edited = await session.readNote(noteId), selected = editor.selection.range?.focus;
+        const text = (): string => [...stage.querySelectorAll(selector)].map(item => item.textContent).join("");
+        const echo = text(), caret = native.getRangeAt(0).getBoundingClientRect(), box = canvas.element.getBoundingClientRect();
+        await editor.run(() => session.undo()); const undone = text();
+        await editor.run(() => session.redo()); const redone = text();
+        await session.flush();
+        const source = await store.readChunk(note.chunkId);
+        const clock = w.wordV3.decodeChunkManifest(await store.readManifest()).chunkIndex[note.chunkId].compactedClock ?? 0;
+        return { separate: owner === note.chunkId && owner !== body, prevented, echo, edited: edited.text, undone, redone,
+          focus: selected?.chunkId === note.chunkId && selected?.nodeId === note.nodeId && selected?.offset === 8,
+          visible: caret.height > 0 && caret.top < box.bottom && caret.bottom > box.top, errors,
+          persisted: { id: note.chunkId, clock, snapshot: [...source.snapshot], log: [...(source.opLog ?? [])] } };
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(store));
+    const { persisted, ...observed } = result;
+    expect(pageErrors).toEqual([]);
+    expect(observed).toEqual({ separate: true, prevented: true, echo: "NoteEdit脚注内容𠀀", edited: "NoteEdit脚注内容𠀀",
+      undone: "脚注内容𠀀", redone: "NoteEdit脚注内容𠀀", focus: true, visible: true, errors: [] });
+    await store.commitChunkSnapshot(persisted.id, Uint8Array.from(persisted.snapshot), persisted.clock);
+    if (persisted.log.length) await store.writeChunkDelta(persisted.id, Uint8Array.from(persisted.log));
+    const parts = unzipSync((await exportChunkedPackageToDocx(store)).bytes);
+    expect(strFromU8(parts["word/footnotes.xml"]!)).toContain("NoteEdit");
+    expect(strFromU8(parts["word/document.xml"]!)).not.toContain("NoteEdit");
   } finally { await harness.close(); }
 }, 30000);

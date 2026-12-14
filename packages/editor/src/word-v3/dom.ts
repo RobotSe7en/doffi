@@ -6,6 +6,11 @@ import type { VirtualizedWordCanvas } from "@doffi/render";
 function key(node: Node): string | undefined {
   if (node.nodeType !== 1) return undefined;
   const e = node as HTMLElement;
+  // Page notes share a measurement anchor with a body block. Matching the
+  // body against its notes wrapper would strand a protected story subtree.
+  if (e.dataset.wordBlockId && e.firstElementChild?.classList.contains("sdk-page-notes")) {
+    return "notes:" + e.dataset.wordBlockId + ":" + e.firstElementChild.getAttribute("data-note-placement");
+  }
   return e.dataset.nodeId ? "node:" + e.dataset.nodeId : e.dataset.wordBlockId ? "block:" + (e.dataset.wordLayer ?? "body") + ":" + e.dataset.wordBlockId : e.dataset.wordSourceNode ? "run:" + e.dataset.wordSourceNode + ":" + e.dataset.wordFrom : undefined;
 }
 function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): void {
