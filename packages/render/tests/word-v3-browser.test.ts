@@ -1,3 +1,4 @@
+import { nativeTextBoxGridFixture } from "../../../tests/office-parity-v3/word-producer-drawing-fixture.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
@@ -33,6 +34,92 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it("preserves native merged-table row advances in the 12pt CJK paragraph grid",async()=>{
+    const files=new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/02-table-merges.docx",import.meta.url)))));
+    files.set("word/styles.xml",enc.encode(dec.decode(files.get("word/styles.xml")).replaceAll("Noto Sans CJK SC","DengXian")));
+    const source=new InMemoryChunkStore({formatVersion:2,documentId:"merges",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+    await importDocxToChunkedPackage(writeOpcZip(files),source,{documentId:"merges"});
+    await install(source);
+    const result=await harness.page.evaluate(async()=>{
+      const w=window as unknown as Record<string,any>,api=w.wordV3,s=api.createWordKernelSession({actorId:"merges",store:w.testStore,clientOptions:{inlineFallback:true}});
+      await s.open(); const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordV3Fonts});
+      try {
+        await canvas.ready;await canvas.measureAll();
+        const rows=[...canvas.stage.querySelectorAll("tr")] as HTMLTableRowElement[];
+        const tops=rows.map(row=>row.getBoundingClientRect().top*.75);
+        return {pages:canvas.layout.pageCount(),local:w.wordV3Fonts.some((face:any)=>face.family==="DengXian"),tops};
+      } finally {canvas.dispose();await s.dispose()}
+    });
+    expect(result.pages).toBe(1);
+    expect(result.tops).toHaveLength(3);
+    if (result.local) {
+      expect(result.tops[1]!-result.tops[0]!).toBeCloseTo(27.4,0);
+      expect(result.tops[2]!-result.tops[1]!).toBeCloseTo(27.1,0);
+    }
+  },30000);
+  it.each([true,false])("keeps split-cell anchor paragraphs alongside a floating textbox, grid %s", async grid => {
+    const source = new InMemoryChunkStore({formatVersion:2,documentId:"mixed",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+    await importDocxToChunkedPackage(nativeTextBoxGridFixture({grid}),source,{documentId:"mixed"});
+    await install(source);
+    const result = await harness.page.evaluate<Record<string,any>>(`(async()=>{
+      const api=window.wordV3,s=api.createWordKernelSession({actorId:"mixed",store:window.testStore,clientOptions:{inlineFallback:true}});
+      await s.open();
+      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:window.wordV3Fonts});
+      try {
+        await canvas.ready;await canvas.measureAll();
+        const pages=canvas.layout.pageCount(), local=window.wordV3Fonts.some(face=>face.family==="SimSun");
+        await canvas.jumpToPage(pages-1);await canvas.syncViewport();
+        const final=canvas.stage.querySelector('[data-word-page-index="'+(pages-1)+'"]').textContent.trim();
+        return {pages,final,local};
+      }finally{canvas.dispose();await s.dispose()}
+    })()`);
+    expect(result.pages).toBeGreaterThan(1);
+    expect(result.final).toMatch(/区。$/);
+    if (result.local) {
+      expect(result.pages).toBe(6);
+      expect(result.final).toBe("区。");
+    }
+  },30000);
+  it.each([["nextPage",1],["continuous",0],["oddPage",2],["evenPage",1]] as const)("paginates %s inside one physical chunk", async (kind, page) => {
+    await install(await store(plan('<p data-node-id="p0">abcd</p><p data-node-id="p1">more</p>')));
+    const result=await harness.page.evaluate(async kind=>{
+      const w=window as unknown as Record<string,any>,api=w.wordV3,s=api.createWordKernelSession({actorId:"break",store:w.testStore,clientOptions:{inlineFallback:true}});
+      await s.open();
+      const split=await s.insertSectionBreak("p0",2,kind);
+      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordV3Fonts});
+      try {
+        await canvas.ready;await canvas.measureAll();
+        const block=canvas.layout.getChunk("s0.c0").blocks.find((n:any)=>n.blockId===split.nodeId);
+        return {start:block.startPage, section:canvas.layout.page(block.startPage).sectionIndex};
+      } finally { canvas.dispose();await s.dispose(); }
+    },kind);
+    expect(result).toEqual({start:page,section:1});
+  },30000);
+
+  it("bounds background paint fragments and clean projections and rehydrates a revisit", async () => {
+    await install(await store(plan(Array.from({length: 64}, (_,i) => `<p data-node-id="p${i}" style="break-before:page">cold page ${i}</p>`).join(""),1,1,true)));
+    const result = await harness.page.evaluate<Record<string, number>>(`(async()=>{
+      const api=window.wordV3,session=api.createWordKernelSession({actorId:"eviction",store:window.testStore,clientOptions:{inlineFallback:true}});
+      await session.open();
+      const host=document.getElementById("host"),canvas=new api.VirtualizedWordCanvas(host,session,{fonts:window.wordV3Fonts,background:false});
+      try {
+        await canvas.ready;
+        for(const id of canvas.layout.chunkIds) await canvas.measurePool.request(id,"background");
+        await session.idle();
+        const loaded=session.loadedChunkIds.length, paint=canvas.measurePool.measuredChunkIds.length;
+        const id=canvas.layout.chunkIds.find(id=>!session.getChunk(id));
+        if(!id) throw new Error("No cold chunk left");
+        await canvas.jumpToPage(canvas.layout.firstPageForChunk(id)); await canvas.syncViewport();
+        return { loaded,paint,revisited:Number(!!session.getChunk(id)),nodes:canvas.stage.getRootNode().querySelectorAll("*").length, stories:canvas.stage.querySelectorAll(".sdk-page-story").length };
+      }finally{canvas.dispose();await session.dispose();host.replaceChildren()}
+    })()`);
+    expect(result.loaded).toBeLessThan(48);
+    expect(result.paint).toBeLessThanOrEqual(32);
+    expect(result.revisited).toBe(1);
+    expect(result.nodes).toBeLessThan(8000);
+    expect(result.stories).toBe(0);
+  }, 30000);
+
   it("composes words-only underline through section flows before and after an edit", async () => {
     const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url)))));
     files.set("word/document.xml", enc.encode(dec.decode(files.get("word/document.xml")!).replace(/<w:body>[\s\S]*<\/w:body>/, '<w:body><w:p><w:r><w:rPr><w:u w:val="words"/></w:rPr><w:t>Alpha Beta</w:t></w:r></w:p></w:body>')));

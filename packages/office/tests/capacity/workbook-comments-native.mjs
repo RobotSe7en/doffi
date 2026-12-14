@@ -1,0 +1,18 @@
+import {readFileSync,writeFileSync} from "node:fs";
+import assert from "node:assert/strict";
+import {InMemoryWorkbookChunkStore,readWorkbookV3Styles,workbookCommentThreads} from "@doffi/core";
+import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "../../dist/index.js";
+const [dest,input,expected]=process.argv.slice(2);
+const store=new InMemoryWorkbookChunkStore();
+await importXlsxToChunkedPackage(new Uint8Array(readFileSync(input ?? new URL("../../../../examples/xlsx/10-modern-threads.xlsx",import.meta.url))),store,{documentId:"workbook-v3"});
+const workbook=readWorkbookV3Styles((await store.readStyles()).tokens);
+const list=workbookCommentThreads(workbook.sheets[0],workbook.axisEdits);
+const messages=list.flatMap(t=>[t.root,...t.replies]);
+console.log(JSON.stringify({input,threads:list.map(t=>({id:t.id,status:t.status,at:t.range?.from,text:t.root.text,replies:t.replies.map(r=>r.text)}))}));
+assert.equal(list.length,2);
+assert.ok(list.every(t=>t.format==="modern" && t.status!=="needs_reanchor"));
+assert.equal(new Set(messages.map(m=>m.id)).size,messages.length);
+assert.ok(messages.length>=3);
+if (expected) assert.ok(messages.some(m=>m.text.includes(expected)));
+const result=await exportChunkedPackageToXlsx(store,{repairThreadPlaceholders:true});
+writeFileSync(dest,result.bytes,{flag:"wx"});

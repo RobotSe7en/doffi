@@ -1,3 +1,9 @@
+import { drawingCopySchema } from "./drawing-transfer.js";
+import { drawingChangeSchema } from "./drawings.js";
+import { WorkbookObjectHyperlinkSchema } from "../contracts/workbook.js";
+import { validateWorkbookHyperlink } from "../workbook/hyperlinks.js";
+import { shiftWorkbookPrint } from "./print.js";
+import { threadSchema } from "./comments.js";
 import { WorkbookCellStylesSchema } from "../contracts/workbook-cell-styles.js";
 import { encodeThemeCss } from "../chunk-package/codec.js";
 import { StyleTable } from "./string-pool.js";
@@ -37,6 +43,9 @@ export interface WorkbookV3CatalogStamp extends CatalogVersion {
 }
 export interface CatalogChange extends WorkbookV3Catalog {
   readonly part?: CatalogPart;
+  /** A visibility-only transaction can retain the current axes and formula
+   * bridge when its structural predecessor is also the local winner. */
+  readonly axisBase?: ItemId | null;
   /** Count of cell envelopes committed with this directory, after packing. */
   readonly writeCount?: number;
 }
@@ -45,10 +54,14 @@ export function workbookV3SheetMetadata(sheet: WorkbookV3Sheet): WorkbookSheet {
   return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
 export function validateWorkbookV3Catalog(value: CatalogChange, shared: WorkbookV3SharedData, sharedThemeCss?: string): void {
-  const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount"];
+  const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount", "axisBase"];
   if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
   if (value.part !== undefined && value.part !== "appearance" && value.part !== "structure") throw new Error("Invalid workbook catalog part.");
   if (value.part && ["styles", "numberFormats", "cellStyles", "themeCss"].some(key => Object.prototype.hasOwnProperty.call(value, key) !== (value.part === "appearance"))) throw new Error("Incomplete workbook catalog part.");
+  if (value.axisBase !== undefined) {
+    if (value.part !== "structure") throw new Error("Invalid axis catalog scope.");
+    if (value.axisBase !== null) ItemIdSchema.parse(value.axisBase);
+  }
   if (value.writeCount !== undefined && (!Number.isSafeInteger(value.writeCount) || value.writeCount < 0 || value.writeCount >= 100000)) throw new Error("Invalid workbook catalog write count.");
   if (value.styles !== undefined) { if (!Array.isArray(value.styles) || !value.styles.length) throw new Error("Invalid catalog styles."); new StyleTable(value.styles); for (const [index, style] of value.styles.entries()) if (style && typeof style === "object" && !Array.isArray(style)) { const entry = style as { css?: unknown; cssClass?: unknown }, previous = shared.styles[index] as { css?: unknown; cssClass?: unknown } | undefined; if (entry.css !== undefined) { if (typeof entry.css !== "string") throw new Error("Invalid inline cell style."); if (entry.css !== previous?.css || entry.cssClass !== previous?.cssClass) encodeThemeCss(".cell{" + entry.css + "}"); } if (entry.cssClass !== undefined && (typeof entry.cssClass !== "string" || entry.cssClass.split(/\s+/).filter(Boolean).some(token => !/^[A-Za-z_][A-Za-z0-9_-]*$/.test(token)))) throw new Error("Invalid cell style class."); } }
   if (value.numberFormats !== undefined) { if (!Array.isArray(value.numberFormats)) throw new Error("Invalid catalog number formats."); const ids = new Set<string>(); for (const format of value.numberFormats) { const parsed = WorkbookNumberFormatSchema.parse(format); if (ids.has(parsed.formatId)) throw new Error("Duplicate number format."); ids.add(parsed.formatId); } }
@@ -58,6 +71,41 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
     const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
+    for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
+    for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
+    if (sheet.drawingCopies) {
+      const copies = new Set<string>();
+      for (const item of sheet.drawingCopies) {
+        const copy = drawingCopySchema.parse(item);
+        if (copies.has(copy.nodeId)) throw new Error("Duplicate drawing.");
+        copies.add(copy.nodeId);
+      }
+    }
+    if (sheet.drawingRemovals && (!Array.isArray(sheet.drawingRemovals) || sheet.drawingRemovals.some((id: unknown) => typeof id !== "string" || !id)))
+      throw new Error("Invalid removed drawing identity.");
+    if (sheet.drawingChanges || sheet.drawingOrder) {
+      const changes = new Set<string>();
+      for (const item of sheet.drawingChanges ?? []) {
+        const entry = drawingChangeSchema.parse(item);
+        if (entry.axis > value.axisEdits.length || changes.has(entry.nodeId)) throw new Error("Invalid drawing change.");
+        changes.add(entry.nodeId);
+      }
+      if (sheet.drawingOrder && (!Array.isArray(sheet.drawingOrder) || sheet.drawingOrder.some((id: unknown) => !id || typeof id !== "string") ||
+          new Set(sheet.drawingOrder).size !== sheet.drawingOrder.length)) throw new Error("Invalid drawing order.");
+    }
+    if (sheet.commentThreads !== undefined) {
+      const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
+      if (sheet.commentThreads !== existing?.commentThreads) {
+        if (!Array.isArray(sheet.commentThreads)) throw new Error("Invalid comment directory.");
+        const ids=new Set<string>();
+        for (const item of sheet.commentThreads) {
+          const t=threadSchema.parse(item);
+          if (ids.has(t.id) || !t.range && t.status!=="needs_reanchor" || t.format==="classic" && t.replies.length)
+              throw new Error("Invalid comment thread.");
+          ids.add(t.id);
+        }
+      }
+    }
     for (const table of metadata.tables ?? []) if (table.columns.length !== table.range.to.column - table.range.from.column + 1 || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length) throw new Error("Invalid table columns after structural edit.");
     if (ids.has(sheet.sheetId) || names.has(sheet.name.toLowerCase())) throw new Error("Duplicate workbook sheet.");
     ids.add(sheet.sheetId); names.add(sheet.name.toLowerCase());
@@ -129,6 +177,14 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
   if (ownOrigin && typeof ownOrigin.row === "number" && typeof ownOrigin.column === "number") origin = ownOrigin;
   const result: Record<string, KernelValue> = {};
   for (const [key, item] of Object.entries(object)) {
+    if (key === "location" && typeof item === "string" && !object.url && rewrite) {
+      result.location = rewrite("=" + item, origin, origin).slice(1);
+      continue;
+    }
+    if (edit && key === "print" && item) {
+      result.print = shiftWorkbookPrint(item as unknown as import("../contracts/workbook.js").WorkbookPrint,edit) as unknown as KernelValue;
+      continue;
+    }
     if (edit && key === "frozen" && item && typeof item === "object" && !Array.isArray(item)) {
       const frozen = item as { rows: number; columns: number }, key = edit.axis === "row" ? "rows" : "columns", boundary = frozen[key];
       const shift = edit.index < boundary ? edit.action === "insert" ? edit.count : -Math.min(edit.count, boundary - edit.index) : 0;

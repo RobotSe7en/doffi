@@ -45,9 +45,34 @@ export function textStyle(ctx: PresentationExportContext, surface: NativeSurface
     }
     return result + "</" + tag + ">";
 }
-export function writeThemes(ctx: PresentationExportContext, notesThemes: ReadonlyMap<string, string>): void {
+// PowerPoint repairs packages where two masters target the same theme part.
+// Keep the first owner's part and fork only additional owners at export.
+// On reopening, the individual theme IDs already have their own parts.
+export function masterThemeCopies(p: PresentationExportContext["p"], implicitNotesThemeId?: string): {
+    byMaster: ReadonlyMap<string, string>;
+    copies: readonly [string, string][];
+} {
+    const claimed = new Set<string>(), byMaster = new Map<string, string>();
+    const copies: [string, string][] = [];
+    const claim = (masterPart: string, themeId: string): void => {
+        if (claimed.has(themeId)) {
+            const path = "ppt/theme/theme" + (p.themes.length + copies.length + 1) + ".xml";
+            byMaster.set(masterPart, path);
+            copies.push([themeId, path]);
+        }
+        claimed.add(themeId);
+    };
+    for (const [i, master] of p.masters.entries())
+        claim("ppt/slideMasters/slideMaster" + (i + 1) + ".xml", master.themeId);
+    for (const [i, master] of p.notesMasters.entries())
+        claim("ppt/notesMasters/notesMaster" + (i + 1) + ".xml", master.themeId);
+    if (implicitNotesThemeId)
+        claim("ppt/notesMasters/notesMaster1.xml", implicitNotesThemeId);
+    return { byMaster, copies };
+}
+export function writeThemes(ctx: PresentationExportContext, copies: readonly [string, string][]): void {
     const parts = ctx.p.themes.map(({ themeId }) => [themeId, ctx.themePart(themeId)] as const);
-    for (const [themeId, path] of [...parts, ...notesThemes]) {
+    for (const [themeId, path] of [...parts, ...copies]) {
         const css = ctx.styles.theme(themeId), part = ctx.opc.part(path, "application/vnd.openxmlformats-officedocument.theme+xml");
         part.add(declaration + '<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="Office"><a:themeElements><a:clrScheme name="Office">');
         for (const role of palette) {

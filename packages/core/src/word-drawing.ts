@@ -11,7 +11,7 @@ type Source = { getNode(id: string): Pick<DocumentNode, "parentNodeId" | "tagNam
 const identity: Matrix = [1, 0, 0, 1, 0, 0];
 /** Resolve one paragraph's drawing coordinate system, including nested groups.
  * This is derived from source ownership and never retained as document state. */
-export function wordDrawingTransforms(word: DeepReadonly<WordMetadata>, source: Source) {
+export function wordDrawingTransforms(word: DeepReadonly<WordMetadata> | Pick<DeepReadonly<WordMetadata>, "drawings">, source: Source) {
   const objects = new Map((word.drawings ?? []).map((item) => [item.nodeId, item])),
     cache = new Map<string, Matrix>();
   const object = (id: string): DeepReadonly<WordDrawing> => {

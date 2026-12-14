@@ -14,9 +14,12 @@ export { tablePageSlice as projectWordTablePageSlice, createWordV3ChunkLayer } f
 export { wordV3NodePage, wordV3PageLabel, readWordV3PageBoundary } from "./page-projection.js";
 export type { WordV3PageBoundary } from "./page-projection.js";
 
-export { evaluateWordTableFormula, formatWordDatePicture } from "../word-table-formulas.js";
+export { evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
 export { formatNumericPicture, applyWordFieldSwitches, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "../word-fields-eval.js";
 export type { ParsedXeEntry, ParsedTaEntry } from "../word-fields-eval.js";
 export { evaluateWordV3FieldInstruction, composeWordV3ChunkFields, buildWordV3CitationOrder } from "./field-eval.js";
 export type { WordV3FieldContext } from "./field-eval.js";
 export { getWordExactRowHeightInset } from "../word-row-heights.js";
+
+export { previewWordEquation } from "../word-math.js";
+export { renderWordChart } from "../word-chart.js";

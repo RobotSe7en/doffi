@@ -105,3 +105,108 @@ it("keeps freshly painted PAGE labels when editing an unpinned page", async () =
     expect(result).toEqual({ inserted: "3", edited: "3", pinned: "3", readonly: "3", samePage: true });
   } finally { await harness.close(); }
 }, 20000);
+
+it("keeps the native caret when a continuous band receives earlier chunks after switching from print view", async()=>{
+  const harness=await createWordV3EditorBrowser();
+  try{
+    const result=await harness.page.evaluate(async data=>{
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"long-caret",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      await session.open();
+      const errors:string[]=[];
+      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(e:Error)=>errors.push(e.message)});
+      const canvas=editor.canvas,stage=canvas.stage as HTMLElement;
+      try {
+        await editor.ready;
+        await canvas.jumpToNode("p80");await editor.idle();
+        const point={chunkId:"s0.c4",nodeId:"p80",offset:1};
+        stage.focus();editor.selection.set(point);editor.input.restore();editor.input.capture();
+        await editor.setLayoutMode("continuous");await editor.idle();
+        await canvas.jumpToNode("p89");await editor.idle();
+        // p80 can span a band boundary. Lease and retain the actual caret
+        // fragment instead of assuming the first duplicate is active.
+        editor.selection.set(point);editor.input.restore();
+        if(!editor.input.capture())throw new Error("No native caret before reflow");
+        const native=(stage.getRootNode() as ShadowRoot&{getSelection():Selection}).getSelection();
+        const original=native.anchorNode;
+        const mounted=original?.parentElement?.closest('[data-node-id="p80"]');
+        await canvas.jumpToNode("p45");
+        for(const chunkId of canvas.layout.chunkIds)await canvas.measurePool.request(chunkId,"viewport");
+        await canvas.syncViewport();await editor.idle();
+        return {caret:!!original&&original===native.anchorNode&&!!mounted?.contains(original),focus:editor.selection.range.focus.nodeId,
+          prefix:!!stage.querySelector('[data-word-source-node="p45"]'),dom:stage.getRootNode() instanceof ShadowRoot?canvas.element.shadowRoot.querySelectorAll("*").length:Infinity,errors};
+      }finally{await editor.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(90)));
+    expect(result).toMatchObject({caret:true,focus:"p80",prefix:true,errors:[]});
+    expect(result.dom).toBeLessThan(8000);
+  }finally{await harness.close();}
+},20000);
+
+it("returns clean projections from retired layout pools while keeping history for edited blocks",async()=>{
+  const harness=await createWordV3EditorBrowser();
+  try{
+    const result=await harness.page.evaluate(async data=>{
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"outgoing",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      await session.open();
+      const canvas=new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"),session,{background:false,fonts:w.wordV3Fonts});
+      try{
+        await canvas.ready;
+        for (const id of canvas.layout.chunkIds.slice(12,24)) await canvas.measurePool.request(id,"background");
+        const before=session.loadedChunkIds.length;
+        await session.insertText("p300",0,"测");
+        await canvas.setLayoutMode("continuous");await session.idle();
+        const released=!session.getChunk("s0.c20"),preserved=session.getChunk("s0.c15")?.nodes.get("p300")?.text?.startsWith("测");
+        await canvas.setLayoutMode("pages");await session.idle();
+        const undo=await session.undo();
+        return {before,released,preserved,undo,original:session.getChunk("s0.c15")?.nodes.get("p300")?.text?.startsWith("中文")};
+      }finally{canvas.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(480)));
+    expect(result.before).toBeGreaterThan(12);
+    expect(result).toMatchObject({released:true,preserved:true,undo:true,original:true});
+  }finally{await harness.close();}
+},20000);
+
+it("reuses an unchanged suffix during review with an inline picture and rejects reuse after geometry changes", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as any, store = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
+      const shared = {store,clientOptions:{inlineFallback:true}};
+      const session = w.wordV3.createWordKernelSession({...shared,actorId:"human",transport:relay.createTransport()});
+      await session.open();
+      const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      await e.ready;
+      const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c=>c.charCodeAt(0));
+      await e.commands.insertImage("p0",0,bytes,"image/png",{width:8,height:8});
+      await e.commands.insertField("p0",1,"PAGE","1");
+      await e.commands.insertTable("p0",2,2);
+      await e.idle();
+      const agent = w.wordV3.createWordKernelSession({...shared,actorKind:"agent",actorId:"agent",agentRunId:"probe",transport:relay.createTransport()});
+      await agent.open();
+      try {
+        const fragment = (id:string)=>e.canvas.measurePool.get("s0.c0").fragments.find((f:any)=>f.blockId===id);
+        const tail = ()=>fragment("p17");
+        const original = tail(), picture = session.getDrawings()[0], retained = [];
+        for (const [i,method] of ["acceptHunk","rejectBranch","rejectHunk","acceptBranch"].entries()) {
+          await agent.insertText("p0",0,"建议"+i);await e.idle();
+          const hunk = session.getChunk("s0.c0").suggestions.find((h:any)=>h.status==="pending");
+          await e.collaboration[method](hunk.branchId,hunk.hunkId);
+          retained.push(!!original && tail()===original);
+        }
+        const text = (await session.readParagraph("p0")).text;
+        const accepted = text.startsWith("建议") && text.includes("建议0") && text.includes("建议3") && !text.includes("建议1") && !text.includes("建议2");
+        const prior = fragment("p13");
+        await e.run(async()=>{
+          await session.insertText("p13",0,"远");
+          await session.insertText("p0",0,"近");
+        });
+        await e.idle();
+        const coalesced = !!prior && !!fragment("p13") && fragment("p13")!==prior;
+        const reused = !!original && tail()===original;
+        await session.updateDrawing(picture.nodeId,{geometry:{...picture.geometry,width:75,height:62}});
+        await e.idle();
+        return {accepted,retained,coalesced,reused,remeasured:!!tail() && tail()!==original};
+      } finally {await agent.dispose();await e.dispose();await session.dispose();}
+    },await wordStoreData(await syntheticWordV3EditorStore(46)));
+    expect(result).toEqual({accepted:true,retained:[true,true,true,true],coalesced:true,reused:true,remeasured:true});
+  } finally {await harness.close();}
+},20000);

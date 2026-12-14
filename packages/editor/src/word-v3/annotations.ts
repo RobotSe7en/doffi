@@ -4,10 +4,10 @@ import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordV3DomBoundary } from "./selection.js";
 import type { WordV3Selection } from "./selection.js";
 
+type Region=NonNullable<WordAnnotationView["region"]>;
+type PageRegion={pageIndex:number;x:number;y:number;width:number;height:number};
+type Message={id:string;body:string;reply:boolean;status:string;editable:boolean};
 type ThreadAnnotation = WordAnnotationView & { readonly replyTo?: string };
-interface ThreadSession extends WordKernelSession {
-  addAnnotation(anchor: WordAnnotationView["anchor"], body: string, options?: { readonly replyTo?: string }): Promise<string>;
-}
 interface Marker { readonly annotation: ThreadAnnotation; readonly button: HTMLButtonElement }
 /** Viewport-only highlights and one reusable thread composer. Permanent ItemIds
  * stay in the session; scrolling never reconstructs the thread or its buffer. */
@@ -24,7 +24,9 @@ export class WordV3Annotations {
   private readonly markerEntries: Marker[] = [];
   private selected: string | undefined;
   private creating = false;
-  private signature = "";
+  private objectId: string | undefined;
+  private displayed: readonly Message[]|undefined;
+  private region:Region|undefined;
   private disposed = false;
   private generation = 0;
   private readonly bodyChunks = new Map<string, string>();
@@ -55,9 +57,22 @@ export class WordV3Annotations {
   }
   get selectedAnnotationId(): string | undefined { return this.selected; }
   async navigate(direction: -1 | 1): Promise<void> {
-    const shared=this.session.getStyles().word; await this.session.ensureChunksLoaded([...new Set(Object.values(shared.annotationChunks))]);
-    const order=new Map(shared.chunks.map((chunk,index)=>[chunk.chunkId,index])),roots=this.annotations().filter(annotation=>!annotation.replyTo&&annotation.status!=="closed").sort((a,b)=>(order.get(a.chunkId)??0)-(order.get(b.chunkId)??0)||(a.range?.from??0)-(b.range?.from??0)||a.annotationId.localeCompare(b.annotationId));
-    if(!roots.length)return;const at=roots.findIndex(annotation=>annotation.annotationId===this.selected),next=at<0?direction>0?0:roots.length-1:(at+direction+roots.length)%roots.length;await this.open(roots[next]!.annotationId);
+    const shared=this.session.getStyles().word;
+    const owners=new Set(Object.values(shared.annotationChunks));
+    for(const thread of this.annotations())owners.add(thread.chunkId);
+    const chunks=shared.chunks.filter(c=>owners.has(c.chunkId)).map(c=>c.chunkId);
+    if(!chunks.length)return;
+    const index=chunks.indexOf(this.current()?.chunkId??"");
+    const start=index===-1?(direction>0?0:chunks.length-1):index;
+    for(let n=0;n<=chunks.length;n++){
+      const id=chunks[(start+n*direction+chunks.length)%chunks.length]!;
+      await this.session.ensureChunksLoaded([id]);
+      const roots=this.session.getAnnotations(id).filter(a=>!a.replyTo&&a.status!=="closed")
+        .sort((a,b)=>(a.range?.from??0)-(b.range?.from??0)||a.annotationId.localeCompare(b.annotationId));
+      const at=n===0?roots.findIndex(a=>a.annotationId===this.selected):-1;
+      const next=at===-1?(direction>0?0:roots.length-1):at+direction;
+      if(roots[next]){await this.open(roots[next].annotationId);return;}
+    }
   }
   private annotations(): readonly ThreadAnnotation[] { return this.session.getAnnotations() as readonly ThreadAnnotation[]; }
   private current(): ThreadAnnotation | undefined { return this.annotations().find(annotation => annotation.annotationId === this.selected); }
@@ -66,9 +81,36 @@ export class WordV3Annotations {
     while (current.replyTo && !seen.has(current.annotationId)) { seen.add(current.annotationId); const parent = all.find(a => a.annotationId === current.replyTo); if (!parent) break; current = parent; }
     return current.annotationId;
   }
-  async create(body: string): Promise<string> {
+  private pageRegion(selection?:PageRegion):Region|undefined{
+    if(!selection)return;
+    const {pageIndex,...rect}=selection;
+    const band=this.canvas.layout.page(pageIndex);
+    const page=this.canvas.stage.querySelector<HTMLElement>('[data-word-page-index="'+pageIndex+'"]');
+    const surfaceId=this.session.getStyles().word.metadata.sections[band.sectionIndex]?.rootNodeId;
+    const source=page?.querySelector<HTMLElement>("[data-word-source-node]")?.dataset.wordSourceNode??
+      page?.querySelector<HTMLElement>("table[data-node-id]")?.dataset.nodeId;
+    if(!source||!surfaceId||!rect.width||!rect.height)throw new DocumentError("InvalidOperation","请在可见页面中重新选择区域。");
+    return {kind:"region",surfaceId,rect,nodeIds:[source],layoutKey:"word-pages",pageId:String(pageIndex)};
+  }
+  async reanchor(annotationId:string,objectId?:string,selection?:PageRegion):Promise<void>{
+    if(!this.editable())throw new DocumentError("InvalidOperation","当前模式不允许重定位批注。");
+    const region=this.pageRegion(selection);
+    const target=region?.nodeIds[0]??objectId;
+    await this.run(async()=>{
+      if(target)return this.session.reanchorAnnotation(annotationId,{kind:"node-item",nodeId:target},region);
+      const parts=await this.selection.parts();
+      if(parts.length!==1)throw new DocumentError("InvalidOperation","请在一个段落内选择文字。");
+      const part=parts[0]!;
+      const anchor=await this.session.createTextAnchor({chunkId:part.chunkId,nodeId:part.node.nodeId},part.from,part.to);
+      return this.session.reanchorAnnotation(annotationId,anchor);
+    });
+    await this.open(annotationId);
+  }
+  async create(body: string, objectId?:string,region?:Region): Promise<string> {
     if (!this.editable()) throw new DocumentError("InvalidOperation", "Comments need edit mode.");
     return this.run(async () => {
+      if(region)return this.session.addAnnotation({kind:"node-item",nodeId:region.nodeIds[0]!},body,{region});
+      if (objectId) return this.session.addAnnotation({kind:"node-item",nodeId:objectId},body);
       const range = this.selection.ordered();
       if (!range || range[0].chunkId !== range[1].chunkId || range[0].nodeId !== range[1].nodeId) throw new DocumentError("InvalidOperation", "Select a caret or text in one paragraph to create a comment.");
       const parts = await this.selection.parts();
@@ -82,15 +124,15 @@ export class WordV3Annotations {
     return this.run(async () => {
       const annotation = this.annotations().find(value => value.annotationId === annotationId);
       if (!annotation) throw new DocumentError("InvalidOperation", "The comment is unavailable.");
-      return (this.session as ThreadSession).addAnnotation(annotation.anchor, body, { replyTo: annotationId });
+      return this.session.addAnnotation(annotation.anchor, body, { replyTo: annotationId,...(annotation.region?{region:annotation.region}:{}) });
     });
   }
-  openComposer(): void { if (!this.editable() || this.disposed) return; this.generation++; this.selected = undefined; this.creating = true; this.signature = ""; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
+  openComposer(objectId?:string,selection?:PageRegion): void { if (!this.editable() || this.disposed) return; this.region=this.pageRegion(selection);this.objectId=objectId; this.generation++; this.selected = undefined; this.creating = true; this.displayed=undefined; this.composer.value = ""; this.thread.hidden = false; this.renderThread(); this.paint(); this.composer.focus(); }
   async open(annotationId: string): Promise<void> {
     const all = this.annotations(), annotation = all.find(value => value.annotationId === annotationId);
     if (!annotation) throw new DocumentError("InvalidOperation", "The comment is unavailable.");
     const generation = ++this.generation;
-    this.selected = this.root(annotation, all); this.creating = false; this.signature = ""; this.composer.value = ""; this.thread.hidden = false;
+    this.selected = this.root(annotation, all); this.creating = false; this.displayed=undefined; this.composer.value = ""; this.thread.hidden = false;
     const thread = all.filter(value => this.root(value, all) === this.selected), bodyIds = thread.flatMap(value => [value.original && "bodyNodeId" in value.original ? value.original.bodyNodeId : undefined, ...(value.original?.replies ?? []).map(reply => "bodyNodeId" in reply ? reply.bodyNodeId : undefined)]).filter((id): id is string => !!id);
     const shared = this.session.getStyles().word, chunks = new Set<string>();
     for (const id of bodyIds) {
@@ -101,14 +143,17 @@ export class WordV3Annotations {
     await this.session.ensureChunksLoaded([...chunks]);
     if (this.disposed || generation !== this.generation) return;
     const range = annotation.range ?? annotation.ranges?.[0], nodeId = range?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : undefined);
-    if (nodeId) await this.canvas.jumpToNode(nodeId, annotation.chunkId);
+    if(annotation.status!=="needs_reanchor"){
+      if(annotation.region?.layoutKey==="word-pages"&&Number(annotation.region.pageId)<this.canvas.layout.pageCount())await this.canvas.jumpToPage(Number(annotation.region.pageId));
+      else if(nodeId)await this.canvas.jumpToNode(nodeId, annotation.chunkId);
+    }
     this.renderThread(); this.paint();
   }
-  close(): void { this.generation++; this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
+  close(): void { this.region=undefined;this.objectId=undefined; this.generation++; this.thread.hidden = true; this.selected = undefined; this.creating = false; this.composer.value = ""; }
   private async submitBody(): Promise<void> {
     if (!this.composer.value.trim()) return;
-    const body = this.composer.value, id = this.creating ? await this.create(body) : this.selected ? await this.reply(this.selected, body) : undefined;
-    if (id) { this.composer.value = ""; this.creating = false; this.selected ??= id; this.signature = ""; this.renderStructure(); }
+    const body = this.composer.value, id = this.creating ? await this.create(body,this.objectId,this.region) : this.selected ? await this.reply(this.selected, body) : undefined;
+    if (id) { this.composer.value = ""; this.creating = false; this.selected ??= id; this.displayed=undefined; this.renderStructure(); }
   }
   private bodyText(bodyNodeId: string | undefined): string {
     if (!bodyNodeId) return "";
@@ -117,15 +162,27 @@ export class WordV3Annotations {
     const text = (value: WordNodeView): string => value.runs ? value.runs.map(run => run.embed ? sourceText(run.embed.source) : run.text).join("") : value.text ?? value.children.map(text).filter(Boolean).join("\n");
     return node ? text(node) : "";
   }
-  private renderThread(): void {
-    const all = this.annotations(), selected = this.current(), values = this.selected ? all.filter(annotation => this.root(annotation, all) === this.selected) : [];
-    const messages = values.flatMap(annotation => [{ id: annotation.annotationId, reply: !!annotation.replyTo, body: annotation.body || (annotation.original && "instruction" in annotation.original ? annotation.original.instruction : this.bodyText(annotation.original && "bodyNodeId" in annotation.original ? annotation.original.bodyNodeId : undefined)), status: annotation.status },
-      ...(annotation.original?.replies ?? []).map(reply => ({ id: reply.replyId, reply: true, body: "instruction" in reply ? reply.instruction : this.bodyText(reply.bodyNodeId), status: reply.status ?? "open" }))]);
-    const signature = JSON.stringify([this.creating, messages]);
-    if (signature !== this.signature) {
-      this.signature = signature; this.messages.replaceChildren();
-      if (this.creating) this.messages.textContent = "在所选文字上新建批注";
-      for (const value of messages) { const message = this.element.ownerDocument.createElement("p"); message.dataset.wordV3AnnotationMessage = value.id; message.textContent = (value.reply ? "回复：" : "") + value.body; this.messages.append(message); }
+  threadMessages(id?:string):readonly Message[]{
+    if(!id)return [];
+    const all=this.annotations();
+    const values=all.filter(annotation=>annotation.annotationId===id||annotation.replyTo===id);
+    return values.flatMap(annotation=>[{id:annotation.annotationId,reply:!!annotation.replyTo,
+      body:annotation.body||(annotation.original&&"instruction" in annotation.original?annotation.original.instruction:
+        this.bodyText(annotation.original?.bodyNodeId))||"",status:annotation.status,editable:true},
+      ...(annotation.original?.replies??[]).map(reply=>({id:reply.replyId,reply:true,body:reply.instruction??this.bodyText(reply.bodyNodeId),status:reply.status??"open",editable:false}))]);
+  }
+  editBody(id:string,body:string):Promise<void>{
+    if(!this.editable())return Promise.reject(new DocumentError("InvalidOperation","当前模式不允许编辑批注。"));
+    return this.run(()=>this.session.updateAnnotation(id,{body}));
+  }
+  private renderThread():void{
+    const selected=this.current(),messages=this.threadMessages(this.selected);
+    if(messages.length!==this.displayed?.length||messages.some((message,i)=>{
+      const prior=this.displayed?.[i];return prior?.id!==message.id||prior.body!==message.body||prior.status!==message.status;
+    })){
+      this.displayed=messages;this.messages.replaceChildren();
+      if(this.creating)this.messages.textContent=this.region?"在所选区域上新建批注":this.objectId?"在所选对象上新建批注":"在所选文字上新建批注";
+      for(const value of messages){const message=this.element.ownerDocument.createElement("p");message.dataset.wordV3AnnotationMessage=value.id;message.textContent=(value.reply?"回复：":"")+value.body;this.messages.append(message);}
     }
     this.composer.hidden = !this.editable(); this.submit.hidden = !this.editable(); this.resolve.hidden = !this.editable() || !selected;
     this.resolve.textContent = selected?.status === "resolved" ? "重新打开" : "解决";
@@ -174,7 +231,15 @@ export class WordV3Annotations {
           if (rect?.height) first = new (element.ownerDocument.defaultView!.DOMRect)(rect.left, rect.top, 0, rect.height);
         }
       }
-      if (!first && annotation.anchor.kind === "node-item") first = this.canvas.stage.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(annotation.anchor.nodeId) + '"]')?.getBoundingClientRect();
+      if(annotation.region?.layoutKey==="word-pages"&&annotation.status!=="needs_reanchor"){
+        const page=this.canvas.stage.querySelector<HTMLElement>('[data-word-page-index="'+Number(annotation.region.pageId)+'"]')?.getBoundingClientRect();
+        if(page){
+          const rect=annotation.region.rect,ratio=this.canvas.zoom/.75;
+          first=new (element.ownerDocument.defaultView!.DOMRect)(page.left+rect.x*ratio,page.top+rect.y*ratio,rect.width*ratio,rect.height*ratio);
+          context.fillStyle="rgba(255,205,30,.24)";
+          context.fillRect(first.left-bounds.left,first.top-bounds.top,first.width,first.height);
+        }
+      }else if (!first && annotation.anchor.kind === "node-item") first = this.canvas.stage.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(annotation.anchor.nodeId) + '"]')?.getBoundingClientRect();
       button.hidden = !first || first.bottom <= bounds.top || first.top >= bounds.bottom;
       if (first) { button.style.left = Math.min(width - 42, Math.max(0, first.right - bounds.left + element.scrollLeft + 4)) + "px"; button.style.top = first.top - bounds.top + element.scrollTop + "px"; }
     }

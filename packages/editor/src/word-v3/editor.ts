@@ -1,18 +1,20 @@
+import { clipboardRasterTypes } from "./clipboard-images.js";
 import { WordV3LivePreview } from "./live-preview.js";
-import { DocumentError } from "@doffi/core";
+import { DocumentError, projectWordRevisionView, type WordRevisionDisplay } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
 import { WordV3Find } from "./find.js";
 import type { WordV3FindMatch, WordV3FindOptions, WordV3FindResult } from "./find.js";
 import { WordV3StateReader } from "./state.js";
 import type { WordV3EditorState } from "./state.js";
 import type { WordV3Point } from "./selection.js";
+import { prepareWordClipboardStories } from "./clipboard-semantics.js";
 import { wordV3ClipboardContent, wordV3ClipboardHtml, authorizeWordV3ClipboardImages } from "./clipboard.js";
 import type { WordV3PasteData } from "./clipboard.js";
 import { reconcileWordV3Fragments } from "./dom.js";
 import { mountVirtualizedWordCanvas, getWordExactRowHeightInset } from "@doffi/render";
 import type { VirtualizedWordCanvas, VirtualizedWordCanvasOptions } from "@doffi/render";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession } from "@doffi/core";
-import { paintWordV3Selection, WordV3Selection, wordV3DomBoundary, wordV3DomPage } from "./selection.js";
+import { wordV3Paragraphs, paintWordV3Selection, WordV3Selection, wordV3DomBoundary, wordV3DomPage } from "./selection.js";
 import { WordV3Pins, WordV3TableResize } from "./table-resize.js";
 import { WordV3Input } from "./input.js";
 import { WordV3Commands } from "./commands.js";
@@ -83,7 +85,9 @@ export class WordV3Editor {
     this.resizeLayer.contentEditable = "false"; this.resizeLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:6"; this.canvas.stage.append(this.resizeLayer);
     this.commands = new WordV3Commands(this.session, this.selection, work => { if (this.input?.composing) return Promise.reject(new Error("Finish IME composition before invoking an editing command.")); return this.run(work); }, () => this.fields);
     this.collaboration = new WordV3Collaboration(this.session, this.canvas, this.selection, work => this.run(work), error => this.error(error));
-    this.review = new WordV3Review(this.session, this.canvas, work => this.run(work), () => this.editable, error => this.error(error));
+    this.collaboration.canReview = () => this.editable && !this.input.composing;
+    this.review = new WordV3Review(this.session, this.canvas, work => this.run(work), () => this.editable, error => this.error(error),
+      (a,b) => { this.selection.set(a,b);this.mapReviewSelection();this.input.restore();this.changedSelection(); });
     this.fields = new WordV3Fields(this.session, this.canvas, work => this.run(work));
     this.annotations = new WordV3Annotations(this.session, this.canvas, this.selection, work => this.run(work), () => this.canComment, error => this.error(error), options.chrome?.newAnnotationButton !== false);
     this.input = new WordV3Input(this);
@@ -119,6 +123,44 @@ export class WordV3Editor {
     await this.run(async () => {
       await this.refreshQueue;
       this.tableResize.cancel(); this.pins.dispose(); await this.canvas.setLayoutMode(mode); this.structureDirty = true; this.input.restore(); this.changedSelection();
+    });
+  }
+  private mapReviewSelection():void{
+    const range=this.selection.range,mode=this.canvas.revisionDisplay;
+    if(!range)return;
+    const map=(point:WordV3Point):WordV3Point|undefined=>{
+      const source=this.session.getChunk(point.chunkId);if(!source)return;
+      const view=projectWordRevisionView(source,mode);
+      const node=view.nodes.get(point.nodeId);
+      if(node?.text===undefined){
+        const sourceParagraphs=wordV3Paragraphs(source);
+        const at=sourceParagraphs.findIndex(item=>item.nodeId===point.nodeId);
+        const visible=sourceParagraphs.slice(Math.max(at,0)).find(item=>view.nodes.has(item.nodeId))??
+          wordV3Paragraphs(view).at(-1);
+        return visible&&{chunkId:point.chunkId,nodeId:visible.nodeId,offset:0};
+      }
+      if(!node.attributes["data-word-hidden-revisions"])return point;
+      let offset=0,distance=Infinity;
+      for(const run of node.runs??[]){
+        if(run.from<=point.offset&&point.offset<=run.to)return point;
+        for(const edge of [run.from,run.to]){
+          const diff=Math.abs(edge-point.offset);
+          if(diff<distance){distance=diff;offset=edge;}
+        }
+      }
+      return {chunkId:point.chunkId,nodeId:point.nodeId,offset};
+    };
+    const a=map(range.anchor),b=map(range.focus);
+    if(!a&&!b)this.selection.clear();
+    else if(a!==range.anchor||b!==range.focus)this.selection.set(a??b!,b??a!);
+  }
+  async setRevisionDisplay(mode:WordRevisionDisplay):Promise<void>{
+    if(this.input.composing)throw new DocumentError("InvalidOperation","请先完成组合输入。");
+    await this.run(async()=>{
+      await this.refreshQueue;
+      this.tableResize.cancel();this.pins.dispose();
+      await this.canvas.setRevisionDisplay(mode);
+      this.structureDirty=true;this.mapReviewSelection();this.input.restore();this.changedSelection();
     });
   }
   async setShowFormattingMarks(visible: boolean): Promise<void> {
@@ -205,7 +247,14 @@ export class WordV3Editor {
       if (node?.text === "") { const span = element.ownerDocument.createElement("span"); span.dataset.wordSourceNode = node.nodeId; span.dataset.wordFrom = "0"; span.dataset.wordTo = "0"; span.append(element.ownerDocument.createTextNode("")); element.append(span); }
     }
   }
-  private paint(): void { if (!this.disposed) { paintWordV3Selection(this.canvas.stage, this.selection, this.selectionLayer, this.canvas.element); this.annotations.paint(); this.review.paint(); this.emitState(); } }
+  private overlay:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined;
+  setSelectionOverlay(painter:((ctx:CanvasRenderingContext2D,viewport:HTMLElement)=>void)|undefined):void {this.overlay=painter;}
+  repaintSelection():void {
+    if(this.disposed)return;
+    paintWordV3Selection(this.canvas.stage,this.selection,this.selectionLayer,this.canvas.element);
+    if(this.overlay)this.overlay(this.selectionLayer.getContext("2d")!,this.canvas.element);
+  }
+  private paint(): void { if (!this.disposed) { this.repaintSelection(); this.annotations.paint(); this.review.paint(); this.emitState(); } }
   private paintStructure(decorated = false): void {
     if (this.disposed) return;
     this.structureDirty = false; if (!decorated) this.decorate(); this.releaseUnusedMedia(); this.collaboration.render(); this.annotations.renderStructure(); this.review.renderStructure(); this.paintTableHandles();
@@ -287,6 +336,7 @@ export class WordV3Editor {
         try {
           const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page")].map(page => [page, page.firstElementChild]));
           const projectedIds = await this.canvas.invalidateChunks(ids);
+          this.mapReviewSelection();
           // Repainting may reuse the page surface. Only unchanged inner trees
           // retain the input buffer and require reconciliation from the pool.
           const retainedPages = new Set([...previousContents].filter(([page, content]) => page.firstElementChild === content).map(([page]) => page));
@@ -318,15 +368,21 @@ export class WordV3Editor {
   }
   paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> { return this.run(() => this.input.paste(data, mode)); }
   private clipboardGuard(): () => void {
-    const selection = JSON.stringify(this.selection.range); let changed = false;
+    const selection = this.selection.range;
+    const same=(a?:WordV3Point,b?:WordV3Point):boolean=>a?.nodeId===b?.nodeId&&a?.chunkId===b?.chunkId&&a?.offset===b?.offset&&a?.side===b?.side&&a?.item?.actor===b?.item?.actor&&a?.item?.seq===b?.item?.seq;
+    let changed = false;
     const off = this.session.subscribe(() => { changed = true; }); let active = true;
     const release = (): void => { if (!active) return; active = false; off(); this.clipboardGuards.delete(release); }; this.clipboardGuards.add(release);
-    return () => { release(); if (this.disposed || changed || selection !== JSON.stringify(this.selection.range)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
+    return () => { release(); const current=this.disposed?undefined:this.selection.range; if (this.disposed || changed || !same(selection?.anchor,current?.anchor)||!same(selection?.focus,current?.focus)) throw new DocumentError("RevisionConflict", "剪贴板操作期间文档或选区已改变。"); };
   }
   private async copyToClipboard(): Promise<void> {
     if (this.disposed || this.input.composing || !this.selection.range) throw new DocumentError("InvalidOperation", "请选择可复制的内容并完成组合输入。");
     const check = this.clipboardGuard(); let text: string;
-    try { text = await this.selection.text(); } catch (error) { check(); throw error; } check();
+    try {
+      const parts=await this.selection.parts();
+      text=parts.map((part,i)=>(i&&!part.node.properties.continuationOf?"\n":"")+part.node.text!.slice(part.from,part.to)).join("");
+      await prepareWordClipboardStories(this.session,parts);
+    } catch (error) { check(); throw error; } check();
     if (text.length > 32 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
     let content = wordV3ClipboardContent(this.session, this.selection); if (content) { const mediaGuard = this.clipboardGuard(); try { content = await authorizeWordV3ClipboardImages(this.session, content); } finally { mediaGuard(); } } this.localClipboard = { text, ...(content ? { content } : {}) };
     const document = this.canvas.element.ownerDocument, view = document.defaultView!, clipboard = view.navigator.clipboard;
@@ -351,11 +407,17 @@ export class WordV3Editor {
       const clipboard = this.canvas.element.ownerDocument.defaultView!.navigator.clipboard;
       if (clipboard?.read) {
         const items = await clipboard.read();
-        for (const item of items) for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
+        const images:Blob[]=[];
+        for (const item of items) {
+          const raster=mode!=="plainText" && item.types.find(type=>clipboardRasterTypes.includes(type));
+          if(raster) {const image=await item.getType(raster);images.push(image);bytes+=image.size;}
+          for (const type of ["text/html", "text/plain"]) if (item.types.includes(type)) {
           const blob = await item.getType(type); bytes += blob.size;
           if (bytes > 64 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
           data = { ...data, [type === "text/html" ? "html" : "text"]: await blob.text() };
+          }
         }
+        if(images.length) data={...data,images};
       }
     } catch (error) { if (error instanceof DocumentError) { check(); throw error; } }
     check();

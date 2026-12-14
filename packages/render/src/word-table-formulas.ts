@@ -200,8 +200,9 @@ function evaluateMatrix<T>(instruction: string, matrix: readonly (readonly (T | 
       c1 = Math.max(start.col, end.col);
     const values: number[] = [];
     const seen = new Set<T>();
-    for (let r = r0; r <= r1; r++) {
-      for (let c = c0; c <= c1; c++) {
+    // Ranges in a Word field can extend beyond the actual table.
+    for (let r = r0; r <= r1 && r < matrix.length; r++) {
+      for (let c = c0; c <= c1 && c < (matrix[r]?.length ?? 0); c++) {
         const target = matrix[r]?.[c];
         if (!target || target === cell || seen.has(target)) continue;
         seen.add(target);

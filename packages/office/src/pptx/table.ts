@@ -45,6 +45,8 @@ export function importTable(context: Context, source: XmlNode, frame: Html, part
   const occupied = Array.from({ length: rows.length }, () => Array<number>(grid.length).fill(0));
   const origins = new Map<number, { row: number; column: number }>();
   const table = context.make("table");
+  if (properties) for (const flag of ["firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"])
+    if (value(properties, flag) !== undefined) frame.attrs["data-office-table-" + flag.toLowerCase()] = String(bool(properties, flag));
   context.style(table, { "border-collapse": "collapse", "table-layout": "fixed", width: "100%", ...fill(properties, "--office-table-fill") });
   const tbody = context.make("tbody");
   let identity = 0;
@@ -86,7 +88,11 @@ export function importTable(context: Context, source: XmlNode, frame: Html, part
       }
       if (p) {
         check(p, ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr", "cell3D", "noFill", "solidFill", "gradFill", "headers", "extLst"], A);
-        if (child(p, "lnTlToBr", A) || child(p, "lnBlToTr", A) || child(p, "cell3D", A)) unsupported(p, "Diagonal cell borders and 3D cells are not supported.");
+        if (child(p, "cell3D", A)) unsupported(p, "3D cells are not supported.");
+        for (const [tag, side] of [["lnTlToBr", "down"], ["lnBlToTr", "up"]] as const) {
+          const line = child(p, tag, A);
+          if (line) Object.assign(css, outline(line, "--office-cell-border-" + side));
+        }
         for (const [tag, side] of styledEdges) {
           const line = child(p, tag, A), declarations = outline(line, "--office-cell-border-" + side);
           Object.assign(css, declarations);
@@ -103,7 +109,9 @@ export function importTable(context: Context, source: XmlNode, frame: Html, part
         const anchor = value(p, "anchor") ?? "t";
         if (!["t", "ctr", "b"].includes(anchor)) unsupported(p, "This cell alignment is not supported.");
         css["vertical-align"] = anchor === "t" ? "top" : anchor === "b" ? "bottom" : "middle";
-        if (value(p, "vert") && value(p, "vert") !== "horz") unsupported(p, "Vertical table text is not supported.");
+        const direction = value(p, "vert");
+        if (direction && !["horz", "eaVert", "vert", "vert270"].includes(direction)) unsupported(p, "Unsupported table text direction.");
+        if (direction) css["--office-text-direction"] = direction;
       }
       const textBody = child(sourceCell, "txBody", A);
       if (!textBody) fail(sourceCell, "A table cell text body is missing.");

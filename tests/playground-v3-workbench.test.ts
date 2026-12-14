@@ -316,10 +316,15 @@ it("creates a local workbook, preserves styled formulas and relative copies, the
     await quickAction(page, "撤销").click(); await workbookAddress(page, "C3"); await expect.poll(() => page.getByRole("textbox", { name: "公式栏", exact: true }).inputValue()).toBe("");
     await quickAction(page, "重做").click();
     await workbookAddress(page, "A1:B3"); await workbenchTab(page, "数据"); await page.getByRole("button", { name: "降序", exact: true }).click();
-    await page.getByRole("button",{name:"筛选",exact:true}).click(); await page.getByRole("button", { name: "按活动列筛选", exact: true }).click(); await page.getByRole("button",{name:"清除",exact:true}).click(); await page.getByRole("button", { name: "清除筛选", exact: true }).click();
+    await page.getByRole("button", { name: "筛选", exact: true }).click();
+    await page.getByRole("button", { name: "按活动列筛选", exact: true }).click();
+    const sheetXml = (file: Uint8Array) => new TextDecoder().decode(readDocumentZip(file).get("xl/worksheets/sheet1.xml"));
+    expect(sheetXml(await download(page, "XLSX"))).toMatch(/<([\w]+:)?autoFilter\b/);
+    await page.getByRole("button", { name: "清除", exact: true }).click();
     const counts = await page.locator("[data-workbook-v3-editor]").evaluate(element => ({ nodes: element.querySelectorAll("*").length, canvases: element.querySelectorAll("canvas").length, cells: element.querySelectorAll("td,th,[data-row][data-column]").length }));
     expect(counts.nodes).toBeLessThan(100); expect(counts.canvases).toBe(2); expect(counts.cells).toBe(0);
     const bytes = await download(page, "XLSX"), store = new InMemoryWorkbookChunkStore(); await importXlsxToChunkedPackage(bytes, store, { documentId: "workbook-v3" });
+    expect(sheetXml(bytes)).not.toMatch(/<([\w]+:)?autoFilter\b/);
     const session = createWorkbookKernelSession({ store, actorId: "verify", clientOptions: { inlineFallback: true } }); await session.open();
     try {
       const sheet = session.getStyles().workbook.sheets[0]!; expect(sheet.rowCount).toBeGreaterThan(3); expect(sheet.columnCount).toBeGreaterThan(3);
@@ -680,3 +685,75 @@ it("formats multiple PPT text objects, edits paragraphs and reopens the current 
     expect(errors).toEqual([]);
   } finally { await page.close(); }
 }, 120000);
+
+it("edits modern threads and classic notes through the Excel ribbon and reopens their native export", async()=>{
+  const {page,errors}=await open("Excel");
+  const button=(name:string)=>page.getByRole("button",{name,exact:true});
+  const panel=page.getByRole("complementary",{name:"批注与备注"});
+  const submit=async(text:string)=>{
+    await panel.getByRole("textbox",{name:"批注正文"}).fill(text);
+    await button("保存批注").click();
+    await expect.poll(()=>panel.innerText()).toContain(text);
+  };
+  try {
+    if (await button("切换编辑").isVisible()) await button("切换编辑").click();
+    await workbookAddress(page,"B2:C3");
+    await workbenchTab(page,"审阅");
+    await button("新建批注").click();
+    await submit("预算核查");
+    await button("回复").click();
+    await submit("确认金额");
+    await button("解决线程").click();
+    await button("重新打开").click();
+    await button("编辑正文").click();
+    await submit("核查完成");
+    await workbookAddress(page,"F8");
+    await button("新建备注").click();
+    await submit("明细");
+    await button("上一条").click();
+    await expect.poll(()=>panel.innerText()).toContain("B2:C3");
+    await button("关闭批注窗格").click();
+    const bytes=await download(page,"XLSX");
+    const store=new InMemoryWorkbookChunkStore();
+    await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+    const s=createWorkbookKernelSession({store,actorId:"reader",clientOptions:{inlineFallback:true}});
+    try {
+      await s.open();
+      const threads=s.getStyles().workbook.sheets[0]!.commentThreads!;
+      expect(threads).toHaveLength(2);
+      expect(threads.find(t=>t.format==="modern")).toMatchObject({status:"open",root:{text:"核查完成"},replies:[{text:"确认金额"}]});
+      expect(threads.find(t=>t.format==="classic")?.root.text).toBe("明细");
+    }finally{await s.dispose();}
+    expect(errors).toEqual([]);
+  }finally{await page.close();}
+},90000);
+
+it("writes page setup from the Workbook dialog through the real XLSX Worker",async()=>{
+  const {page,errors}=await open("Excel");
+  try{
+    await workbookAddress(page,"B2:F30");
+    await workbenchTab(page,"页面布局");
+    await page.getByRole("button",{name:"打印区域",exact:true}).click();
+    const panel=page.getByRole("dialog",{name:"页面设置"});
+    await panel.getByLabel("纸张大小").selectOption("Letter");
+    await panel.getByLabel("打印方向").selectOption("landscape");
+    await panel.getByRole("button",{name:"使用当前选区"}).click();
+    await panel.getByLabel("顶端标题行").fill("1:2");
+    await panel.getByLabel("左端标题列").fill("A:B");
+    await panel.getByLabel("分页前行号").fill("21");
+    await panel.getByLabel("打印网格线").check();
+    await panel.getByLabel("调整为指定页数").check();
+    await panel.getByRole("button",{name:"确定",exact:true}).click();
+    await panel.waitFor({state:"hidden"});
+    const bytes=await download(page,"XLSX"), store=new InMemoryWorkbookChunkStore();
+    await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+    const s=createWorkbookKernelSession({store,actorId:"reader",clientOptions:{inlineFallback:true}});
+    try{
+      await s.open();
+      expect(s.getStyles().workbook.sheets[0]!.metadata).toMatchObject({print:{
+        orientation:"landscape",gridLines:true,scale:{kind:"fit",width:1,height:0},paper:{widthPt:612,heightPt:792},
+        areas:[{from:{row:1,column:1},to:{row:29,column:5}}],repeatRows:{from:0,to:1},repeatColumns:{from:0,to:1},rowBreaks:[{before:20}]}});
+    }finally{await s.dispose();}
+    expect(errors).toEqual([]);
+  }finally{await page.close();}
+},90000);

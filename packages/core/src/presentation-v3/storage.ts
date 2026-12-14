@@ -1,3 +1,4 @@
+import { projectDefinitions } from "./definitions.js";
 import { DocumentError } from "../errors.js";
 import type { ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { AssetStreamProvider, ChunkStore } from "../kernel/types.js";
@@ -11,6 +12,9 @@ export function presentationStore(store: ChunkStore & AssetStreamProvider): Pres
     return store as PresentationPackageStore;
 }
 export function readPresentationStyles(tokens: ChunkStyleTokens, themeCss: string): PresentationStyles {
+    return projectDefinitions(readPresentationBase(tokens, themeCss));
+}
+export function readPresentationBase(tokens: ChunkStyleTokens, themeCss: string): PresentationStyles {
     const extension = tokens.presentation;
     if (!extension || extension.format !== "doffi-presentation-chunks" || extension.version !== 1)
         throw new DocumentError("UnsupportedFormat", "Missing presentation v3 shared semantics.");

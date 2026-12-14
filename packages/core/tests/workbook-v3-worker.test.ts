@@ -11,8 +11,11 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
     await store.commitChunkSnapshot("s1.t0.0", encodeWorkbookTile(engine.tiles.get("s1.t0.0")!), 0);
     const script = `const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>{const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(message,transfer)=>parentPort.postMessage(message,transfer),addEventListener:(_,listener)=>{const fn=data=>listener({data});listeners.set(listener,fn);parentPort.on('message',fn);},removeEventListener:(_,listener)=>parentPort.off('message',listeners.get(listener))});});`, worker = new Worker(script, { eval: true }), listeners = new Map<Function, (data: unknown) => void>();
     let transferred = 0;
+    const deltaLengths: number[] = [];
     const summaries: (Record<string, unknown> | undefined)[] = [];
     const endpoint: KernelMessageEndpoint = { postMessage(message, transfer) { transferred += transfer?.length ?? 0; worker.postMessage(message, transfer as ArrayBuffer[]); }, addEventListener(_, listener) { const fn = (data: unknown) => {
+        const event = data as { event?: string; value?: unknown[] };
+        if (event.event === "suggestions") deltaLengths.push(event.value!.length);
         const response = data as { kind?: string; value?: { summary?: Record<string, unknown> } };
         if (response.kind === "response") summaries.push(response.value?.summary);
         listener({ data });
@@ -29,6 +32,12 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         expect((await session.querySheetAxisMetrics("s1")).totalHeight).toBe(200);
         expect((await session.resolveAxisWindow("s1", 40, 64, 128, 60)).rows).toEqual([2, 3, 4]);
         expect(await session.queryAxisPosition("s1", 9, 19)).toEqual({ top: 180, left: 1216, height: 20, width: 64 });
+        const projection = await session.querySemanticSlice({ targets: [
+            { kind: "cells", sheetId: "s1", chunkId: "s1.t0.0", row: 1, column: 0, rows: 1, columns: 1 },
+            { kind: "definition", chunkId: "s1.t0.0", definition: "style", id: "0" },
+        ] });
+        expect(projection.chunks[0]!.properties).toEqual({ "1.0": { cell: { sheetId: "s1", row: 1, column: 0, cell: await session.getCell("s1", 1, 0) } }, "0": { style: null } });
+        await expect(session.querySemanticSlice({ targets: [{ kind: "cells", sheetId: "s1", chunkId: "s1.t0.0", row: 0, column: 0, rows: 10000, columns: 10 }] })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
         const manifest = session.getManifest(), styles = session.getStyles(), loaded = session.loadedChunkIds;
         await session.setCell("s1", 0, 1, { value: null, formula: "=A1+2" });
         expect((await session.getCell("s1", 0, 1)).value).toBe(7);
@@ -60,6 +69,12 @@ it("runs actual tile edits, typed filter/sort and transferable viewport on a Wor
         // Equal suggestion count still needs the changed hunk identities.
         expect(session.suggestions().map(op => op.opId.seq)).toEqual([2]);
         expect(Object.keys(summaries[summaries.length - 1]!)).toEqual(["suggestions"]);
+        await session.rejectBranch("sug:r");
+        expect(session.suggestions()).toEqual([]);
+        await session.applyRemoteOps(Array.from({ length: 64 }, (_, i) => ({ ...suggestion, clock: i + 21, opId: { actor: "agent", seq: i + 3 } })));
+        await session.applyRemoteOps([{ ...suggestion, clock: 85, opId: { actor: "agent", seq: 67 } }]);
+        expect(session.suggestions()).toHaveLength(65);
+        expect(deltaLengths.slice(-2)).toEqual([64, 1]);
         await session.rejectBranch("sug:r");
         expect(session.suggestions()).toEqual([]);
         await session.getCell("s1", 0, 0);

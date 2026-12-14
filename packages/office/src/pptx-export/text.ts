@@ -69,6 +69,9 @@ export class PresentationTextWriter {
             attrs.anchorCtr = css["--office-text-anchor-center"] === "true" ? 1 : 0;
         if (own["--office-text-direction"] === "eaVert" || own["--office-text-direction"] === "horz")
             attrs.vert = own["--office-text-direction"];
+        if (object?.text?.columns !== undefined) attrs.numCol = object.text.columns;
+        if (object?.text?.columnSpacing !== undefined) attrs.spcCol = emu(object.text.columnSpacing, 0);
+        if (object?.text?.direction) attrs.vert = own["--office-text-direction"] ?? ({ horizontal: "horz", vertical: "eaVert", vertical270: "vert270" })[object.text.direction];
         let result = "<" + tag + "><a:bodyPr" + attributes(attrs) + ">", fit = object?.text?.autoFit;
         result += fit === "normal" ? empty("a:normAutofit", { fontScale: integer(object?.text?.fontScale ?? 1, 100000, 1, 100000), lnSpcReduction: integer(object?.text?.lineSpacingReduction ?? 0, 100000, 0, 100000) }) : fit === "shape" ? "<a:spAutoFit/>" : "<a:noAutofit/>";
         result += "</a:bodyPr><a:lstStyle><a:defPPr" + paragraphProperties("pptx", css, ["td", "th"].includes(node.tag) ? Object.fromEntries(Object.entries(own).filter(([key]) => key !== "vertical-align")) : own, raw) + "</a:defPPr></a:lstStyle>";

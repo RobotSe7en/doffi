@@ -17,7 +17,33 @@ export interface WorkbenchCommandTarget {
   ): () => void;
 }
 export type WorkbenchHostAction = () => void | Promise<unknown>;
+export interface CollaborationBranch {
+  readonly branchId: `sug:${string}`;
+  readonly label: string;
+  readonly scope: string;
+  readonly affectedPages?: readonly (number | string)[];
+  readonly canReview: boolean;
+  readonly hunks: readonly { readonly hunkId: string; readonly label: string; readonly disabledReason?: string }[];
+}
+export interface WorkbenchCollaboration {
+  /** The host supplies a bounded review window and rechecks authorization on submit. */
+  readonly branches: readonly CollaborationBranch[];
+  readonly runs?: readonly { readonly agentRunId: string; readonly label: string; readonly canRevert: boolean }[];
+  readonly onReview?: (branchId: `sug:${string}`, accept: boolean, hunkIds: readonly string[]) => Promise<void>;
+  readonly onRevertAgentRun?: (agentRunId: string) => Promise<void>;
+}
 export interface WorkbenchHostActions {
+  /** Host policy for shared slide, layout and theme definition edits. */
+  readonly canEditPresentationDefinitions?: boolean;
+  readonly onRequestPresentationProposal?: (request: {
+    readonly scope: "slide" | "presentation";
+    readonly chunkId: string;
+    readonly nodeIds: readonly string[];
+    readonly instruction: string;
+  }) => Promise<void>;
+  readonly collaboration?: WorkbenchCollaboration;
+  /** Capture a local target. The host decides whether to create a proposal. */
+  readonly onRequestWordProposal?: (target: {readonly chunkId: string; readonly nodeId: string; readonly offset: number}) => Promise<void>;
   readonly onNew?: WorkbenchHostAction;
   readonly onOpen?: WorkbenchHostAction;
   readonly onOpenFile?: (file: File) => void | Promise<unknown>;
@@ -143,6 +169,7 @@ export type WorkbookWorkbenchProps = Omit<
 > &
   WorkbenchOptions & {
     readonly session: WorkbookKernelSession;
+    readonly commentAuthor?: string;
     readonly styleLabels?: readonly string[];
     readonly agentRunIds?: readonly string[];
     readonly onWorkbenchChange?: (

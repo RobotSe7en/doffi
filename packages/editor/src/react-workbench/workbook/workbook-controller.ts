@@ -1,10 +1,15 @@
+import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
+import { autoSum } from "./WorkbookFormulaDialog.js";
+import { parseRange } from "./workbook-ranges.js";
 import {
+  workbookV3SheetMetadata,
   DocumentError,
   workbookFillSeedCount,
   workbookSeriesUnit,
 } from "@doffi/core";
 import type {
   WorkbookKernelSession,
+  WorkbookPasteOptions,
   WorkbookV3FillOptions,
   KernelValue,
 } from "@doffi/core";
@@ -84,8 +89,41 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   formatDialog: WorkbookFormatSnapshot | null = null;
   styleDialog: { readonly name?: string } | null = null;
   sheetDialog = false;
+  commentPanel: {id?:string;creating?:"classic"|"modern"}|null=null;
+  private commentCache?:{source:WorkbookV3Sheet["commentThreads"];axes:WorkbookV3SharedData["axisEdits"];sheetId:string;list:readonly WorkbookV3CommentThread[]};
+  comments(): readonly WorkbookV3CommentThread[] {
+    const data=this.session.getStyles().workbook, sheetId=this.state.activeSheetId;
+    const sheet=data.sheets.find(item=>item.sheetId===sheetId), old=this.commentCache;
+    if (old && old.sheetId===sheetId && old.axes===data.axisEdits && old.source===sheet?.commentThreads) return old.list;
+    const list=sheet?workbookCommentThreads(sheet,data.axisEdits):[];
+    this.commentCache={source:sheet?.commentThreads,axes:data.axisEdits,sheetId,list};
+    return list;
+  }
+  commentAt(row:number=this.state.selection.to.row,column:number=this.state.selection.to.column): WorkbookV3CommentThread|undefined {
+    return this.comments().find(t=>t.range && row>=t.range.from.row && row<=t.range.to.row && column>=t.range.from.column && column<=t.range.to.column);
+  }
+  private async stepComment(direction:number): Promise<void> {
+    const list=this.comments(), id=this.commentPanel?.id ?? this.commentAt()?.id, current=list.findIndex(t=>t.id===id);
+    const target=list[(current<0 ? direction>0 ? 0:list.length-1 : current+direction+list.length)%list.length];
+    if (!target) return;
+    this.commentPanel={id:target.id};
+    if (target.range) {
+      this.editor.select(target.range);
+      await this.editor.surface.scrollToCell(target.range.from.row,target.range.from.column);
+    }
+  }
+  printDialog = false;
   zoomDialog = false;
   seriesDialog = false;
+  linkDialog: { nodeId?: string } | undefined;
+  selectedObject: string | undefined;
+  drawingDialog: string | undefined;
+  transferDialog: "paste" | "clear" | undefined;
+  tableDialog = false;
+  rulesDialog: "conditional" | "validation" | undefined;
+  formulaDialog: "insert" | "names" | "define" | "use" | undefined;
+  dataDialog: "sort" | "filter" | undefined;
+  worksheetFilter: import("@doffi/core").WorkbookAutoFilter | null = null;
   axisDialog: WorkbookAxisSnapshot | null = null;
   renameDialog: { readonly sheetId: string; readonly name: string } | null =
     null;
@@ -106,6 +144,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   findOpen = false;
   query = "";
   caseSensitive = false;
+  wholeCell = false;
+  searchIn: "values" | "formulas" = "values";
+  searchScope: "sheet" | "workbook" = "sheet";
+  replacement = "";
+  replaced: number | undefined;
+  private replacing = false;
+  private searchWork: Promise<void> | undefined;
   matches: readonly WorkbookV3FindMatch[] = [];
   matchIndex = -1;
   searching = false;
@@ -153,6 +198,18 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       mode: this.mode,
       chrome: { footer: false, review: false },
       disposeSession: false,
+      onOpenHyperlink: (link, sheetId) => this.config().onOpenHyperlink?.(link, sheetId) ?? false,
+      onDrawingSelection: nodeId => {
+        if (this.disposed) return;
+        this.selectedObject = nodeId;
+        this.config().onDrawingSelection?.(nodeId);
+        this.notify();
+      },
+      onDrawingProperties: nodeId => {
+        if (this.disposed) return;
+        this.config().onDrawingProperties?.(nodeId);
+        void this.registry.executeCommand("drawing-properties").catch(this.report);
+      },
       onRequest: (request) => {
         if (this.disposed) return;
         this.config().onRequest?.(request);
@@ -160,7 +217,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
         else
           void this.registry
             .executeCommand(
-              request === "format-cells" ? "format-cells" : "print",
+              request === "hyperlinks" ? "hyperlinks" : request === "format-cells" ? "format-cells" : "print",
             )
             .catch(this.report);
       },
@@ -219,7 +276,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
         if (this.disposed) return;
         this.sourceRevision++;
         this.previewMessages.clear();
-        this.clearMatches();
+        if (this.replacing) { this.matches = []; this.matchIndex = -1; }
+        else this.clearMatches();
         this.readActive();
         this.refresh();
       }),
@@ -241,7 +299,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       if (text === undefined) return;
       event.preventDefault();
       event.stopPropagation();
-      void this.run(() => this.editor.paste(text)).catch(this.report);
+      const html = event.clipboardData?.getData("text/html");
+      void this.run(() => this.editor.paste(text, {}, html)).catch(this.report);
     };
     const copied = (event: ClipboardEvent): void => {
       if (event.defaultPrevented && event.clipboardData) {
@@ -380,6 +439,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       if (!this.preparedHostDepth) await this.registry.queue.settled();
       await this.editor.settled();
       await this.editor.clipboardReady();
+      await this.searchWork;
       const reading = this.activeRead;
       await reading;
       await this.projection();
@@ -505,6 +565,28 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       run: () => this.executeCommand(id),
     }));
   }
+  async paste(options: WorkbookPasteOptions = {}): Promise<void> {
+    const clipboard = this.host.ownerDocument.defaultView?.navigator.clipboard;
+    let text: string | undefined, html: string | undefined;
+    if (clipboard?.read) {
+      try {
+        const items = await clipboard.read();
+        const item = items.find(entry => entry.types.includes("text/plain") || entry.types.includes("text/html"));
+        if (item?.types.includes("text/plain")) text = await (await item.getType("text/plain")).text();
+        if (item?.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+      } catch { /* The browser may only allow plain-text reads. */ }
+    }
+    if (text === undefined && !html) {
+      try { text = await clipboard?.readText(); } catch { /* Bounded local fallback on LAN. */ }
+    }
+    if (this.disposed) throw new DocumentError("InvalidOperation", "工作台已卸载。");
+    if (!html && (text === undefined || text === "" && this.buffer !== undefined)) text = this.buffer;
+    if (text === undefined && !html) throw new DocumentError("UnsupportedFeature", "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。");
+    const limit = 64 * 1024 * 1024;
+    if (text && (text.length > limit || text.length * 3 > limit && new TextEncoder().encode(text).byteLength > limit))
+      throw new DocumentError("ResourceLimitExceeded", "剪贴板内容超过 64 MiB。");
+    await this.editor.paste(text ?? "", options, html);
+  }
   private commandSpecs(): WorkbenchCommandSpec[] {
     const editor = this.editor,
       session = this.session,
@@ -616,6 +698,16 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     );
     const writeClipboard = async (text: string): Promise<void> => {
       if (this.disposed) return;
+      const view = document.defaultView;
+      if (view?.navigator.clipboard?.write && view.ClipboardItem && editor.clipboardHTML) {
+        try {
+          await view.navigator.clipboard.write([new view.ClipboardItem({
+            "text/plain": new view.Blob([text], { type: "text/plain" }),
+            "text/html": new view.Blob([editor.clipboardHTML], { type: "text/html" }),
+          })]);
+          return;
+        } catch { /* Restricted browsers may only permit plain text. */ }
+      }
       try {
         if (document.defaultView?.navigator.clipboard?.writeText) {
           await document.defaultView.navigator.clipboard.writeText(text);
@@ -653,43 +745,13 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       this.buffer = await editor.cutSelection();
       await writeClipboard(this.buffer);
     });
-    add(
-      "paste",
-      "粘贴",
-      async () => {
-        let text: string | undefined;
-        try {
-          text = await document.defaultView?.navigator.clipboard?.readText();
-        } catch {
-          /* local fallback */
-        }
-        if (this.disposed)
-          throw new DocumentError("InvalidOperation", "工作台已卸载。");
-        if (text === undefined || (text === "" && this.buffer !== undefined))
-          text = this.buffer;
-        if (text === undefined)
-          throw new DocumentError(
-            "UnsupportedFeature",
-            "浏览器不允许读取系统剪贴板，请使用 Ctrl/⌘+V。",
-          );
-        const limit = 64 * 1024 * 1024;
-        if (
-          text.length > limit ||
-          (text.length * 3 > limit &&
-            new TextEncoder().encode(text).byteLength > limit)
-        )
-          throw new DocumentError(
-            "ResourceLimitExceeded",
-            "剪贴板内容超过 64 MiB。",
-          );
-        await editor.paste(text);
-      },
-      true,
-      () =>
-        this.buffer !== undefined ||
-        !!document.defaultView?.navigator.clipboard?.readText,
-      () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容",
-    );
+    const canPaste = () => this.buffer !== undefined || !!document.defaultView?.navigator.clipboard?.readText;
+    add("paste", "粘贴", () => this.paste(), true, canPaste, () => "请先复制单元格，或使用 Ctrl/⌘+V 粘贴外部内容");
+    add("paste-values", "粘贴值", () => this.paste({ mode: "values" }), true, canPaste);
+    add("paste-formats", "粘贴格式", () => this.paste({ mode: "formats" }), true, canPaste);
+    add("paste-special", "选择性粘贴…", () => { this.transferDialog = "paste"; this.notify(); }, true, canPaste);
+    whole("clear-special", "清除选项…", () => { this.transferDialog = "clear"; this.notify(); });
+    whole("clear-comments", "清除批注和备注", () => editor.clearSelection({ comments: true }));
     whole(
       "apply-style",
       "应用样式",
@@ -750,6 +812,31 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => editor.sortSelection(true),
       () => state().selection.from.row !== state().selection.to.row,
     );
+    whole("drawing-properties", "设置对象格式", () => { this.drawingDialog = this.selectedObject; this.notify(); }, () => !!this.selectedObject);
+    for (const [layer, label] of [["front", "置于顶层"], ["back", "置于底层"], ["forward", "上移一层"], ["backward", "下移一层"]] as const)
+      whole("drawing-" + layer, label, () => this.session.editDrawing(this.state.activeSheetId, { nodeId: this.selectedObject!, layer }), () => !!this.selectedObject);
+    add("hyperlinks", "链接", () => { this.linkDialog = this.selectedObject ? { nodeId: this.selectedObject } : {}; this.notify(); }, false);
+    add("open-hyperlink", "打开链接", () => editor.followHyperlink(this.selectedObject), false, () => !!this.config().onOpenHyperlink);
+    whole("tables", "表格", () => { this.tableDialog = true; this.notify(); });
+    whole("rules", "数据验证", () => { this.rulesDialog = "validation"; this.notify(); });
+    whole("validation", "管理数据验证", () => { this.rulesDialog = "validation"; this.notify(); });
+    whole("conditional", "条件格式", () => { this.rulesDialog = "conditional"; this.notify(); });
+    whole("insert-function", "插入函数", () => { this.formulaDialog = "insert"; this.notify(); });
+    whole("auto-sum", "自动求和", () => autoSum(this));
+    whole("names", "名称管理器", () => { this.formulaDialog = "names"; this.notify(); });
+    whole("define-name", "定义名称", () => { this.formulaDialog = "define"; this.notify(); });
+    whole("use-name", "在公式中使用", () => { this.formulaDialog = "use"; this.notify(); });
+    whole("recalculate", "立即计算", () => session.recalculate());
+    whole("recalculate-sheet", "计算工作表", () => session.recalculate(state().activeSheetId));
+    whole("sort-settings", "自定义排序…", () => { this.dataDialog = "sort"; this.notify(); });
+    whole("filter-settings", "条件筛选…", async () => {
+      const sheet = state().sheets.find(item => item.sheetId === state().activeSheetId)!;
+      const record = await session.readFilterState(sheet.sheetId);
+      this.worksheetFilter = record ? record.state.autoFilter : workbookV3SheetMetadata(sheet).autoFilter ?? null;
+      this.dataDialog = "filter";
+      this.notify();
+    });
+    whole("reapply-filter", "重新应用筛选", () => session.reapplyFilter(state().activeSheetId));
     whole("filter", "按活动列筛选", () =>
       this.filterValue === ""
         ? editor.filterByActiveColumn()
@@ -784,7 +871,28 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       () => state().sheets.length > 1,
     );
     add("zoom", "缩放", () => { this.zoomDialog = true; this.notify(); }, false);
+    whole("print-settings","页面设置",()=>{this.printDialog=true;this.notify();});
+    add("preview","普通",async()=>{
+      this.commentPanel=null;
+      this.findOpen=false;
+      this.editor.previewFormat(undefined);
+      const {row,column}=this.state.selection.to;
+      await this.editor.surface.scrollToCell(row,column);
+      this.focusGrid();
+    },false);
     add("zoom100", "100%", () => { editor.surface.setZoom(1); this.notify(); }, false);
+    add("comments","显示批注",()=>{
+      const current=this.commentAt() ?? this.comments()[0];
+      this.commentPanel=this.commentPanel ? null : current ? {id:current.id}:{};
+    },false);
+    add("newComment","新建批注",()=>{this.commentPanel={creating:"modern"};});
+    add("newNote","新建备注",()=>{this.commentPanel={creating:"classic"};});
+    add("prevComment","上一条批注",()=>this.stepComment(-1),false,()=>!!this.comments().length);
+    add("nextComment","下一条批注",()=>this.stepComment(1),false,()=>!!this.comments().length);
+    add("deleteComment","删除批注",async()=>{
+      const t=this.commentAt();
+      if (t) await this.session.editComment(this.state.activeSheetId,{kind:"delete",id:t.id,version:t.version});
+    },true,()=>!!this.commentAt());
     add("find", "查找", () => this.showFind(), false);
     {
       const editable = (): boolean =>
@@ -1228,26 +1336,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   }
   navigate(address: string): void {
     void this.run(async () => {
-      const match =
-        /^\$?([A-Z]{1,3})\$?([1-9]\d*)(?::\$?([A-Z]{1,3})\$?([1-9]\d*))?$/i.exec(
-          address.trim(),
-        );
-      if (!match)
-        throw new DocumentError(
-          "InvalidOperation",
-          "请输入 A1 或 A1:B3 形式的地址。",
-        );
-      const point = (
-          letters: string,
-          digits: string,
-        ): { row: number; column: number } => {
-          let column = 0;
-          for (const letter of letters.toUpperCase())
-            column = column * 26 + letter.charCodeAt(0) - 64;
-          return { row: Number(digits) - 1, column: column - 1 };
-        },
-        from = point(match[1]!, match[2]!),
-        to = match[3] ? point(match[3], match[4]!) : from;
+      const { from, to } = parseRange(address);
       this.editor.select({ from, to });
       await this.editor.surface.scrollToCell(to.row, to.column);
       await this.editor.clipboardReady();
@@ -1298,7 +1387,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     this.cell = undefined;
     this.formulaText = "";
     this.sheetName = "";
-    this.clearMatches();
+    if (this.searchScope !== "workbook") this.clearMatches();
     this.notify();
   }
   diagnostic(issue: { readonly reason: string }): void {
@@ -1361,6 +1450,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   }
   stopSearch(): void {
     this.searchGeneration++;
+    this.replacing = false;
     this.searchController?.abort();
     this.searchController = undefined;
     this.searching = false;
@@ -1368,48 +1458,69 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   clearMatches(): void {
     this.stopSearch();
     this.matches = [];
+    this.replaced = undefined;
     this.matchIndex = -1;
+  }
+  private searchOptions(signal: AbortSignal) {
+    return {
+      caseSensitive: this.caseSensitive, wholeCell: this.wholeCell,
+      in: this.searchIn, scope: this.searchScope, signal,
+    };
   }
   search(): void {
     if (!this.query || this.disposed) return;
-    this.stopSearch();
-    const generation = ++this.searchGeneration,
-      controller = new AbortController(),
-      sheetId = this.state.activeSheetId;
+    this.clearMatches();
+    this.replaced = undefined;
+    const generation = ++this.searchGeneration;
+    const controller = new AbortController();
     this.searchController = controller;
     this.searching = true;
     this.notify();
-    void this.run(async () => {
-      const found = await this.editor.findInActiveSheet(this.query, {
-        caseSensitive: this.caseSensitive,
-        maxMatches: 2000,
-        signal: controller.signal,
-      });
-      if (
-        !this.disposed &&
-        generation === this.searchGeneration &&
-        sheetId === this.editor.getState().activeSheetId &&
-        !controller.signal.aborted
-      ) {
-        this.matches = found;
-        this.matchIndex = found.length ? 0 : -1;
+    // Only commit the active input on the UI queue. The scan itself can
+    // yield to scrolling, new input, a new search, and cancellation.
+    this.searchWork = this.run(() => {}).then(async () => {
+      if (generation !== this.searchGeneration) return;
+      const options = { ...this.searchOptions(controller.signal), maxMatches: 2000 };
+      for await (const page of this.editor.findPages(this.query, options)) {
+        if (generation !== this.searchGeneration || this.disposed) return;
+        this.matches = this.matches.concat(page);
+        if (this.matchIndex < 0) this.matchIndex = 0;
         this.notify();
       }
-    })
-      .then(() => {
-        if (generation === this.searchGeneration && this.matches.length)
-          this.goMatch(0);
-      })
-      .catch((error) => {
-        if (!controller.signal.aborted && !this.disposed) this.report(error);
-      })
-      .finally(() => {
-        if (generation === this.searchGeneration) {
-          this.searchController = undefined;
-          this.searching = false;
-          this.notify();
-        }
-      });
+      if (generation === this.searchGeneration && this.matches.length) this.goMatch(0);
+    }).catch(error => {
+      if (!controller.signal.aborted && !this.disposed) this.report(error);
+    }).finally(() => {
+      if (generation === this.searchGeneration) {
+        this.searchController = undefined;
+        this.searching = false;
+        this.notify();
+      }
+    });
+  }
+  replace(all: boolean): void {
+    if (this.disposed || !this.query || this.searching || this.mode !== "edit") return;
+    const single = all ? undefined : this.matches[this.matchIndex];
+    if (!all && !single) return;
+    const controller = new AbortController();
+    const generation = ++this.searchGeneration;
+    this.searchController = controller;
+    this.searching = true;
+    this.replaced = undefined;
+    this.notify();
+    this.searchWork = this.run(() => {}).then(async () => {
+      if (generation !== this.searchGeneration || this.disposed) return;
+      this.replacing = true;
+      this.replaced = await this.editor.replaceMatches(this.query, this.replacement, this.searchOptions(controller.signal), single);
+      this.notify();
+    }).catch(error => {
+      if (!controller.signal.aborted && !this.disposed) this.report(error);
+    }).finally(() => {
+      if (generation === this.searchGeneration) {
+        this.stopSearch();
+        this.notify();
+      }
+    });
   }
   goMatch(index: number): void {
     const match = this.matches[index];
@@ -1418,10 +1529,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     this.notify();
     void this.run(async () => {
       if (match.sheetId !== this.editor.getState().activeSheetId)
-        throw new DocumentError(
-          "RevisionConflict",
-          "查找结果所在工作表已切换。",
-        );
+        await this.editor.setSheet(match.sheetId);
       const point = { row: match.row, column: match.column };
       this.editor.select({ from: point, to: point });
       await this.editor.surface.scrollToCell(point.row, point.column);

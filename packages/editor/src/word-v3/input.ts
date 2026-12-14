@@ -1,3 +1,4 @@
+import { clipboardRasters } from "./clipboard-images.js";
 import { bindWordMargin, wordMarginPage } from "./line-selection.js";
 import { wordParagraphContentEnd } from "@doffi/core";
 import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
@@ -55,9 +56,8 @@ export class WordV3Input {
       const e = event as ClipboardEvent; e.preventDefault();
       const plain = this.pendingPlainTextPasteUntil >= Date.now(); this.pendingPlainTextPasteUntil = 0;
       if (!host.editable || this.composing) return; this.capture();
-      const image = Array.from(e.clipboardData?.files ?? []).find(file => ["image/png","image/jpeg","image/webp"].includes(file.type));
-      if (image && !plain) { void host.commands.insertImageFile(image).catch(error=>host.error(error)); return; }
-      const text = e.clipboardData?.getData("text/plain") ?? "", data = plain ? { text } : { text, html: e.clipboardData?.getData("text/html") ?? "" };
+      const text = e.clipboardData?.getData("text/plain") ?? "";
+      const data = plain ? { text } : { text,html:e.clipboardData?.getData("text/html")??"",images:Array.from(e.clipboardData?.files??[]) };
       this.execute(() => this.paste(data, plain ? "plainText" : "keepSource"));
     });
   }
@@ -278,7 +278,11 @@ export class WordV3Input {
     if (!this.host.editable) throw new Error("Word paste requires edit mode.");
     if (this.composing) throw new Error("Finish IME composition before pasting.");
     const range = this.host.selection.range; if (!range) return;
-    const content = parseWordV3Clipboard(data, this.host.canvas.stage.ownerDocument), point = await this.host.session.pasteContent(range, content, { mode });
+    const files = mode !== "plainText" && typeof data === "object" && "images" in data ? data.images : undefined;
+    const images = files?.length ? await clipboardRasters(files) : [];
+    if (this.disposed || !this.host.editable || this.composing) return;
+    const content = parseWordV3Clipboard(data, this.host.canvas.stage.ownerDocument,images);
+    const point = await this.host.session.pasteContent(range, content, { mode });
     this.host.selection.set(point); this.host.pins.release("focus"); this.host.changedSelection();
   }
 

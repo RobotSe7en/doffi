@@ -9,7 +9,9 @@ import {
 } from "./RibbonPrimitives.js";
 import { OfficeIcon } from "./icons.js";
 import type { OfficeIconName } from "./icons.js";
-import { wordParityCommandIds } from "./word/WordParity.js";
+import { wordBindings } from "./word/command-ids.js";
+import { presentationBindings } from "./presentation/command-ids.js";
+import { workbookBindings } from "./workbook/command-ids.js";
 import { ribbonCatalog } from "./ribbon-catalog.js";
 import type {
   RibbonCatalogItem,
@@ -17,46 +19,7 @@ import type {
 } from "./ribbon-catalog.js";
 
 // Only equivalent, currently implemented actions may cross this UI boundary.
-const commandIds: Readonly<
-  Record<WorkbenchKind, Readonly<Record<string, string>>>
-> = {
-  document: {
-    ...wordParityCommandIds,
-    "w:pageBreak": "page-break",
-    "w:insertImage": "image",
-    "w:insertLink": "link",
-    newComment: "comment",
-    comments: "comments",
-    "w:fontSettings": "font-dialog",
-    fields: "directory-update",
-    "w:outline": "outline",
-    "w:find": "find",
-    "w:replace": "replace",
-  },
-  workbook: {
-    zoom: "zoom", zoom100: "zoom100",
-    sortAscending: "sort-ascending",
-    sortDescending: "sort-descending",
-    worksheets: "sheet-manager",
-    formatCells: "format-cells",
-    find: "find",
-    freezePanes: "freeze",
-    unfreezePanes: "unfreeze",
-  },
-  presentation: {
-    newSlide: "add-slide",
-    insertTable: "insert-table-dialog",
-    insertImage: "insert-image",
-    insertTextBox: "insert-text",
-    slideShowFromStart: "present-start",
-    slideShowFromCurrent: "present-current",
-    fitSlide: "fit",
-    comments: "comments",
-    newComment: "comment",
-    fontSettings: "font-dialog",
-    editNotes: "notes",
-  },
-};
+const bindings = { document: wordBindings, workbook: workbookBindings, presentation: presentationBindings };
 export interface OfficeRibbonCatalogProps {
   readonly kind: WorkbenchKind;
   readonly tab: string;
@@ -75,6 +38,12 @@ export function OfficeRibbonCatalog(
   props: OfficeRibbonCatalogProps,
 ): ReactElement {
   const commands = useWorkbenchCommands(props.target);
+  const { commands: commandIds, galleries, launchers } = bindings[props.kind];
+  const launcher = (title: string) => {
+    const binding = launchers?.[props.tab]?.[title];
+    return binding ? { launcher: { ...binding, ...(props.target ? { target: props.target } : {}),
+      disabled: !commands.find(command => command.id === binding.id)?.enabled } } : {};
+  };
   const item = (
     entry: RibbonCatalogItem,
     large: boolean,
@@ -94,7 +63,7 @@ export function OfficeRibbonCatalog(
         legacy === "worksheets" && !["导航", "工作表管理"].includes(label)
           ? undefined
           : legacy
-            ? commandIds[props.kind][legacy]
+            ? commandIds[legacy]
             : undefined,
       command = id ? commands.find((c) => c.id === id) : undefined;
     return (
@@ -204,19 +173,7 @@ export function OfficeRibbonCatalog(
           <RibbonGroup
             key={title}
             title={title}
-            {...(props.kind === "document" &&
-            props.tab === "布局" &&
-            ["页面设置", "缩进和间距"].includes(title)
-              ? {
-                  launcher: {
-                    id: title === "页面设置" ? "page-settings" : "paragraph-dialog",
-                    label:
-                      title === "页面设置" ? "页面设置对话框" : "段落对话框",
-                    ...(props.target ? {target:props.target} : {}),
-                    disabled: !commands.find(command => command.id === (title === "页面设置" ? "page-settings" : "paragraph-dialog"))?.enabled,
-                  },
-                }
-              : {})}
+            {...launcher(title)}
           >
             {columns.map((column, index) => {
               if ("stack" in column)
@@ -234,14 +191,18 @@ export function OfficeRibbonCatalog(
                       (column.category ?? "theme")
                     }
                   >
-                    {column.gallery.map((label, i) => (
+                    {column.gallery.map((label, i) => {
+                      const prefix = galleries?.[props.tab]?.[title];
+                      const id = prefix && prefix + label;
+                      const enabled = id && commands.find(command => command.id === id)?.enabled;
+                      return (
                       <button
                         key={label}
                         type="button"
                         aria-label={label}
-                        title={commands.find(command => command.id === "word-style-set:" + label)?.enabled ? label : label + "（暂不可用）"}
-                        disabled={!commands.find(command => command.id === "word-style-set:" + label)?.enabled}
-                        onClick={() => { if (props.target) void props.target.executeCommand("word-style-set:" + label).catch(error => props.onError?.(error)); }}
+                        title={enabled ? label : label + "（暂不可用）"}
+                        disabled={!enabled}
+                        onClick={() => { if (id && props.target) void props.target.executeCommand(id).catch(error => props.onError?.(error)); }}
                       >
                         <span
                           style={{
@@ -299,7 +260,7 @@ export function OfficeRibbonCatalog(
                         </span>
                         <small>{label}</small>
                       </button>
-                    ))}
+                    ); })}
                   </div>
                 );
               if ("wordIndentSpacing" in column)

@@ -260,3 +260,38 @@ it("copies table style flags, bands and five-component conditions across documen
 });
 
 it("merges pasted complex-script size with the destination run defaults",async()=>{const{session}=await fixture();try{await session.defineWordStyle({styleId:"ComplexDefault",kind:"paragraph",font:{"--word-font-size-cs":"13pt"}});await session.applyStyle("p0","ComplexDefault");await session.pasteContent(range(0),{version:2,blocks:[{kind:"paragraph",runs:[{text:"merged",marks:{csFontSize:28,fontSize:28}}]}]},{mode:"mergeFormat"});const run=session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.find(r=>r.text.includes("merged"))!;expect(run.marks.csFontSize).toBe("13pt");}finally{await session.dispose();}});
+
+it("W12 validates external raster HTML, native image blobs and CAS ownership before one paste transaction",async()=>{
+ const {session,store}=await fixture();await session.dispose();
+ const h=await createWordV3EditorBrowser();
+ try{
+   const result=await h.page.evaluate(async({data,png})=>{
+     const w=window as any,store=await w.wordV3Store(data),s=w.wordV3.createWordKernelSession({actorId:"external-clipboard",store,clientOptions:{inlineFallback:true}});
+     await s.open();
+     const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(error:unknown)=>errors.push(String(error))});
+     await e.ready;
+     const point={chunkId:"s0.c0",nodeId:"p0",offset:0},node=()=>s.getChunk(point.chunkId).nodes.get(point.nodeId);
+     const start=node().text;
+     e.selection.set(point);
+     await e.paste({html:'<p>Before<img width="24" alt="diagram" src="data:image/png;base64,'+png+'">After</p>'});
+     const text=node().text,source=node().runs.find((r:any)=>r.embed).embed.source.attributes;
+     const sha=s.getStyles().word.assets[source.src].sha256;
+     const size=(await s.loadAsset(sha)).bytes.length;
+     await e.commands.undo();
+     const undone=node().text===start;
+     e.selection.set(point);
+     const blob=new Blob([Uint8Array.from(atob(png),c=>c.charCodeAt(0))],{type:"image/png"});
+     await e.paste({html:'<img src="file:///virtual/clipboard.png">',images:[blob]});
+     const standalone=node().runs.find((r:any)=>r.embed).embed.source.attributes.src;
+     const beforeBad=node().text;
+     let rejected=false;
+     try{await e.paste({html:'<p>unsafe<img src="data:image/png;base64,AAAA"></p>'});}catch{rejected=true;}
+     const unchanged=node().text===beforeBad;
+     await e.dispose();await s.dispose();
+     return {text,source,sha,size,undone,standalone,rejected,unchanged,errors};
+   },{data:await wordStoreData(store),png:Buffer.from(tinyPng()).toString("base64")});
+   expect(result.text).toMatch(/^Before\ufffcAfter/);
+   expect(result.source).toMatchObject({width:"24",height:"24",alt:"diagram",src:"assets/"+result.sha+".png"});
+   expect(result).toMatchObject({size:tinyPng().length,undone:true,standalone:result.source.src,rejected:true,unchanged:true,errors:[]});
+ }finally{await h.close();}
+});

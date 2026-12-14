@@ -1,5 +1,22 @@
 /** Workbook chrome stays outside the bounded two-canvas editor subtree. */
 export const workbookWorkbenchStyles: string = `
+.doffi-wb-root .wb-comments {
+  width:min(320px,45%); flex:none; overflow:auto; border-left:1px solid #d8dde4;
+  padding:12px; background:#f6f7f9; color:#20262c; overflow-wrap:anywhere;
+}
+.doffi-wb-root .wb-comments header { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px }
+.doffi-wb-root .wb-comments article,.doffi-wb-root .wb-comments form,.doffi-wb-root .wb-comment-tip {
+  background:white; border:1px solid #d8dde4; border-radius:6px; margin:8px 0; padding:10px;
+}
+.doffi-wb-root .wb-comments button { margin:2px; padding:4px 6px; border:1px solid #d8dde4; border-radius:4px; background:white }
+.doffi-wb-root .wb-comments textarea { display:block; width:100%; min-height:72px; margin:6px 0; resize:vertical }
+.doffi-wb-root .wb-comments button[type=submit]:enabled { color:white; background:#107c41 }
+.doffi-wb-root .wb-comments p { white-space:pre-wrap; user-select:text }
+.doffi-wb-root .wb-comment-tip { position:absolute; max-height:120px; width:236px; overflow:hidden; overflow-wrap:anywhere; z-index:6; box-shadow:0 4px 12px #0002; pointer-events:none }
+.doffi-wb-root .wb-book-print fieldset { display:flex; flex-wrap:wrap; gap:10px 16px; border:1px solid #ddd; padding:12px; margin:0 0 10px; }
+.doffi-wb-root .wb-book-print label { display:flex; align-items:center; gap:6px }
+.doffi-wb-root .wb-book-print input[type=number] { width:64px }
+.doffi-wb-root .wb-book-print input:not([type]) { width:136px }
 .doffi-wb-root .wb-book-layout {
   display: flex;
   flex: 1;

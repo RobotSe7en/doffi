@@ -7,10 +7,25 @@ import { effectXml, fillXml, lineXml, objectAppearance } from "./appearance.js";
 import type { NativeSurface, PresentationExportContext } from "./context.js";
 import { PresentationTextWriter, hyperlink } from "./text.js";
 import { emu, integer, points, unsupported } from "./values.js";
+const treeStart = '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
 export class PresentationDrawingWriter {
+    private readonly noteBodies = new Set<string>();
     constructor(readonly ctx: PresentationExportContext, readonly text: PresentationTextWriter, private readonly chart: (object: DeepReadonly<Extract<PresentationObject, {
         kind: "chart";
-    }>>, node: SourceElement, surface: NativeSurface) => string) { }
+    }>>, node: SourceElement, surface: NativeSurface) => string) {
+        for (const story of ctx.p.stories)
+            if (story.kind === "notes" && story.bodyNodeId) this.noteBodies.add(story.bodyNodeId);
+    }
+    notesMasterTree(): string {
+        const size = this.ctx.p.notesSize ?? this.ctx.p.size;
+        const result = treeStart + '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes Body"/><p:cNvSpPr/>' +
+            '<p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/>' +
+            empty("a:ext", { cx: emu(size.width, 1), cy: emu(size.height, 1) }) +
+            '</a:xfrm></p:spPr>' +
+            '<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp></p:spTree>';
+        this.ctx.checkGenerated(result);
+        return result;
+    }
     private transform(node: SourceElement, group = false, tag = "a:xfrm"): string {
         if (node.attrs["data-office-x"] === undefined)
             return "";
@@ -24,7 +39,7 @@ export class PresentationDrawingWriter {
         return "<" + tag + attributes(attrs) + ">" + empty("a:off", { x: emu(value("x")), y: emu(value("y")) }) + empty("a:ext", { cx: emu(value("width"), 0), cy: emu(value("height"), 0) }) + (group ? empty("a:chOff", { x: emu(value("child-x")), y: emu(value("child-y")) }) + empty("a:chExt", { cx: emu(value("child-width", value("width")), 1), cy: emu(value("child-height", value("height")), 1) }) : "") + "</" + tag + ">";
     }
     private identity(object: DeepReadonly<PresentationObject>, node: SourceElement, surface: NativeSurface, tag: string, properties = ""): string {
-        const id = object.nodeId, ph = object.placeholder;
+        const id = object.nodeId, ph = object.placeholder ?? (surface.kind === "notes" && this.noteBodies.has(id) ? { type: "body", index: 1 } : undefined);
         return "<p:" + tag + "><p:cNvPr" + attributes({ id: this.ctx.nativeIds.get(id)!, name: object.name ?? "Object " + this.ctx.nativeIds.get(id), descr: node.attrs["data-office-alt"], hidden: node.attrs["data-office-hidden"] === "true" ? 1 : undefined }) + ">" + hyperlink(this.ctx, node, surface.part) + '<a:extLst><a:ext uri="{FF2B5EF4-FFF2-40B4-BE49-F238E27FC236}"><a16:creationId xmlns:a16="http://schemas.microsoft.com/office/drawing/2014/main"' + attributes({ id: this.ctx.creationIds.get(id)! }) + '/></a:ext></a:extLst></p:cNvPr>' + properties + "<p:nvPr>" + (ph ? empty("p:ph", { type: ph.type, idx: integer(ph.index, 1, 0, 4294967295) }) : "") + "</p:nvPr></p:" + tag + ">";
     }
     private geometry(node: SourceElement, preset: string): string {
@@ -68,7 +83,11 @@ export class PresentationDrawingWriter {
         }
         if (object.kind === "text" || object.kind === "geometry") {
             const preset = object.kind === "text" ? "rect" : object.preset, appearance = objectAppearance(this.ctx, node, surface, object.kind, preset);
-            return "<p:sp>" + this.identity(object, node, surface, "nvSpPr", empty("p:cNvSpPr", { txBox: object.kind === "text" ? 1 : undefined })) + "<p:spPr>" + transform + (object.kind === "geometry" ? this.shapeGeometry(node, object, preset) : this.geometry(node, preset)) + appearance.properties + "</p:spPr>" + appearance.style + this.text.body(node, surface, "p:txBody", surface.part, object) + "</p:sp>";
+            // Placeholder text inherits its geometry. A rectangle without txBox
+            // is an actual geometric shape on native reopen.
+            const textBox = object.kind === "text" && !object.placeholder && !this.noteBodies.has(object.nodeId);
+            const geometry = object.kind === "geometry" ? this.shapeGeometry(node, object, preset) : textBox ? this.geometry(node, preset) : "";
+            return "<p:sp>" + this.identity(object, node, surface, "nvSpPr", empty("p:cNvSpPr", { txBox: textBox ? 1 : undefined })) + "<p:spPr>" + transform + geometry + appearance.properties + "</p:spPr>" + appearance.style + this.text.body(node, surface, "p:txBody", surface.part, object) + "</p:sp>";
         }
         if (object.kind === "connector") {
             const appearance = objectAppearance(this.ctx, node, surface, "connector"), connection = (side: "start" | "end"): string => { const target = object[side + "NodeId" as "startNodeId" | "endNodeId"]; return target ? empty(side === "start" ? "a:stCxn" : "a:endCxn", { id: this.ctx.nativeIds.get(target)!, idx: object[side + "Site" as "startSite" | "endSite"] ?? 0 }) : ""; };
@@ -91,13 +110,13 @@ export class PresentationDrawingWriter {
         return "<p:graphicFrame>" + this.identity(object, node, surface, "nvGraphicFramePr", "<p:cNvGraphicFramePr/>") + this.transform(node, false, "p:xfrm") + "<a:graphic><a:graphicData" + attributes({ uri }) + ">" + graphic + "</a:graphicData></a:graphic></p:graphicFrame>";
     }
     tree(surface: NativeSurface): string {
-        let result = '<p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+        let result = treeStart;
         this.ctx.checkGenerated(result + "</p:spTree>");
         const objects = children(surface.node).filter(node => this.ctx.objects.has(node.attrs["data-node-id"]!));
         result += objects.map(node => this.object(node, surface)).join("");
         if (surface.kind === "notes" && !objects.length) {
             const id = this.ctx.extraId(surface);
-            const notes = '<p:sp><p:nvSpPr><p:cNvPr' + attributes({ id, name: "Notes" }) + '/><p:cNvSpPr txBox="1"/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext' + attributes({ cx: emu((this.ctx.p.notesSize ?? this.ctx.p.size).width, 1), cy: emu((this.ctx.p.notesSize ?? this.ctx.p.size).height, 1) }) + '/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>' + this.text.body(surface.node, surface) + "</p:sp>";
+            const notes = '<p:sp><p:nvSpPr><p:cNvPr' + attributes({ id, name: "Notes" }) + '/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext' + attributes({ cx: emu((this.ctx.p.notesSize ?? this.ctx.p.size).width, 1), cy: emu((this.ctx.p.notesSize ?? this.ctx.p.size).height, 1) }) + '/></a:xfrm></p:spPr>' + this.text.body(surface.node, surface) + "</p:sp>";
             this.ctx.checkGenerated(notes);
             result += notes;
         }
@@ -131,7 +150,12 @@ export class PresentationDrawingWriter {
             }
         }
         const css = this.ctx.styles.get(table, surface), raw = this.ctx.styles.raw(table, surface);
-        let result = "<a:tbl><a:tblPr>" + fillXml(css, "--office-table-fill", raw) + "</a:tblPr><a:tblGrid>" + grid.map(width => empty("a:gridCol", { w: emu(width, 1) })).join("") + "</a:tblGrid>";
+        const flags: Record<string, number> = {};
+        for (const key of ["firstRow", "lastRow", "firstCol", "lastCol", "bandRow", "bandCol"]) {
+            const value = node.attrs["data-office-table-" + key.toLowerCase()];
+            if (value !== undefined) flags[key] = value === "true" ? 1 : 0;
+        }
+        let result = "<a:tbl><a:tblPr" + attributes(flags) + ">" + fillXml(css, "--office-table-fill", raw) + "</a:tblPr><a:tblGrid>" + grid.map(width => empty("a:gridCol", { w: emu(width, 1) })).join("") + "</a:tblGrid>";
         for (const [rowIndex, row] of rows.entries()) {
             const rowCss = this.ctx.styles.get(row, surface);
             result += "<a:tr" + attributes({ h: emu(points(rowCss.height, rowCss, Number(node.attrs["data-office-height"]) / rows.length), 1) }) + ">";
@@ -149,6 +173,7 @@ export class PresentationDrawingWriter {
                     const attrs: Record<string, string | number> = { anchor: ({ top: "t", middle: "ctr", bottom: "b" }[c["vertical-align"] ?? "top"] ?? "t") };
                     for (const [side, key] of [["left", "marL"], ["right", "marR"], ["top", "marT"], ["bottom", "marB"]])
                         attrs[key!] = emu(points(c["padding-" + side], c, 0), 0, 2147483647);
+                    if (own["--office-text-direction"]) attrs.vert = own["--office-text-direction"];
                     result += "<a:tcPr" + attributes(attrs) + ">";
                     for (const [side, tag] of [["left", "lnL"], ["right", "lnR"], ["top", "lnT"], ["bottom", "lnB"]]) {
                         const prefix = "--office-cell-border-" + side, style = c["border-" + side + "-style"];
@@ -156,6 +181,10 @@ export class PresentationDrawingWriter {
                         if (own["border-" + side + "-style"] !== undefined && !Object.keys(own).some(key => key.startsWith(prefix)))
                             paint = { ...c, [prefix + "-kind"]: style === "none" || style === "hidden" ? "none" : "solid", [prefix + "-width"]: c["border-" + side + "-width"] ?? "0pt", [prefix + "-color"]: c["border-" + side + "-color"] ?? c.color!, [prefix + "-dash"]: style === "dotted" ? "dot" : style === "dashed" ? "dash" : "solid" };
                         result += lineXml(paint, prefix, r, false, "none", "a:" + tag);
+                    }
+                    for (const [side, tag] of [["down", "lnTlToBr"], ["up", "lnBlToTr"]]) {
+                        const prefix = "--office-cell-border-" + side;
+                        if (own[prefix + "-kind"]) result += lineXml(c, prefix, r, false, "none", "a:" + tag);
                     }
                     const paint = c["--office-cell-fill-kind"] ? c : c["background-color"] !== "transparent" ? { ...c, "--office-cell-fill-kind": "solid", "--office-cell-fill-color": c["background-color"]! } : c;
                     result += fillXml(paint, "--office-cell-fill", r) + "</a:tcPr>";

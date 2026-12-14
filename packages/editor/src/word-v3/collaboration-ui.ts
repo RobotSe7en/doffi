@@ -4,6 +4,8 @@ import { wordV3DomBoundary } from "./selection.js";
 import type { WordV3Point, WordV3Selection } from "./selection.js";
 export class WordV3Collaboration {
   private readonly layer: HTMLElement;
+  /** A host that supplies its own review permissions owns the controls. */
+  canReview = () => true;
   private presenceTimer: number | undefined;
   private disposed = false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection, readonly run: <T>(work: () => Promise<T>) => Promise<T>, readonly error: (error: unknown) => void) {
@@ -47,9 +49,9 @@ export class WordV3Collaboration {
       const text = this.canvas.stage.ownerDocument.createElement("span"), payload = hunk.operation.payload;
       text.textContent = payload.kind === "text-insert" ? payload.text : payload.kind === "text-delete" ? payload.spans.map(span => this.session.loadedChunk(id).projection.text.slice(this.session.loadedChunk(id).index.locate(span.start)?.offset ?? 0, (this.session.loadedChunk(id).index.locate(span.start)?.offset ?? 0) + span.length)).join("") : "格式或结构建议";
       text.style.textDecoration = payload.kind === "text-delete" ? "line-through" : "underline"; bar.append(text);
-      for (const [label, action] of [["采纳", () => this.acceptHunk(hunk.branchId, hunk.hunkId)], ["拒绝", () => this.rejectHunk(hunk.branchId, hunk.hunkId)], ["整支采纳", () => this.acceptBranch(hunk.branchId)], ["整支拒绝", () => this.rejectBranch(hunk.branchId)]] as const) {
+      if (this.canReview()) for (const [label, action] of [["采纳", () => this.acceptHunk(hunk.branchId, hunk.hunkId)], ["拒绝", () => this.rejectHunk(hunk.branchId, hunk.hunkId)], ["整支采纳", () => this.acceptBranch(hunk.branchId)], ["整支拒绝", () => this.rejectBranch(hunk.branchId)]] as const) {
         const button = this.canvas.stage.ownerDocument.createElement("button"); button.type = "button"; button.textContent = label;
-        button.addEventListener("pointerdown", event => event.preventDefault()); button.addEventListener("click", () => { void action().catch(this.error); }); bar.append(button);
+        button.addEventListener("pointerdown", event => event.preventDefault()); button.addEventListener("click", () => { if (this.canReview()) void action().catch(this.error); }); bar.append(button);
       }
       this.layer.append(bar);
     }
@@ -67,9 +69,9 @@ export class WordV3Collaboration {
     const label = this.canvas.stage.ownerDocument.createElement("span"); label.dataset.wordV3Presence = presence.actorId;
     label.textContent = (presence.displayName ?? presence.actorId) + " · " + (presence.status ?? "idle");
     label.style.cssText = `position:absolute;left:${rect.left - bounds.left}px;top:${rect.top - bounds.top}px;border-left:2px solid #536acd;background:#e4e8ff;font:11px sans-serif;pointer-events:none`;
-    if (presence.actorKind === "agent" && presence.agentRunId && this.session.options.allowDirectCommit) {
+    if (presence.actorKind === "agent" && presence.agentRunId && this.session.options.allowDirectCommit && this.canReview()) {
       const revert = this.canvas.stage.ownerDocument.createElement("button"); revert.type = "button"; revert.textContent = "撤回本轮"; revert.style.pointerEvents = "auto";
-      revert.addEventListener("pointerdown", event => event.preventDefault()); revert.addEventListener("click", () => { void this.revertAgentRun(presence.agentRunId!).catch(this.error); }); label.append(revert);
+      revert.addEventListener("pointerdown", event => event.preventDefault()); revert.addEventListener("click", () => { if (this.canReview()) void this.revertAgentRun(presence.agentRunId!).catch(this.error); }); label.append(revert);
     }
     this.layer.append(label);
   }

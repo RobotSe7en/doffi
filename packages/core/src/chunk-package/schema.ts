@@ -36,6 +36,7 @@ function envelopeSchema(payload: z.ZodType<KernelOpPayload>): z.ZodType<OpEnvelo
   opId: ItemIdSchema, clock: positive, chunkId: ChunkIdSchema,
   branchId: z.union([z.literal("main"), SuggestionBranchIdSchema]), actorKind: z.enum(["human", "agent", "system"]),
   agentRunId: id.optional(), payload,
+  condition: z.strictObject({ previous: ItemIdSchema.nullable().optional(), nodeId: id.optional(), spans: z.array(span).max(100_000).optional(), marks: z.array(ItemIdSchema).max(100_000).optional() }).optional(),
 }).superRefine((op, ctx) => {
   if (op.payload.kind === "text-insert" && op.payload.text.length - 1 > Number.MAX_SAFE_INTEGER - op.opId.seq)
     ctx.addIssue({ code: "custom", message: "Text identity exceeds the sequence domain." });

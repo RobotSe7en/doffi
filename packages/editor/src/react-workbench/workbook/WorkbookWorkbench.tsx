@@ -1,3 +1,4 @@
+import { WorkbookComments } from "./WorkbookComments.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { completeRibbonTabs } from "../ribbon-tabs.js";
@@ -168,7 +169,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
           target={c}
           onError={onError}
           renderCommand={(id, label, icon, large) =>
-            id === "filters" && ["筛选", "清除"].includes(label) ? (
+            id === "filters" && label === "筛选" ? (
               <OfficeRibbonMenu
                 label={label}
                 icon={icon}
@@ -191,7 +192,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
                     }}
                   />
                 )}
-                {controls([label === "清除" ? "clear-filter" : "filter"])}
+                {controls(["filter", "filter-settings", "reapply-filter", "clear-filter"])}
               </OfficeRibbonMenu>
             ) : undefined
           }
@@ -268,7 +269,16 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
             className="wb-editor-host"
             aria-label="Workbook v3 文档画布"
           />
+          {c?.selectedObject && <div role="toolbar" aria-label="绘图工具"
+            style={{ position: "absolute", right: 20, top: 26, display: "flex", gap: 3, background: "white",
+              border: "1px solid #d5d7dc", padding: 4, zIndex: 2 }}>
+            {([["drawing-properties", "设置对象格式"], ["drawing-front", "置于顶层"], ["drawing-back", "置于底层"],
+              ["hyperlinks", "链接"]] as const).map(([id, label]) =>
+              <button key={id} type="button" disabled={c.mode !== "edit" && id !== "hyperlinks"}
+                onClick={() => void c.registry.executeCommand(id).catch(onError)}>{label}</button>)}
+          </div>}
           {c && <WorkbookFindPanel controller={c} />}
+          {c && <WorkbookComments controller={c} />}
         </div>
         {c && (
           <>

@@ -49,6 +49,34 @@ class Port implements KernelMessageEndpoint {
   }
 }
 describe("Word v3 chunk session", () => {
+  it.each(["changed", "registered"])("rehydrates a chunk when a reader is %s during worker release", async kind => {
+    const target = await store(plan(3, 1)), id = "s0.c1";
+    const session = createWordKernelSession({ actorId: "reader", store: target, clientOptions: { inlineFallback: true } });
+    const release = session.client.releaseChunk.bind(session.client);
+    let owner = new Set<string>();
+    const collect = () => new Set(owner);
+    let unpin = kind === "changed" ? session.protectReadChunks(collect) : undefined;
+    try {
+      await session.open();
+      await session.ensureChunksLoaded([id, "s0.c2"]);
+      const read = vi.spyOn(target, "readChunk");
+      vi.spyOn(session.client, "releaseChunk").mockImplementationOnce(async chunk => {
+        const dropped = await release(chunk);
+        expect(dropped).toBe(true);
+        owner = new Set([chunk]);
+        if (kind === "registered") unpin = session.protectReadChunks(collect);
+        return dropped;
+      });
+      expect(await session.releaseReadChunks([id, "s0.c2"])).toEqual(["s0.c2"]);
+      expect(read.mock.calls).toEqual([[id]]);
+      expect(session.loadedChunkIds).toEqual(["s0.c0", id]);
+      await session.insertText("p1", 0, "新");
+      expect(session.getChunk(id)?.nodes.get("p1")?.text).toBe("新中文ABC𠀀-1");
+    } finally {
+      unpin?.();
+      await session.dispose();
+    }
+  });
   it("opens 100 chunks / 2,000 page blocks without cold chunks or media", async () => {
     const target = await store(plan(2000, 20)), read = vi.spyOn(target, "readChunk"), media = vi.spyOn(target, "readRange"), session = createWordKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } }), start = performance.now();
     await session.open();
@@ -501,4 +529,56 @@ it("exposes history and persists combined strike/underline/highlight through the
   await s.redo(); await s.flush(); await s.dispose();
   const next = createWordKernelSession({ actorId: "reopen-marks", store: target, clientOptions: { inlineFallback: true } }); await next.open();
   expect(wordNodeHtml(paragraph(next))).toContain("background-color:#ffff00"); await next.dispose();
+});
+
+it("Wave 0 routes a cold cross-page Word command by any member without reading the rest of its branch", async () => {
+  const source = await store(plan(100, 2)), clientOptions = { inlineFallback: true };
+  const agent = createWordKernelSession({ store: source, clientOptions, actorId: "bot", actorKind: "agent", agentRunId: "pages" });
+  await agent.open({ initialChunkIds: [] });
+  await agent.replaceTextRanges([
+    { target: "p0", from: 0, to: 2, text: "甲" },
+    { target: "p37", from: 0, to: 2, text: "乙" },
+  ]);
+  await agent.insertText("p99", 0, "丙");
+  const member = agent.getChunk("s0.c18")!.suggestions[0]!.hunkId;
+  const other = agent.getChunk("s0.c49")!.suggestions[0]!.hunkId;
+  await agent.flush();
+  await agent.dispose();
+  const session = createWordKernelSession({ store: source, actorId: "reviewer", clientOptions });
+  await session.open({ initialChunkIds: [] });
+  const read = vi.spyOn(source, "readChunk"), snapshot = vi.spyOn(session.client, "exportChunkSnapshot");
+  const review = vi.spyOn(session.client, "manageSuggestionBranch"), hash = vi.spyOn(digest, "assetDigest");
+  try {
+    await session.acceptHunk("sug:pages", member);
+    expect(review).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.map(([id]) => id).sort()).toEqual(["s0.c0", "s0.c18"]);
+    expect(session.getChunk("s0.c0")!.nodes.get("p0")!.text).toMatch(/^甲ABC/);
+    expect(session.getChunk("s0.c18")!.nodes.get("p37")!.text).toMatch(/^乙ABC/);
+    expect(session.getChunk("s0.c49")).toBeUndefined();
+    read.mockClear();
+    await session.rejectHunk("sug:pages", other);
+    expect(read.mock.calls.map(([id]) => id)).toEqual(["s0.c49"]);
+    expect(session.getChunk("s0.c49")!.nodes.get("p99")!.text).toMatch(/^中文/);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(hash).not.toHaveBeenCalled();
+    console.log("Wave 0 Word command", { acceptedChunks: 2, rejectedChunks: 1, resident: session.loadedChunkIds.length,
+      snapshots: snapshot.mock.calls.length, assetDigest: hash.mock.calls.length });
+  } finally { hash.mockRestore(); await session.dispose(); }
+});
+
+it("Wave 0 projects only the requested paragraph, including split permanent runs, on one resident chunk", async () => {
+  const source = await store(plan(200, 10)), read = vi.spyOn(source, "readChunk");
+  const session = createWordKernelSession({ store: source, actorId: "local", clientOptions: { inlineFallback: true } });
+  await session.open({ initialChunkIds: ["s0.c19"] });
+  try {
+    await session.insertText("p199", 1, "甲");
+    const query = { targets: [{ kind: "paragraph", chunkId: "s0.c19", nodeId: "p199" }] } as const;
+    const [slice] = (await session.client.querySemanticSlice(query)).chunks;
+    expect(slice!.text).toBe("中甲文ABC𠀀-199");
+    expect(slice!.runs.map(run => run.text).join("")).toBe(slice!.text);
+    expect(slice!.properties).not.toHaveProperty("p198");
+    expect(slice!.nodes.map(node => node.nodeId)).toContain("p199");
+    expect(read.mock.calls.map(([id]) => id)).toEqual(["s0.c19"]);
+    expect(session.loadedChunkIds).toEqual(["s0.c19"]);
+  } finally { await session.dispose(); }
 });

@@ -1,4 +1,5 @@
 export * from "./types.js";
+export type { PresentationAppearance, PresentationTableCellEdit, PresentationChartEdit, PresentationListOptions } from "./object-editing.js";
 export { PresentationSharedDataSchema, validatePresentationSharedData, presentationPositionBetween, presentationPositionValid } from "./schema.js";
 export { readPresentationStyles, setPresentationStyles, presentationStore } from "./storage.js";
 export { createPresentationChunkPlan } from "./slide-chunk-model.js";
@@ -6,3 +7,7 @@ export { projectSlideChunk, slideMarkStyle, slideMarksStyle, slideNodeHtml, slid
 export { assemblePresentationPackage } from "./package-assembly.js";
 export { PresentationKernelSession, createPresentationKernelSession, validatePresentationMedia } from "./presentation-session.js";
 export type { PresentationKernelSessionOptions, PresentationNodeTarget, PresentationTextFormat, PresentationAtomicEdit, PresentationAtomicEditOptions, PresentationParagraphProperties, PresentationTextBoxProperties } from "./presentation-session.js";
+export { presentationSlideSurface, presentationDefinitionVersion, presentationDefinitionScope } from "./definitions.js";
+export type { PresentationDefinitionEdit, PresentationBackground } from "./definitions.js";
+export { presentationClipboardRuns } from "./clipboard.js";
+export type { PresentationTextRun } from "./clipboard.js";

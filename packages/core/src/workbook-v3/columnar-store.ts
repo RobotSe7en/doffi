@@ -22,6 +22,9 @@ export class ColumnarWorkbookStore {
     private readonly measuredRows = new Map<string, Map<number, number>>();
     private readonly columnSizes = new Map<string, Map<number, number>>();
     revision = 0;
+    // Unlike cell revision, this changes even when an eviction and load cancel
+    // each other out in the size of the resident set.
+    evictionVersion = 0;
     constructor(public shared: WorkbookV3SharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);

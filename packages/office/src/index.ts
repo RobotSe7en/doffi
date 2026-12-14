@@ -16,8 +16,9 @@ export type {
   UnexportedPptxAnnotation,
 } from "./pptx-export.js";
 
-export { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "./docx-chunk-codec.js";
-export type { DocxChunkImportOptions, DocxChunkImportResult, DocxChunkExportOptions } from "./docx-chunk-codec.js";
+export * from "./docx-chunk-codec.js";
 
 export * from "./xlsx-v3/index.js";
 export * from "./pptx-chunk-codec.js";
+export { startDocxCodecWorker, importDocxInWorker, exportDocxInWorker } from "./docx-worker.js";
+export { startPptxCodecWorker, importPptxInWorker, exportPptxInWorker } from "./pptx-worker.js";

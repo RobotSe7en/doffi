@@ -92,7 +92,8 @@ export class PresentationChartWriter {
         }
         const part = "ppt/charts/chart" + (++this.count) + ".xml", out = ctx.opc.part(part, "application/vnd.openxmlformats-officedocument.drawingml.chart+xml"), relationship = ctx.opc.relate(surface.part, "chart", relativePart(surface.part, part)), bookRelation = ctx.opc.relate(part, "package", relativePart(part, embedded.part));
         const vector = (values: readonly (string | number | null)[], numeric: boolean, formula?: string): string => { const type = numeric ? "num" : "str", cache = "<c:" + type + "Cache>" + (numeric ? "<c:formatCode>" + escapeXml(chart.numberFormat ?? "General") + "</c:formatCode>" : "") + cv("ptCount", values.length) + values.flatMap((value, index) => value === null ? [] : ["<c:pt" + attributes({ idx: index }) + "><c:v>" + escapeXml(String(value)) + "</c:v></c:pt>"]).join("") + "</c:" + type + "Cache>"; return formula ? "<c:" + type + "Ref><c:f>" + escapeXml(formula) + "</c:f>" + cache + "</c:" + type + "Ref>" : cache.replaceAll(type + "Cache", type + "Lit"); };
-        out.add(declaration + '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><c:chart>');
+        out.add(declaration + '<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+            cv("roundedCorners", chart.roundedCorners ?? false) + cv("style", chart.nativeStyle) + "<c:chart>");
         if (chart.titleNodeId) {
             const title = ctx.tree.byId.get(chart.titleNodeId)!;
             out.add("<c:title><c:tx>" + this.text.body(title, surface, "c:rich", part) + "</c:tx><c:overlay val=\"0\"/>" + this.appearance({ css: ctx.styles.get(title, surface), raw: ctx.styles.raw(title, surface) }) + "</c:title>");
@@ -135,7 +136,8 @@ export class PresentationChartWriter {
                 const name = category ? "catAx" : "valAx", style = this.style(category ? chart.categoryAxisCssClass : chart.valueAxisCssClass, node, surface), css = style.css;
                 out.add("<c:" + name + ">" + cv("axId", category ? 1 : 2) + "<c:scaling>" + cv("orientation", (category ? chart.reverseCategories : chart.reverseValues) ? "maxMin" : "minMax") + (category ? "" : cv("max", chart.maximum) + cv("min", chart.minimum)) + "</c:scaling>" + cv("delete", (category ? chart.showCategoryAxis : chart.showValueAxis) === false) + cv("axPos", css["--office-axis-position"] ?? (category ? "b" : "l")));
                 const gridClass = category ? chart.categoryGridCssClass : chart.gridCssClass;
-                if (gridClass) out.add("<c:majorGridlines>" + this.appearance(this.style(gridClass, node, surface)) + "</c:majorGridlines>");
+                if (category ? gridClass : chart.showMajorGridlines ?? !!gridClass)
+                    out.add("<c:majorGridlines>" + (gridClass ? this.appearance(this.style(gridClass, node, surface)) : "") + "</c:majorGridlines>");
                 if (!category)
                     out.add(empty("c:numFmt", { formatCode: chart.numberFormat ?? "General", sourceLinked: 0 }));
                 for (const [native, key, fallback] of [["majorTickMark", "major-tick", "cross"], ["minorTickMark", "minor-tick", "cross"], ["tickLblPos", "label-position", "nextTo"]])

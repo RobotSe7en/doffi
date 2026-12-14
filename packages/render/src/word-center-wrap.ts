@@ -705,7 +705,21 @@ export function wordCenterWrap(
           // A block inserted after an inline anchor can start below the old
           // line box. Measure that actual start so the old line is not charged
           // again as extra clearance below a full-width floating object.
-          spacer.style.height = Math.max(1, hit.obstacle.bottom - spacer.getBoundingClientRect().top) + "px";
+          const top = spacer.getBoundingClientRect().top;
+          let bottom = hit.obstacle.bottom;
+          // A full-width object in a split table row consumes complete line
+          // boxes. Measuring the next baseline from the ink edge can fit a
+          // clipped line in the preceding fragment and lose its continuation.
+          const paragraph = spacer.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6");
+          const row = paragraph?.closest("tr");
+          if (paragraph && row && pages.length) {
+            const p = pages[0]!, height = (p.setup.height-p.setup.margins.top-p.setup.margins.bottom)/.75;
+            const start = paragraph.getBoundingClientRect().top;
+            const line = parseFloat(view.getComputedStyle(paragraph).lineHeight);
+            if (line > 0 && row.getBoundingClientRect().height + bottom - top > height + .5)
+              bottom = start + Math.ceil((bottom - start - .01) / line) * line;
+          }
+          spacer.style.height = Math.max(1, bottom - top) + "px";
         }
         spacers.set(spacer, {
           key: hit.obstacle.key,

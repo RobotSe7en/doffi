@@ -1,3 +1,9 @@
+import { WordChartDialog } from "./WordChartDialog.js";
+import { WordEquationDialog } from "./WordEquationDialog.js";
+import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
+import { installTableEraser } from "./WordAdvancedTable.js";
+import { WordWatermarkDialog } from "./WordWatermarkDialog.js";
+import { PageNumberDialog, StoryControls, type StoryVariant } from "./WordStoryControls.js";
 import { drawingTab } from "./WordDrawingPanel.js";
 import { OfficeIcon } from "../icons.js";
 import { WordTableDesign, WordTableLayout } from "./WordTableTabs.js";
@@ -65,6 +71,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   commentsVisible = true;
   reviewVisible = false;
   outlineVisible = false;
+  navigationTab:"标题"|"页面"="标题";
   findVisible = false;
   statisticsVisible = false;
   replacing = false;
@@ -75,10 +82,15 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   immersiveVisible = false;
   splitVisible = false;
   drawTableActive = false;
+  tableEraserActive = false;
+  controlId:string|undefined;
+  equationId:string|undefined;
   selectionPaneVisible = false;
   selectedDrawingIds: readonly string[] = [];
   pasteDrawings?: () => Promise<readonly string[]>;
   zoomFit: "single" | "multiple" | "width" | null = null;
+  activeStorySectionId: string|undefined;
+  activeStoryVariant: StoryVariant="default";
   activeStoryKind: "header" | "footer" | null = null;
   private bodyRange: typeof this.editor.selection.range;
   dialog: string | null = null;
@@ -138,6 +150,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           ).catch((e) => this.report(e));
       },
     });
+    this.editor.collaboration.canReview = () => this.editor.editable && !this.editor.input.composing && !this.config.busy && !this.host().collaboration;
     this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
       const tab = drawingTab(this);
       if (tab) this.activeTab = tab;
@@ -202,17 +215,37 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     const escape = (event: KeyboardEvent): void => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || this.dialog ||
           event.composedPath().some(node => node instanceof Element && node.matches('[role="dialog"],[role="menu"],[role="listbox"]'))) return;
-      if (this.drawTableActive) this.drawTableActive = false;
+      if (this.tableEraserActive) this.tableEraserActive = false;
+      else if (this.drawTableActive) this.drawTableActive = false;
       else if (this.activeStoryKind) { this.closeStory(); return; }
       else if (this.focusMode) this.focusMode = false;
       else return;
       this.refresh();
     };
+    this.offs.push(installTableEraser(this));
     workbench.addEventListener("keydown", escape, true);
     const story = (event: MouseEvent): void => {
+      const control=(event.target as Element).closest<HTMLElement>("[data-word-content-control]");
+      const policy=this.editor.session.getStyles().word.metadata.word?.protection;
+      if(control?.dataset.nodeId && this.editor.mode==="edit" && !this.editor.input.composing &&
+        (this.editor.editable||policy?.edit==="forms") && this.editor.session.getControls().some(item=>item.nodeId===control.dataset.nodeId&&item.level==="inline")){
+        event.preventDefault();this.controlId=control.dataset.nodeId;this.openDialog("content-control");return;
+      }
+      const equation=(event.target as Element).closest<HTMLElement>("[data-word-equation]");
+      if(equation?.dataset.nodeId && this.editor.editable && !this.editor.input.composing) {
+        event.preventDefault();this.equationId=equation.dataset.nodeId;this.openDialog("edit-equation");return;
+      }
       const node = (event.target as Element).closest<HTMLElement>(".sdk-page-story");
       const kind = node?.dataset.officeStory;
       if (kind !== "header" && kind !== "footer") return;
+      const page = Number(node?.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex);
+      if (Number.isSafeInteger(page)) {
+        const band = this.editor.canvas.layout.page(page), metadata=this.editor.session.getStyles().word.metadata;
+        const section=metadata.sections[band.sectionIndex]!;
+        this.activeStorySectionId=section.sectionId;
+        this.activeStoryVariant=section.differentFirstPage&&band.sectionPageIndex===0?"first":
+          metadata.word?.evenAndOddHeaders&&page%2===1?"even":"default";
+      }
       this.activeStoryKind = kind; this.activeTab = "header-footer"; this.refresh();
     };
     this.editor.canvas.stage.addEventListener("dblclick", story);
@@ -392,11 +425,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       false,
     ).catch((e) => this.report(e));
   }
-  async openStory(kind: "header" | "footer"): Promise<void> {
+  async openStory(kind: "header" | "footer", variant:StoryVariant=this.activeStoryVariant): Promise<void> {
     const e = this.editor, section = wordParitySection(this), shared = e.session.getStyles().word;
     e.tableResize.cancel(); e.pins.release("focus");
     if (!this.activeStoryKind) this.bodyRange = e.selection.range;
-    const storyId = (kind === "header" ? section.headers : section.footers)?.default;
+    const storyId = (kind === "header" ? section.headers : section.footers)?.[variant];
+    if(storyId && variant==="first" && !section.differentFirstPage) await e.session.setWordSection(section.sectionId,{differentFirstPage:true});
+    if(storyId && variant==="even" && !shared.metadata.word?.evenAndOddHeaders) await e.session.setWordOptions({evenAndOddHeaders:true});
     let point: {chunkId:string;nodeId:string;offset:number} | undefined;
     if (storyId) {
       const story = shared.metadata.word?.stories.find(value => value.storyId === storyId);
@@ -408,19 +443,21 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         if (paragraph) { point = {chunkId:descriptor.chunkId,nodeId:paragraph.nodeId,offset:0}; break; }
       }
     }
-    if (!point) { const inserted = await e.session.insertWordStory(section.sectionId,kind,"default",""); point = {...inserted,offset:0}; }
+    if (!point) { const inserted = await e.session.insertWordStory(section.sectionId,kind,variant,""); point = {...inserted,offset:0}; }
+    this.activeStorySectionId=section.sectionId;this.activeStoryVariant=variant;
     await e.refresh(); this.activeStoryKind=kind;this.activeTab="header-footer";e.selection.set(point);e.changedSelection();e.canvas.stage.focus({preventScroll:true});e.input.restore();this.refresh();
   }
   closeStory(): void {
+    this.activeStorySectionId=undefined; this.activeStoryVariant="default";
     this.activeStoryKind = null; this.activeTab = "insert";
     if (this.bodyRange) this.editor.selection.set(this.bodyRange.anchor,this.bodyRange.focus);
     else { const shared=this.editor.session.getStyles().word,descriptor=shared.chunks.find(value=>value.sectionIndex!==undefined),view=descriptor&&this.editor.session.getChunk(descriptor.chunkId),node=view&&view.blocks.flatMap(block=>firstWordWorkbenchParagraph(block)??[])[0];if(node&&descriptor)this.editor.selection.set({chunkId:descriptor.chunkId,nodeId:node.nodeId,offset:0}); }
     this.bodyRange=undefined;this.editor.changedSelection();this.editor.input.restore();this.refresh();
   }
   async fitPages(fit: "single" | "multiple" | "width"): Promise<void> {
-    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(1, canvas.element.clientWidth - 32), height = Math.max(1, canvas.element.clientHeight - 32);
+    const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(240, canvas.element.clientWidth - 48), height = Math.max(200, canvas.element.clientHeight - 36);
     const single = Math.min(width / page.rect.width, height / page.rect.height), value = fit === "width" ? width / page.rect.width : fit === "multiple" ? Math.min(single * .85, (width - 24) / (page.rect.width * 2), height / (page.rect.height * 2 + 24)) : single;
-    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(4, value))); this.refresh();
+    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(2, Math.floor(value*100)/100))); this.refresh();
   }
   commands(): readonly WorkbenchCommandState[] {
     return this.registry.commands();
@@ -455,12 +492,14 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   }
   showFind(replacing: boolean): void {
     this.statisticsVisible = false;
+    this.outlineVisible = false;
     this.findVisible = true;
     this.replacing = replacing;
     this.refresh();
   }
   toggleOutline(): void {
     this.statisticsVisible = false;
+    this.findVisible = false;
     this.outlineVisible = !this.outlineVisible;
     this.refresh();
   }
@@ -869,6 +908,8 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "comment",
         label: "新建批注",
         enabled: () => {
+          if(this.drawing.tools.region)return editor.canComment;
+          if(this.selectedDrawingIds.length)return editor.canComment&&this.selectedDrawingIds.length===1;
           const range = editor.selection.range;
           return (
             editor.canComment && selected() &&
@@ -879,7 +920,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         run: () => {
           this.commentsVisible = true;
           editor.annotations.element.style.display = "";
-          editor.annotations.openComposer();
+          editor.annotations.openComposer(this.selectedDrawingIds[0]??this.inlineImageId(),this.drawing.tools.region);
           this.refresh();
         },
       },
@@ -912,13 +953,13 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         "review-accept",
         "接受全部修订",
         () => editor.review.review("all", "accept"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       edit(
         "review-reject",
         "拒绝全部修订",
         () => editor.review.review("all", "reject"),
-        () => this.state.counts.revisions > 0,
+        () => editor.review.canReview && this.state.counts.revisions > 0,
       ),
       {
         id: "outline",
@@ -930,11 +971,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         id: "directory-scan",
         label: "扫描目录",
         run: async () => {
-          await editor.session.ensureChunksLoaded(
-            editor.session
-              .getStyles()
-              .word.chunks.map((chunk) => chunk.chunkId),
-          );
+          await editor.session.loadDirectoryFields();
           await editor.refresh();
         },
       },
@@ -1008,13 +1045,19 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       ),
       ...this.dailySpecs(),
       ...wordParitySpecs(this),
+      ...wordDrawingActions(this),
+      {id:"insert-chart",label:"图表",editing:true,enabled:selected,run:()=>this.openDialog("insert-chart")},
+      {id:"insert-equation",label:"公式",editing:true,enabled:selected,run:()=>{this.equationId=undefined;this.openDialog("insert-equation");}},
+      {id:"word-watermark",label:"水印",editing:true,run:()=>this.openDialog("word-watermark")},
+      {id:"word-page-number",label:"页码",editing:true,run:()=>this.openDialog("word-page-number")},
       {id:"edit-header",label:"页眉",editing:true,run:()=>this.openStory("header")},
       {id:"edit-footer",label:"页脚",editing:true,run:()=>this.openStory("footer")},
       {id:"close-story",label:"关闭页眉和页脚",run:()=>this.closeStory()},
     ];
     return commands;
   }
-  inlineImageSelected(): boolean {
+  inlineImageSelected(): boolean { return !!this.inlineImageId(); }
+  inlineImageId(): string | undefined {
     const range = this.editor.selection.range;
     if (
       !range ||
@@ -1022,15 +1065,15 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       range.anchor.nodeId !== range.focus.nodeId ||
       Math.abs(range.anchor.offset - range.focus.offset) !== 1
     )
-      return false;
+      return undefined;
     const node = this.editor.session
       .getChunk(range.focus.chunkId)
       ?.nodes.get(range.focus.nodeId);
-    return !!node?.runs?.some(
+    return node?.runs?.find(
       (run) =>
         run.embed?.kind === "img" &&
         run.from === Math.min(range.anchor.offset, range.focus.offset),
-    );
+    )?.embed?.source.attributes["data-node-id"];
   }
   canMerge(): boolean {
     const range = this.editor.selection.range,
@@ -1320,9 +1363,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                     <option value="">未发现目录</option>
                   )}
                 </select>
-                <RibbonStack>
-                  {["directory-scan", "directory-update"].map((id) => tool(id))}
-                </RibbonStack>
+                {["insert-toc","directory-scan","directory-update","remove-toc"].map((id) => tool(id))}
               </OfficeRibbonMenu>
             ) : runtime ? wordParityCatalogControl(runtime,id,"","list",true) : undefined
           }
@@ -1339,15 +1380,15 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           tab="审阅"
           {...(runtime ? { target: runtime } : {})}
           onError={(error) => runtime?.report(error)}
-          renderCommand={(id) =>
-            id === "wordAcceptMenu"
-              ? tool("review-accept")
-              : id === "wordRejectMenu"
-                ? tool("review-reject")
-                : id === "wordReviewDisplayMenu"
-                  ? tool("review")
-                  : undefined
-          }
+          renderCommand={(id,label,icon) => {
+            const accept = id === "wordAcceptMenu", reject = id === "wordRejectMenu";
+            if(!accept&&!reject&&id!=="wordReviewDisplayMenu")return;
+            const action = accept ? "review-accept" : "review-reject";
+            return <OfficeRibbonMenu label={label} icon={icon} large disabled={disabled}>
+              {(accept||reject?[action+"-current",action]:
+                ["review-display-simple","review-display-all","review-display-none","review-display-original","review"]).map(command=>tool(command))}
+            </OfficeRibbonMenu>;
+          }}
         />
       ),
     },
@@ -1543,12 +1584,20 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
                 <RibbonGroup title={label}>
                   {tool("drawing-properties",action)}
                   {id==="drawing-format" && tool("edit-drawing-text")}
+                  {id==="picture-format" && tool("drawing-crop")}
+                  {id==="drawing-format" && tool("edit-connector")}
+                  {tool("comment")}
                 </RibbonGroup>
                 <RibbonGroup title="排列">{tool("selection-pane")}{tool("drawing-forward")}{tool("drawing-backward")}</RibbonGroup>
+                {runtime&&<RibbonGroup title="对象位置">
+                  <DrawingRotateMenu runtime={runtime} icon="refresh" label="旋转" large/>
+                  <DrawingAlignMenu runtime={runtime} icon="left" label="对齐" large/>
+                  {tool("drawing-front")}{tool("drawing-back")}{tool("drawing-region")}
+                </RibbonGroup>}
                 <RibbonGroup title="组合">{tool("group-drawings")}{tool("ungroup-drawing")}</RibbonGroup>
               </>,
             })),
-          { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{tool("close-story")}</RibbonGroup> },
+          { id:"header-footer", label:"页眉和页脚", contextual:true, isVisible:()=>!!runtime?.activeStoryKind,render:()=> <RibbonGroup title="页眉和页脚">{tool("edit-header")}{tool("edit-footer")}{runtime && <StoryControls runtime={runtime}/>}{tool("close-story")}</RibbonGroup> },
           ...(props.contextualTabExtensions ?? []),
         ],
         runtime,
@@ -1589,6 +1638,12 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
           <WordContextMenu runtime={runtime} />
           <WordParagraphDialogs runtime={runtime} />
           <WordParityDialogs runtime={runtime} />
+          {runtime.dialog==="insert-chart"&&<WordChartDialog runtime={runtime}/>}
+          {(runtime.dialog==="insert-equation"||runtime.dialog==="edit-equation")&&<WordEquationDialog runtime={runtime}/>}
+          {runtime.dialog==="insert-text-box"&&<InsertTextBoxDialog runtime={runtime}/>}
+          {(runtime.dialog==="insert-connector"||runtime.dialog==="edit-connector")&&<ConnectorDialog runtime={runtime}/>}
+          {runtime.dialog==="word-watermark" && <WordWatermarkDialog runtime={runtime}/>}
+          {runtime.dialog==="word-page-number" && <PageNumberDialog runtime={runtime}/>}
           {runtime.dialog === "font" && <WordFontDialog runtime={runtime} />}
         </>
       )}

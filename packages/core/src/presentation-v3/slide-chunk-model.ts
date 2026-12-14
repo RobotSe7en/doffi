@@ -1,4 +1,5 @@
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { contentSource } from "../document/model-source.js";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ContentDocumentModel, DeepReadonly } from "../runtime.js";
 import type { PresentationDocumentMetadata } from "../contracts/presentation.js";
@@ -17,10 +18,16 @@ const nodeId = (node: Tree.Element): string | undefined => node.attrs.find(a => 
 // A fixed-width ordinal leaves the same dense key space for later live edits.
 const importPosition = (index: number): string => index.toString(36).padStart(8, "0") + "P";
 /** Partition a validated native model once. No media bytes enter a slide snapshot. */
-export function createPresentationChunkPlan(model: ContentDocumentModel, options: {
+type SlidePlanOptions = {
     readonly assets?: Readonly<Record<string, PresentationCasReference>>;
+    readonly media?: ReadonlyMap<string, PresentationCasReference>;
     readonly nativeResiduals?: readonly import("./types.js").PresentationNativeResidual[];
-} = {}): PresentationChunkPlan {
+};
+type SlideStream = Omit<PresentationChunkPlan, "snapshots"> & { readonly snapshots: Iterable<PresentationChunkPlan["snapshots"][number]> };
+/** In streaming mode consume snapshots before persisting the final comment counts. */
+export function createPresentationChunkPlan(model: ContentDocumentModel, options: SlidePlanOptions, stream: true): SlideStream;
+export function createPresentationChunkPlan(model: ContentDocumentModel, options?: SlidePlanOptions): PresentationChunkPlan;
+export function createPresentationChunkPlan(model: ContentDocumentModel, options: SlidePlanOptions = {}, stream = false): SlideStream {
     const source = model.snapshot();
     if (source.manifest.kind !== "presentation" || !source.metadata.presentation)
         throw new DocumentError("UnsupportedFormat", "Slide chunks require a presentation model.");
@@ -28,13 +35,15 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
     for (const fragment of p.nativePreview ?? [])
         if (fragment.feature !== "emf-image" && !options.nativeResiduals?.some(ref => ref.feature === fragment.feature && ref.ownerId === fragment.ownerId && ref.part === fragment.part))
             throw new DocumentError("UnsupportedFeature", "Native XML must be externalized to CAS before slide planning; use the v3 native codec.");
-    const tree = parse(source.html), nodes = new Map<string, Tree.Element>();
+    const tree = contentSource(model)?.html.cloneTree?.() ?? parse(source.html), nodes = new Map<string, Tree.Element>();
+    if (stream) contentSource(model)?.html.releaseTree?.();
     const visit = (node: Tree.Node): void => { if (element(node) && nodeId(node))
         nodes.set(nodeId(node)!, node); if ("childNodes" in node)
         for (const child of node.childNodes)
             visit(child); };
     visit(tree);
-    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, position: importPosition(i) }));
+    const notesMasters = new Map(p.stories.flatMap(s => s.kind === "notes" && s.notesMasterId ? [[s.slideId, s.notesMasterId] as const] : []));
+    const slides: SlideChunkDescriptor[] = p.slides.map((slide, i) => ({ chunkId: `slide.${i}`, slideId: slide.slideId, rootNodeId: slide.rootNodeId, slide, ...(notesMasters.has(slide.slideId) ? { notesMasterId: notesMasters.get(slide.slideId)! } : {}), position: importPosition(i) }));
     const owners = new Map<string, string>(), work = new Map<string, Tree.Element[]>(), scoped = new Set<string>(), allPageNodes = new Set<string>();
     const collect = (node: Tree.Node, ids: Set<string>): void => { if (element(node) && nodeId(node))
         ids.add(nodeId(node)!); if ("childNodes" in node)
@@ -63,8 +72,8 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
     const sharedPresentation = { ...p, slides: [], objects: p.objects.filter(o => !allPageNodes.has(o.nodeId)), stories: p.stories.filter(s => !scoped.has(s.rootNodeId)), charts: p.charts.filter(c => !allPageNodes.has(c.nodeId)), dataSets: p.dataSets.filter(d => p.charts.some(c => c.dataSetId === d.dataSetId && !allPageNodes.has(c.nodeId))), comments: [], hyperlinks: p.hyperlinks.filter(h => !allPageNodes.has(h.nodeId)), ...(p.nativePreview ? { nativePreview: p.nativePreview.filter(n => (n.feature === "emf-image" || !options.nativeResiduals) && !slides.some(s => s.slideId === n.ownerId) && !allPageNodes.has(n.ownerId)) } : {}) };
     const assets = options.assets ?? Object.fromEntries(source.manifest.assets.map(a => [a.path, { ...a, byteLength: model.getAsset?.(a.path)?.length ?? 0 }]));
     const styles = setPresentationStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, source.styles.map((s, i) => `/*doffi-presentation-style:${i}*/\n${s.css}`).join("\n"), { metadata: { ...metadata, presentation: sharedPresentation }, shell, slides, stylePaths: source.manifest.styles, assets, ...(options.nativeResiduals ? { nativeResiduals: options.nativeResiduals.filter(n => !slides.some(s => s.slideId === n.ownerId || s.rootNodeId === n.ownerId) && !allPageNodes.has(n.ownerId)) } : {}) });
-    const commentCounts = new Map<string, number>();
-    const snapshots = slides.map(descriptor => {
+    const directory = slides.map(slide => ({ ...slide, commentCount: 0 }));
+    const makeSnapshot = (descriptor: SlideChunkDescriptor, index: number): PresentationChunkPlan["snapshots"][number] => {
         const kernel = createDocumentKernel({ actorId: `presentation-import:${descriptor.chunkId}`, actorKind: "system" }), operations = [] as ReturnType<typeof kernel.createLocalOp>[], ids = new Set<string>(), roots = work.get(descriptor.chunkId)!;
         let serial = 0, tail: ItemId | null = null;
         const op = (payload: KernelOpPayload): ReturnType<typeof kernel.createLocalOp> => { const result = kernel.createLocalOp(descriptor.chunkId, payload); operations.push(result); return result; };
@@ -109,13 +118,22 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
             const anchor = a.anchor;
             return anchor.kind === "text" || anchor.kind === "node" ? ids.has(anchor.nodeId) : anchor.kind === "text-set" ? anchor.ranges.some(r => ids.has(r.nodeId)) : anchor.kind === "node-set" ? anchor.nodeIds.some(id => ids.has(id)) : anchor.kind === "region" ? (anchor.surfaceId === descriptor.slideId || anchor.surfaceId === descriptor.rootNodeId) : false;
         });
-        commentCounts.set(descriptor.chunkId, annotations.length);
+        directory[index]!.commentCount = annotations.length;
         const fields = { stories: p.stories.filter(s => s.slideId === descriptor.slideId), charts, dataSets: p.dataSets.filter(d => charts.some(c => c.dataSetId === d.dataSetId)), comments: p.comments.filter(c => annotations.some(a => a.annotationId === c.annotationId)), hyperlinks: p.hyperlinks.filter(h => ids.has(h.nodeId)), nativePreview: (p.nativePreview ?? []).filter(n => (n.feature === "emf-image" || !options.nativeResiduals) && (n.ownerId === descriptor.slideId || ids.has(n.ownerId))), nativeResiduals: (options.nativeResiduals ?? []).filter(n => n.ownerId === descriptor.slideId || ids.has(n.ownerId)) };
         for (const [key, value] of Object.entries(fields))
             set(descriptor.rootNodeId, `record:${key}`, value);
         for (const annotation of annotations)
             set(descriptor.rootNodeId, `nativeAnnotation:${annotation.annotationId}`, annotation);
+        // Attach playback references while the owner kernel is live.
+        if (options.media?.size) for (const owner of ids) {
+            const media = options.media.get(owner);
+            if (!media) continue;
+            set(owner, "asset", media);
+            set(owner, "media", media);
+            set(owner, "attr:data-office-media-src", media.path);
+        }
         kernel.applyLocalOps(operations);
+        if (!annotations.length) return kernel.exportChunk(descriptor.chunkId);
         const view = projectSlideChunk(kernel.projectChunk(descriptor.chunkId), styles), textIndex = new SlideTextIndex(view.projection), annotationOps = [] as typeof operations;
         const leaves = (node: SlideNodeView): SlideNodeView[] => node.from !== undefined ? [node] : node.children.flatMap(leaves);
         for (const original of annotations) {
@@ -147,10 +165,19 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
         if (annotationOps.length)
             kernel.applyLocalOps(annotationOps);
         return kernel.exportChunk(descriptor.chunkId);
-    });
+    };
     const vector: Record<string, number> = Object.create(null) as Record<string, number>;
-    for (const snapshot of snapshots)
-        for (const [actor, seq] of Object.entries(snapshot.versionVector))
-            vector[actor] = Math.max(vector[actor] ?? 0, seq);
-    return { styles: setPresentationStyles(styles.tokens, styles.themeCss, { ...styles.presentation, slides: slides.map(slide => ({ ...slide, commentCount: commentCounts.get(slide.chunkId) ?? 0 })) }), snapshots, manifest: { formatVersion: 2, documentId: source.manifest.documentId, kind: "presentation", outline: slides.map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 })), chunkIndex: Object.fromEntries(slides.map(s => [s.chunkId, { snapshotPath: `chunks/${s.chunkId}.snap.bin`, opLogPath: `chunks/${s.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(assets).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: vector } };
+    function* generateSnapshots(): Generator<PresentationChunkPlan["snapshots"][number]> {
+        nodes.clear();
+        for (const [index, descriptor] of slides.entries()) {
+            const snapshot = makeSnapshot(descriptor, index);
+            for (const root of work.get(descriptor.chunkId)!) root.childNodes.length = 0;
+            work.delete(descriptor.chunkId);
+            for (const [actor, seq] of Object.entries(snapshot.versionVector))
+                vector[actor] = Math.max(vector[actor] ?? 0, seq);
+            yield snapshot;
+        }
+    }
+    const snapshots = stream ? generateSnapshots() : [...generateSnapshots()];
+    return { styles: setPresentationStyles(styles.tokens, styles.themeCss, { ...styles.presentation, slides: directory }), snapshots, manifest: { formatVersion: 2, documentId: source.manifest.documentId, kind: "presentation", outline: slides.map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 })), chunkIndex: Object.fromEntries(slides.map(s => [s.chunkId, { snapshotPath: `chunks/${s.chunkId}.snap.bin`, opLogPath: `chunks/${s.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(assets).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: vector } };
 }

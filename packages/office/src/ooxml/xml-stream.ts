@@ -15,8 +15,16 @@ interface XmlStreamOptions {
   readonly control: ImportControl;
   readonly progress: (bytesRead: number, totalBytes: number) => OfficeImportProgress;
   /** false releases a completed subtree; the parent is still available. */
-  readonly complete: (node: XmlNode, parent: XmlNode | undefined) => boolean;
-  readonly open?: (node: XmlNode, parent: XmlNode | undefined) => void;
+  readonly complete: (node: XmlNode, parent: XmlNode | undefined, end: number) => boolean;
+  readonly open?: (node: XmlNode, parent: XmlNode | undefined, end: number) => void;
+  readonly observe?: (text: string) => void;
+  readonly drain?: () => Promise<void>;
+  /** A strict subset parser may consume whole sibling records only at a
+   * verified SAX boundary. All other input still goes through the XML parser. */
+  readonly records?: {
+    readonly close: string;
+    readonly consume: (source: string, start: number, end: number, parent: XmlNode, position: number, retained: number) => boolean;
+  };
   /** The format adapter identifies structural containers with ignorable spaces. */
   readonly ignoreWhitespace?: (parent: XmlNode) => boolean;
 }
@@ -30,8 +38,38 @@ function isAsciiWhitespace(value: string): boolean {
 }
 
 /** Stream UTF-8/16 XML into bounded records and an optional small header tree. */
+export type XmlStreamBytes = Uint8Array | { readonly byteLength: number; readonly chunks: () => Iterable<Uint8Array> };
+
+export function* decodeXmlWindows(bytes: XmlStreamBytes): Generator<{ text: string; read: number }> {
+  const chunks = bytes instanceof Uint8Array ? [bytes] : bytes.chunks();
+  let decoder: ReturnType<typeof createXmlStreamDecoder> | undefined, read = 0;
+  let leading: number | undefined;
+  for (const raw of chunks) {
+    if (!raw.length) continue;
+    let chunk = raw;
+    if (!decoder) {
+      if (leading !== undefined) {
+        chunk = new Uint8Array(raw.length + 1);
+        chunk[0] = leading;
+        chunk.set(raw, 1);
+        leading = undefined;
+      } else if (raw.length === 1) { leading = raw[0]; continue; }
+      decoder = createXmlStreamDecoder(chunk[0] === 0xff && chunk[1] === 0xfe ? "utf-16le"
+        : chunk[0] === 0xfe && chunk[1] === 0xff ? "utf-16be" : "utf-8");
+    }
+    for (let cursor = 0; cursor < chunk.length; cursor += 65536) {
+      const block = chunk.subarray(cursor, cursor + 65536);
+      read += block.length;
+      yield {text: decoder.decode(block, { stream: true }), read};
+    }
+  }
+  if (read !== bytes.byteLength) throw new DocumentError("InvalidDocument", "Incomplete XML part.");
+  const tail = decoder?.decode();
+  if (tail) yield {text: tail, read};
+}
+
 export async function streamXml(
-  bytes: Uint8Array,
+  bytes: XmlStreamBytes,
   part: string,
   options: XmlStreamOptions,
 ): Promise<XmlNode> {
@@ -45,17 +83,10 @@ export async function streamXml(
     options.maxTextCodeUnits <= 0
   )
     fail({ part, name: "XML" }, "Invalid streaming XML budgets.");
-  const encoding =
-    bytes[0] === 0xff && bytes[1] === 0xfe
-      ? "utf-16le"
-      : bytes[0] === 0xfe && bytes[1] === 0xff
-        ? "utf-16be"
-        : "utf-8";
-  const decoder = createXmlStreamDecoder(encoding);
   const parser = new SaxesParser({ xmlns: true });
   const stack: { node: XmlNode; retained: number }[] = [];
   let root: XmlNode | undefined;
-  let retained = 0;
+  let retained = 0, skipped = 0, boundary = -1;
   const allocate = (): void => {
     if (++budget.nodes > limits.maxNodes || ++retained > options.maxRetainedNodes)
       throw new DocumentError(
@@ -87,13 +118,14 @@ export async function streamXml(
       content: [],
       part,
     };
-    options.open?.(node, parent);
+    options.open?.(node, parent, parser.position + skipped);
     stack.push({ node, retained: 1 });
   });
   parser.on("closetag", () => {
     const frame = stack.pop()!;
     const parent = stack[stack.length - 1];
-    if (options.complete(frame.node, parent?.node)) {
+    boundary = parser.position;
+    if (options.complete(frame.node, parent?.node, parser.position + skipped)) {
       if (parent) {
         parent.node.content.push(frame.node);
         parent.retained += frame.retained;
@@ -128,14 +160,38 @@ export async function streamXml(
   parser.on("cdata", addText);
   control.check();
   try {
-    for (let cursor = 0; cursor < bytes.length; cursor += 65536) {
+    const records = options.records;
+    let pending = "", consumed = 0;
+    for (const window of decodeXmlWindows(bytes)) {
       control.check();
-      parser.write(decoder.decode(bytes.subarray(cursor, cursor + 65536), { stream: true }));
-      await control.checkpoint(
-        options.progress(Math.min(cursor + 65536, bytes.length), bytes.length),
-      );
+      options.observe?.(window.text);
+      if (!records) parser.write(window.text);
+      else {
+        const input = pending + window.text;
+        let start = 0;
+        while (start < input.length) {
+          const match = input.indexOf(records.close, start);
+          if (match < 0) break;
+          const end = match + records.close.length;
+          const parent = stack[stack.length - 1]?.node;
+          if (parent && boundary + skipped === consumed && records.consume(input,start,end,parent,consumed + end - start,retained))
+            skipped += end - start;
+          else parser.write(input.slice(start,end));
+          consumed += end - start;
+          start = end;
+        }
+        pending = input.slice(start);
+        if (pending.length >= 65536 || window.read === bytes.byteLength) {
+          consumed += pending.length;
+          parser.write(pending);
+          pending = "";
+        }
+      }
+      if (options.drain) await options.drain();
+      await control.checkpoint(options.progress(window.read, bytes.byteLength));
     }
-    parser.write(decoder.decode()).close();
+    if (pending) parser.write(pending);
+    parser.close();
   } catch (error) {
     if (error instanceof DocumentError) throw error;
     return fail({ part, name: "XML" }, "An XML part could not be parsed.");

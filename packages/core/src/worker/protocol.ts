@@ -4,7 +4,7 @@ import type { KernelEngine } from "../kernel/types.js";
 export const DOFFI_KERNEL_PROTOCOL = "doffi/kernel/2";
 export type KernelMethod = Exclude<keyof KernelEngine, "codecKind">;
 export type KernelRpcMethod = KernelMethod | "initialize";
-export const KERNEL_METHODS: readonly KernelRpcMethod[] = ["initialize", "openPackage", "loadChunk", "readOutline", "querySemanticSlice", "applyLocalOps", "applyRemoteFrame", "manageSuggestionBranch", "revertAgentRun", "projectViewport", "exportChunkSnapshot", "compact", "dispose"];
+export const KERNEL_METHODS: readonly KernelRpcMethod[] = ["initialize", "openPackage", "registerChunk", "releaseChunk", "loadChunk", "readOutline", "querySemanticSlice", "applyLocalOps", "applyRemoteFrame", "manageSuggestionBranch", "revertAgentRun", "projectViewport", "exportChunkSnapshot", "compact", "dispose"];
 export interface KernelMessageEndpoint {
   postMessage(message: unknown, transferables?: readonly ArrayBuffer[]): void;
   addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;

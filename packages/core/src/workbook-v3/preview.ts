@@ -1,3 +1,6 @@
+import { drawingSources } from "./drawing-transfer.js";
+import { projectDrawingContent, applyChartEdit } from "./drawings.js";
+import { projectCommentStories } from "./comment-projection.js";
 import type { WorkbookSnapshot } from "../runtime.js";
 import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../contracts/workbook.js";
 import type { Annotation } from "../contracts/annotations.js";
@@ -82,20 +85,32 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     }
     return result;
   };
-  const objects = (native?.objects ?? []).map(object => {
-    let anchor = object.anchor;
-    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
+  const changes = new Map(shared.sheets.flatMap(sheet => (sheet.drawingChanges ?? []).map(change => [change.nodeId, change] as const)));
+  const sources = drawingSources(native, shared.sheets);
+  const objects = sources.objects.map(object => {
+    const changed = changes.get(object.nodeId);
+    let anchor = changed?.anchor ?? object.anchor;
+    for (const edit of shared.axisEdits?.slice(changed?.anchor ? changed.axis : 0) ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
     return { ...object, anchor } as WorkbookObject;
   });
-  const charts = (native?.charts ?? []).map(chart => {
+  const objectOverrides = new Map(shared.sheets.filter(sheet => sheet.objectHyperlinks).map(sheet => [sheet.sheetId, sheet.objectHyperlinks!]));
+  const replaced = new Set([...sources.deleted, ...objects.filter(item => objectOverrides.has(item.sheetId)).map(item => item.nodeId)]);
+  const objectHyperlinks = [...(native?.objectHyperlinks ?? []).filter(item => !replaced.has(item.nodeId)), ...[...objectOverrides.values()].flat()];
+  const charts = sources.charts.map(chart => {
     const owner = objects.find(object => object.kind === "chart" && object.chartId === chart.chartId)?.sheetId ?? shared.sheets[0]!.sheetId;
+    if (!renamed && !shared.axisEdits?.length) {
+      const edit = changes.get(chart.nodeId)?.chart;
+      return edit ? applyChartEdit(chart, edit) : chart;
+    }
     const visit = (value: unknown): unknown => {
       if (Array.isArray(value)) return value.map(visit);
       if (!value || typeof value !== "object") return value;
       const entry = value as Record<string, unknown>;
-      return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, key === "expression" && typeof item === "string" ? rewrite(item, typeof entry.originSheetId === "string" ? entry.originSheetId : owner) : visit(item)]));
+      return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, ["cache", "points", "seriesStyles", "pointStyles"].includes(key) ? item : key === "expression" && typeof item === "string" ? rewrite(item, typeof entry.originSheetId === "string" ? entry.originSheetId : owner) : visit(item)]));
     };
-    return visit(chart) as typeof chart;
+    const updated = visit(chart) as typeof chart;
+    const edit = changes.get(chart.nodeId)?.chart;
+    return edit ? applyChartEdit(updated, edit) : updated;
   });
   const { annotations: sourceAnnotations = [], ...metadata } = native ?? {};
   const annotations = sourceAnnotations.map(annotation => {
@@ -126,10 +141,13 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     const filter = shared.filterOverrides?.[sheet.sheetId];
     if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
   }
+  const current = projectCommentStories(shared, documentId, revision, annotations, comments, metadata);
+  const auxiliaryContent = projectDrawingContent(current?.html ?? shared.auxiliaryContent, shared.sheets, changes, sources.charts, sources.deleted);
   return {
-    manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(shared.auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, charts, comments } },
-    styles: [{ path: "styles/theme.css", css: themeCss }], annotations,
-    ...(shared.auxiliaryContent ? { content: { path: "content.html", html: shared.auxiliaryContent } } : {}),
+    manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(auxiliaryContent ? { content: "content.html" } : {}) },
+    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, objectHyperlinks, charts, comments: current?.comments ?? comments,
+      ...(current ? { stories: current.stories, commentAuthors: current.commentAuthors } : {}) } },
+    styles: [{ path: "styles/theme.css", css: themeCss }], annotations: current?.annotations ?? annotations,
+    ...(auxiliaryContent ? { content: { path: "content.html", html: auxiliaryContent } } : {}),
   };
 }

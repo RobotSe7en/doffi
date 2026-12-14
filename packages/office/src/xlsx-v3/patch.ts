@@ -1,4 +1,5 @@
 import { SaxesParser } from "saxes";
+import { parseWorkbookFormula, printWorkbookFormula } from "@doffi/core";
 import type { WorkbookV3Cell } from "@doffi/core";
 const escape = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function address(row: number, column: number): string {
@@ -7,7 +8,14 @@ function address(row: number, column: number): string {
         name = String.fromCharCode(65 + (n - 1) % 26) + name;
     return name + (row + 1);
 }
-function cellXml(row: number, column: number, cell: WorkbookV3Cell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(cell.formula.slice(1))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
+// Excel's editable shorthand is not a stored current-row selector. Use the
+// formula parser to leave literal text, quoted names and escapes intact.
+export function nativeFormula(expression:string,row:number,column:number):string {
+    if (!expression.includes("[@")) return expression.slice(1);
+    const origin={row,column};
+    return printWorkbookFormula(parseWorkbookFormula(expression,origin),origin).slice(1);
+}
+function cellXml(row: number, column: number, cell: WorkbookV3Cell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(nativeFormula(cell.formula,row,column))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
 function preserveCellResidual(original: string, replacement: string): string {
     const parser = new SaxesParser({ xmlns: false, position: true });
     let depth = 0, openEnd = 0, start = -1;
@@ -36,7 +44,7 @@ function preserveCellResidual(original: string, replacement: string): string {
 }
 /** Patch only changed cell records. Native row attributes, namespaces, rich strings,
  * tables, rules, extensions and drawing/comment links remain byte-for-byte. */
-export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookV3Cell>): string {
+export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookV3Cell>, firstRow = 0): string {
     const byRow = new Map<number, Map<number, WorkbookV3Cell>>();
     for (const [id, cell] of edits) {
         const [r, c] = id.split(".").map(Number), row = byRow.get(r!) ?? new Map();
@@ -63,7 +71,7 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
         prefix: string;
         selfClosing: boolean;
     }[] = [];
-    let rowNumber = -1, current: typeof rows[number] | undefined, cellStart = 0, cellColumn = -1, dataEnd = -1, dataPrefix = "", dataSelfClosing = false, dataStart = 0, dataOpenEnd = 0;
+    let rowNumber = firstRow - 1, current: typeof rows[number] | undefined, cellStart = 0, cellColumn = -1, dataEnd = -1, dataPrefix = "", dataSelfClosing = false, dataStart = 0, dataOpenEnd = 0;
     parser.on("doctype", () => { throw new Error("DTD forbidden."); });
     parser.on("error", error => { throw error; });
     parser.on("opentag", tag => {
@@ -150,8 +158,16 @@ export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, W
             patches.push({ start: pos, end: pos, text: `<${dataPrefix}row r="${row + 1}">${[...cells].sort(([a], [b]) => a - b).map(([column, cell]) => cellXml(row, column, cell, dataPrefix)).join("")}</${dataPrefix}row>` });
         }
     patches.sort((a, b) => b.start - a.start || b.end - a.end);
-    let output = source;
-    for (const patch of patches)
-        output = output.slice(0, patch.start) + patch.text + output.slice(patch.end);
-    return output;
+    // Repeated slicing of the progressively patched worksheet is quadratic
+    // for a whole range. Preserve same-position insertion order in one pass.
+    const parts: string[] = [];
+    let offset = 0;
+    for (let i = patches.length - 1; i >= 0; i--) {
+        const patch = patches[i]!;
+        if (patch.start < offset) throw new Error("Overlapping cell patches.");
+        parts.push(source.slice(offset, patch.start), patch.text);
+        offset = patch.end;
+    }
+    parts.push(source.slice(offset));
+    return parts.join("");
 }

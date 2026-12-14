@@ -430,6 +430,12 @@ export const workbenchChromeStyles: string = /* css */ `
   margin-right: auto;
 }
 
+.doffi-wb-root .wb-collaboration { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.doffi-wb-root .wb-collaboration fieldset { margin: 0; padding: 12px; min-width: 0; border: 1px solid #d7dbe0; border-radius: 6px; }
+.doffi-wb-root .wb-collaboration legend { font-weight: 600; }
+.doffi-wb-root .wb-collaboration button { white-space: normal; margin: 6px 4px 0 0; }
+.doffi-wb-root .wb-collaboration [role="alert"] { color: #a52020; }
+
 .doffi-wb-root .wb-dock-pane {
   display: flex;
   flex-direction: column;

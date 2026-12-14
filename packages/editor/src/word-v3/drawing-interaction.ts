@@ -1,3 +1,4 @@
+import { WordDrawingCanvas } from "./drawing-canvas.js";
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordDrawing, WordDrawingChanges, WordDrawingMeasurements } from "@doffi/core";
 import type { WordV3Editor } from "./editor.js";
@@ -20,6 +21,7 @@ function wordResizeDelta(g: DeepReadonly<WordDrawing["geometry"]>, corner: strin
  * commits geometry; Escape and pointercancel preserve both source and history. */
 export class WordV3DrawingInteraction {
   readonly element: HTMLElement;
+  readonly tools:WordDrawingCanvas;
   private selected: readonly string[] = [];
   private readonly painted = new Map<string, { frame: HTMLElement; box: HTMLElement }>();
   private readonly resizing = new Map<string, { width: number; height: number }>();
@@ -32,6 +34,7 @@ export class WordV3DrawingInteraction {
   private readonly offs: (() => void)[] = [];
   constructor(readonly editor: WordV3Editor, readonly changed: (ids: readonly string[]) => void) {
     const {canvas}=editor,document=canvas.stage.ownerDocument,view=document.defaultView!;
+    this.tools=new WordDrawingCanvas(editor,()=>this.selected,id=>this.frame(id),ids=>this.select(ids));
     this.element=document.createElement("div");this.element.dataset.wordV3DrawingSelection="";this.element.contentEditable="false";this.element.style.cssText="position:absolute;inset:0;pointer-events:none;z-index:8";canvas.element.shadowRoot!.append(this.element);
     canvas.stage.addEventListener("pointerdown",this.pointer,true);canvas.stage.addEventListener("dblclick",this.doubleClick,true);canvas.stage.addEventListener("keydown",this.key,true);
     canvas.element.addEventListener("scroll",this.schedule,{passive:true});
@@ -59,6 +62,7 @@ export class WordV3DrawingInteraction {
     const target=event.composedPath()[0] as Element,frame=target.closest?.<HTMLElement>("[data-sdk-word-object]");
     if(this.textRoot?.contains(target))return;
     this.endText();
+    if(this.tools.pointer(event))return;
     if(!frame){if(this.selected.length)this.select([]);return;}
     if(event.button!==0)return;
     const id=frame.dataset.sdkWordObject!;
@@ -94,7 +98,7 @@ export class WordV3DrawingInteraction {
   };
   private endText():void {if(this.textRoot)this.textRoot.contentEditable="false";this.textRoot=undefined;this.textObject=undefined;}
   private key=(event:KeyboardEvent):void=>{
-    if(event.key==="Escape"){this.cancelGesture?.();this.endText();if(this.selected.length){event.preventDefault();event.stopPropagation();this.select([]);}return;}
+    if(event.key==="Escape"){this.tools.reset();this.cancelGesture?.();this.endText();if(this.selected.length){event.preventDefault();event.stopPropagation();this.select([]);}return;}
     if(this.textRoot||!this.selected.length||!this.editor.editable)return;
     if(event.key==="Delete"||event.key==="Backspace"){event.preventDefault();event.stopImmediatePropagation();const ids=this.selected;void this.editor.run(()=>this.editor.session.removeDrawings(ids)).then(()=>this.select([])).catch(error=>this.editor.error(error));}
     else if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(event.key)){
@@ -152,6 +156,30 @@ export class WordV3DrawingInteraction {
       return true;
     });
   }
+  async arrange(axis:"x"|"y",mode:"start"|"middle"|"end"|"distribute"):Promise<void> {
+    const drawings=this.topLevel();
+    if(!drawings.length)return;
+    if(drawings.length===1&&mode!=="distribute"){
+      const layout:WordDrawingChanges["layout"]=axis==="x"?{mode:"floating",horizontal:"margin",alignH:mode==="start"?"left":mode==="end"?"right":"center"}:{mode:"floating",vertical:"margin",alignV:mode==="start"?"top":mode==="end"?"bottom":"center"};
+      return this.editor.session.updateDrawing(drawings[0]!.nodeId,{layout});
+    }
+    const ratio=.75/this.editor.canvas.zoom;
+    const boxes=drawings.map(drawing=>{
+      const frame=this.frame(drawing.nodeId);
+      if(!frame)throw new DocumentError("InvalidOperation","请先将所选对象滚动到可见区域。");
+      const box=frame.getBoundingClientRect();
+      return {drawing,start:axis==="x"?box.left:box.top,size:axis==="x"?box.width:box.height};
+    }).sort((a,b)=>a.start-b.start);
+    const left=boxes[0]!.start,right=Math.max(...boxes.map(b=>b.start+b.size));
+    const gap=(right-left-boxes.reduce((total,b)=>total+b.size,0))/(boxes.length-1);
+    let cursor=left;
+    await this.editor.session.updateDrawings(boxes.map(({drawing,start,size})=>{
+      const target=mode==="start"?left:mode==="middle"?(left+right-size)/2:mode==="end"?right-size:cursor;
+      const delta=(target-start)*ratio;
+      cursor+=size+gap;
+      return {nodeId:drawing.nodeId,changes:this.moved(drawing,axis==="x"?delta:0,axis==="y"?delta:0)};
+    }));
+  }
   private moved(drawing:DeepReadonly<WordDrawing>,dx:number,dy:number,clearH=dx!==0,clearV=dy!==0):WordDrawingChanges {
     const frame=this.frame(drawing.nodeId),resolvedX=Number(frame?.dataset.sdkWordPositionX),resolvedY=Number(frame?.dataset.sdkWordPositionY);
     // The renderer publishes the resolved offset in the native reference box.
@@ -192,7 +220,9 @@ export class WordV3DrawingInteraction {
     this.cancelGesture=cleanup;document.addEventListener("pointermove",move);document.addEventListener("pointerup",up);document.addEventListener("pointercancel",cancel);
   }
   paint():void {
-    if (this.disposed || (!this.selected.length && !this.textObject && !this.painted.size)) return;
+    if(this.disposed)return;
+    this.tools.redraw();
+    if(!this.selected.length && !this.textObject && !this.painted.size)return;
     if(this.textObject){
       if(!this.editor.editable)this.endText();
       else{
@@ -211,13 +241,13 @@ export class WordV3DrawingInteraction {
     // Keep handles mounted across animation frames. Replacing the active
     // button between pointerdown and pointerup loses its identity and focus.
     for (const [id, { frame, box }] of this.painted) {
-      if (id !== this.textObject && this.selected.includes(id) &&
+      if (this.selected.length===1 && id !== this.textObject && this.selected.includes(id) &&
           this.editor.editable === box.hasChildNodes() && frame.isConnected && this.visibleFrame(frame)) continue;
       frame.removeAttribute("data-sdk-word-selected");
       box.remove();
       this.painted.delete(id);
     }
-    if (!this.selected.length) return;
+    if (this.selected.length!==1) return;
     const canvas = this.editor.canvas, bounds = canvas.element.getBoundingClientRect();
     for (const id of this.selected) {
       if (id === this.textObject) continue;
@@ -239,5 +269,5 @@ export class WordV3DrawingInteraction {
       if(this.editor.editable)for(const corner of["nw","ne","sw","se"]){const handle=this.element.ownerDocument.createElement("button");handle.type="button";handle.setAttribute("aria-label","缩放对象 "+corner);handle.style.cssText=`position:absolute;width:9px;height:9px;min-width:0;padding:0;border:1px solid #2f5496;background:white;pointer-events:auto;${corner.includes("n")?"top":"bottom"}:-5px;${corner.includes("w")?"left":"right"}:-5px;cursor:${corner}-resize`;handle.addEventListener("pointerdown",event=>{event.preventDefault();event.stopPropagation();if(!this.selected.includes(id))this.select([id]);this.begin(event,"resize",corner);});box.append(handle);}this.element.append(box);
     }
   }
-  dispose():void {if(this.disposed)return;this.disposed=true;this.cancelGesture?.();this.endText();this.observer.disconnect();this.offs.splice(0).forEach(off=>off());if(this.scheduled!==undefined)this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);this.element.remove();}
+  dispose():void {if(this.disposed)return;this.disposed=true;this.tools.dispose();this.cancelGesture?.();this.endText();this.observer.disconnect();this.offs.splice(0).forEach(off=>off());if(this.scheduled!==undefined)this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);this.element.remove();}
 }
