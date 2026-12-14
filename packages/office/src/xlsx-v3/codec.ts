@@ -14,13 +14,13 @@ import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookV3SharedData
 import { TileWriter, localScratch, streamPatchedSheet, WorksheetWindows, type StreamingSheet, type TileScratch } from "./stream-sheet.js";
 import { inflatePart, type DeferredZipPart, readDocumentZipAsync, writeOpcZipAsync } from "../document-zip.js";
 import { openOpcFiles } from "../ooxml/package.js";
-import { text, child, elements, S, validateXml } from "../ooxml/xml.js";
+import { text, child, elements, S, validateXml, xml as readXml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { streamXml } from "../ooxml/xml-stream.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { readWorkbook } from "../xlsx/workbook.js";
 import { XlsxStyles } from "../xlsx/styles.js";
-import { scanWorksheet } from "../xlsx/scan.js";
+import { scanWorksheet, type DenseRowReader } from "../xlsx/scan.js";
 import { cellFormulaSinglePass, cellFormula } from "../xlsx/cell.js";
 import { readSheet, rowDimension } from "../xlsx/sheet.js";
 import { value, spreadsheetText, integer } from "../xlsx/values.js";
@@ -216,7 +216,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
             maxRow = Math.max(maxRow, at.row);
             maxCol = Math.max(maxCol, at.column);
         };
-        const numericRow = (row: number, values: Float64Array, count: number, formula: string | undefined): void => {
+        const denseRow = ({ row, values, count, formula, shared, styles: formats }: DenseRowReader): void => {
             writer.visit(row);
             if ((cells += count) > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
             const length = formula ? count - 1 : count;
@@ -229,8 +229,18 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                 }
                 const last = Math.min(first + 32, length);
                 for (let i = first, at = row % 256; i < last; i++, at += 256) {
-                    tile.types[at] = CellValueType.Number;
-                    tile.numbers[at] = values[i]!;
+                    if (formats[i]! >= styles.cellFormats.length) throw new DocumentError("InvalidDocument", "A cell references an unknown format.");
+                    tile.styleIds[at] = formats[i]!;
+                    if (shared[i]) {
+                        const index = values[i]!;
+                        if (index >= strings.length) throw new Error("Unknown shared string.");
+                        sharedReferences++;
+                        tile.types[at] = CellValueType.String;
+                        tile.stringIds[at] = engine.strings.intern(strings[index]!);
+                    } else {
+                        tile.types[at] = CellValueType.Number;
+                        tile.numbers[at] = values[i]!;
+                    }
                 }
             }
             if (formula) {
@@ -238,12 +248,13 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                 const column = count - 1;
                 calculationChain.formula(sheet.nativeId, {row,column});
                 formulaIndex.set(sheet.sheetId + "." + row + "." + column, {sheetId:sheet.sheetId,row,column,expression:formula});
-                engine.setCell(sheet.sheetId,row,column,{value:values[column]!,formula});
+                if (formats[column]! >= styles.cellFormats.length) throw new DocumentError("InvalidDocument", "A cell references an unknown format.");
+                engine.setCell(sheet.sheetId,row,column,{value:values[column]!,formula,styleId:formats[column]!});
             }
             maxRow = row;
             maxCol = Math.max(maxCol, count-1);
         };
-        const root = await scanWorksheet(source, sheet.part, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: sheet.sheetId, pass: 0, drain: () => windows ? windows.drain() : writer.drain(), ...(windows ? {windows, numericRow} : {}), cell: (node, at) => consume(node, at, false), row: (node, row, filterHidden) => {
+        const root = await scanWorksheet(source, sheet.part, { limits: limits.xml, budget, maxRetainedNodes: limits.native.maxRetainedNodes, control, sheetId: sheet.sheetId, pass: 0, drain: () => windows ? windows.drain() : writer.drain(), ...(windows ? {windows, denseRow, richStrings: sharedRichText} : {}), cell: (node, at) => consume(node, at, false), row: (node, row, filterHidden) => {
                 if (filterHidden) {
                     const previous = filteredRowRanges[filteredRowRanges.length - 1];
                     if (previous && previous.to === row - 1)
@@ -461,6 +472,20 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             }
         }
         if (touched) for (const cell of calculated) touched.add(session.store.tileId(cell.sheetId, cell.row, cell.column));
+        // Reuse plain entries of small native dictionaries during streamed
+        // range exports. Never assign rich/phonetic runs by text equality.
+        const plainStrings = new Map<string, number>();
+        if (rangeTiles.size && shared.nativeWorkbookPart) {
+            const part = openOpcFiles(files, { limits: limits.xml }, { nodes: 0 }).related(shared.nativeWorkbookPart, "sharedStrings");
+            const bytes = part && files.get(part);
+            if (part && bytes && bytes.length <= 64 * 1024) {
+                const root = readXml(bytes, part, limits.xml, { nodes: 0 });
+                elements(root, "si", S).forEach((item, index) => {
+                    const children = elements(item, undefined, S);
+                    if (children.length === 1 && children[0]!.name === "t") plainStrings.set(literal(item), index);
+                });
+            }
+        }
         let structuralStrings: readonly string[] | undefined;
         for (const sheet of shared.sheets) {
             const index = (sheet as StreamingSheet).nativeRows;
@@ -468,7 +493,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
             if (index && sheet.nativePart && !sheet.sourceNativePart) {
                 const part = sheet.nativePart;
                 if (!files.has(part)) throw new Error("Missing native sheet.");
-                streams.set(part, streamPatchedSheet({store, touched, index, sheet, session, source: decodeUtf8(files.get(part)!), limits:limits.xml,
+                streams.set(part, streamPatchedSheet({store, touched, index, sheet, session, plainStrings, source: decodeUtf8(files.get(part)!), limits:limits.xml,
                     maxZipBytes:limits.native.maxZipBytes, sizes:[...structure.insertedRows?.get(part) ?? [],...sizes],
                     rewriteRows:structure.rewriteRows, calculated:calculated.filter(cell=>cell.sheetId===sheet.sheetId), filter:filterStates.get(sheet.sheetId),
                     check: () => control.check(), onEdits: count => { editedCells += count; }}));

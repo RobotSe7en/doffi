@@ -1,11 +1,10 @@
-import { decodeWorkbookTile, encodeWorkbookTile, DocumentError } from "@doffi/core";
+import { CellValueType, decodeWorkbookTile, encodeWorkbookTile, DocumentError, type ColumnarTile } from "@doffi/core";
 import type { ColumnarWorkbookStore, WorkbookV3PackageStore, WorkbookV3Sheet, DocumentReadLimits, WorkbookV3Cell, WorkbookV3AxisSize, WorkbookV3FilterState, WorkbookKernelSession } from "@doffi/core";
-import { deflateSync, inflateSync } from "fflate/browser";
+import { deflateSync, inflateSync, Inflate } from "fflate/browser";
 import { SaxesParser } from "saxes";
-import { inflatePart, type DeferredZipPart } from "../document-zip.js";
-import { encodeUtf8 } from "../ooxml/codecs.js";
-import { decodeXmlWindows } from "../ooxml/xml-stream.js";
-import { zipLimit } from "../zip-format.js";
+import { createXmlStreamDecoder, encodeUtf8 } from "../ooxml/codecs.js";
+import { invalidZip, updateCrc32, zipLimit } from "../zip-format.js";
+import { DenseRowReader } from "../xlsx/scan.js";
 import { patchWorksheetCells } from "./patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { patchWorksheetFilter } from "./filter-patch.js";
@@ -109,54 +108,136 @@ export class WorksheetWindows {
   }
 }
 
-function dataStart(xml: string): number {
+function dataStart(xml: string): { start: number; descentNamespace: string | undefined } {
+  let descentNamespace: string | undefined;
   let end = -1, depth = 0;
   const parser = new SaxesParser({xmlns:true});
   parser.on("doctype", () => { throw new Error("Invalid worksheet DTD."); });
   parser.on("opentag", tag => {
-    if (++depth === 2 && tag.local === "sheetData" && !tag.isSelfClosing) end = parser.position;
+    if (++depth === 2 && tag.local === "sheetData" && !tag.isSelfClosing) {
+      end = parser.position;
+      descentNamespace = parser.resolve("x14ac");
+    }
   });
   parser.on("closetag", () => { depth--; });
   parser.write(xml).close();
   if (end < 0) throw new Error("Missing native row stream.");
-  return end;
+  return { start: end, descentNamespace };
 }
 
-function* rowWindows(part: DeferredZipPart, index: RowIndex, limits: DocumentReadLimits) {
-  const windows = decodeXmlWindows({byteLength: part.entry.size, chunks: () => inflatePart(part, limits)});
-  let base = 0, buffer = "", previousBand = -1;
-  function through(end: number): string {
-    if (!Number.isSafeInteger(end) || end <= base || end > part.entry.size)
-      throw new DocumentError("InvalidDocument", "Invalid native worksheet offsets.");
-    zipLimit(end - base, 32 * 1024 * 1024);
-    while (base + buffer.length < end) {
-      const next = windows.next();
-      if (next.done) throw new Error("Truncated worksheet stream.");
-      buffer += next.value.text;
+// Narrow platform types keep the Office package usable without DOM typings.
+interface RawInflater {
+  readable: { pipeTo(target: unknown): Promise<void> };
+  writable: { getWriter(): {
+    write(bytes: Uint8Array): Promise<void>;
+    close(): Promise<void>;
+    abort(): Promise<void>;
+  } };
+}
+
+/** On supported hosts a native stream reuses its DEFLATE window, especially
+ * at the end of a part where the remaining byte budget forces tiny pushes. */
+function nativeInflater(accept: (bytes: Uint8Array) => void) {
+  const { DecompressionStream, WritableStream } = globalThis as unknown as {
+    DecompressionStream?: new (format: "deflate-raw") => RawInflater;
+    WritableStream?: new (sink: {write: typeof accept}) => unknown;
+  };
+  if (!DecompressionStream || !WritableStream) return;
+  let inflater: RawInflater;
+  try { inflater = new DecompressionStream("deflate-raw"); }
+  catch { return; } // Older implementations only support gzip and zlib.
+  const writer = inflater.writable.getWriter();
+  const drained = inflater.readable.pipeTo(new WritableStream({ write: accept }));
+  // The readable side may reject before the pending write observes failure.
+  // Always join both sides, including cancellation by the export consumer.
+  const joined = drained.then(() => undefined, (error: unknown) => ({ error }));
+  return { writer, joined };
+}
+
+/** Read one native CAS segment at a time. Keep a single inflater/decoder
+ * across segment boundaries (including split UTF-16 units), and validate the
+ * full size and CRC even though the trailer lives in the metadata skeleton. */
+async function* rowWindows({ index, store, check }: StreamOutput) {
+  if (index.method !== 0 && index.method !== 8) invalidZip();
+  let offset = 0, written = 0, crc = 0xffffffff, buffer = "", base = 0, next = -1, previousBand = -1;
+  let decoder: ReturnType<typeof createXmlStreamDecoder> | undefined, leading: number | undefined;
+  function accept(chunk: Uint8Array): void {
+    if (!chunk.length) return;
+    written += chunk.length;
+    if (written > index.size) invalidZip();
+    crc = updateCrc32(chunk, crc);
+    if (!decoder) {
+      if (leading !== undefined) {
+        const combined = new Uint8Array(chunk.length + 1);
+        combined[0] = leading;
+        combined.set(chunk, 1);
+        chunk = combined;
+      } else if (chunk.length === 1) { leading = chunk[0]; return; }
+      decoder = createXmlStreamDecoder(chunk[0] === 0xff && chunk[1] === 0xfe ? "utf-16le"
+        : chunk[0] === 0xfe && chunk[1] === 0xff ? "utf-16be" : "utf-8");
     }
-    const text = buffer.slice(0, end - base);
-    buffer = buffer.slice(end - base);
-    base = end;
-    return text;
+    buffer += decoder.decode(chunk, {stream:true});
   }
-  through(index.start);
-  for (const {band, end, first} of index.bands) {
-    if (!Number.isInteger(band) || band <= previousBand || band > 4095 || !Number.isInteger(first) || first >>> 8 !== band)
-      throw new Error("Invalid worksheet stream index.");
-    previousBand = band;
-    yield {band, first, rows: through(end)};
+  const native = index.method === 8 ? nativeInflater(accept) : undefined;
+  const inflater = index.method === 8 && !native ? new Inflate(accept) : undefined;
+  let complete = false;
+  try {
+    for (const ref of index.segments) {
+      check();
+      if (!Number.isSafeInteger(ref.byteLength) || ref.byteLength <= 0 || ref.byteLength > 1024 * 1024 || offset + ref.byteLength > index.byteLength)
+        throw new Error("Invalid worksheet segment.");
+      const bytes = await store.readRange(ref.sha256, 0, ref.byteLength);
+      if (bytes.length !== ref.byteLength) throw new Error("Incomplete worksheet segment.");
+      // Match inflatePart's residual size bound (1032 output bytes per input byte).
+      for (let i = 0; i < bytes.length;) {
+        const step = index.method === 8 ? Math.max(128, Math.min(4096, Math.floor((index.size - written) / 1032))) : 65536;
+        const piece = bytes.subarray(i, i + step);
+        i += piece.length;
+        offset += piece.length;
+        if (native) {
+          await native.writer.write(piece);
+          if (offset === index.byteLength) {
+            await native.writer.close();
+            const failure = await native.joined;
+            if (failure) throw failure.error;
+            complete = true;
+          }
+        } else if (inflater) inflater.push(piece, offset === index.byteLength);
+        else accept(piece);
+        while (next < index.bands.length) {
+          const item = index.bands[next], end = item ? item.end : index.start;
+          if (!Number.isSafeInteger(end) || end <= base || end > index.size)
+            throw new DocumentError("InvalidDocument", "Invalid native worksheet offsets.");
+          zipLimit(end - base, 32 * 1024 * 1024);
+          if (base + buffer.length < end) break;
+          if (item) {
+            const {band, first} = item;
+            if (!Number.isInteger(band) || band <= previousBand || band > 4095 || !Number.isInteger(first) || first >>> 8 !== band)
+              throw new Error("Invalid worksheet stream index.");
+            previousBand = band;
+            yield { band, first, rows: buffer.slice(0, end - base) };
+          }
+          buffer = buffer.slice(end - base);
+          base = end;
+          next++;
+        }
+        if (next === index.bands.length) buffer = "";
+      }
+    }
+  } finally {
+    if (native && !complete) await Promise.allSettled([native.writer.abort(), native.joined]);
   }
-  // Finish CRC, byte budget and decoder checks even though the trailer was
-  // already projected into the metadata part on import.
-  for (const _ of windows) { /* exhaust */ }
+  if (!decoder || offset !== index.byteLength || written !== index.size || next !== index.bands.length ||
+      ((crc ^ 0xffffffff) >>> 0) !== index.crc) invalidZip();
+  decoder.decode();
 }
 
 /** An axis edit can move rows across tile boundaries. Emit only complete
  * destination bands, preserving native row attributes and unrelated children. */
-function* rewrittenRows(source: ReturnType<typeof rowWindows>, options: StreamOutput, head:string, tail:string): ReturnType<typeof rowWindows> {
+async function* rewrittenRows(source: ReturnType<typeof rowWindows>, options: StreamOutput, head:string, tail:string): ReturnType<typeof rowWindows> {
   if (!options.rewriteRows) { yield* source; return; }
   let band = -1, pieces:string[] = [], first = 0;
-  for (const native of source) {
+  for await (const native of source) {
     const xml = options.rewriteRows(options.sheet.nativePart!,head + native.rows + tail,native.first);
     const parser = new SaxesParser({xmlns:true});
     let depth = 0, start = -1, row = native.first - 1;
@@ -188,6 +269,7 @@ interface StreamOutput {
   sheet: WorkbookV3Sheet;
   index: NativeRowStream;
   session: WorkbookKernelSession;
+  plainStrings: ReadonlyMap<string, number>;
   source: string;
   limits: DocumentReadLimits;
   maxZipBytes: number;
@@ -197,29 +279,68 @@ interface StreamOutput {
   onEdits(count: number): void;
   check(): void;
 }
+/** A changed dense band needs no per-cell XML trees or string-keyed edit
+ * map. Require the same complete grammar as import, including coordinates.
+ * On any residual, sparse insertion, formula or unknown value the original
+ * patcher handles the entire band. No output escapes before this succeeds. */
+function denseBand(rows: string, tile: ColumnarTile, id: string, options: StreamOutput, reader: DenseRowReader,
+    changed: Uint8Array, descentNamespace: string | undefined, extra: readonly {row: number; column: number}[] | undefined): { rows: string; count: number } | undefined {
+  if (tile.tileCol !== 0) return;
+  changed.fill(0);
+  let count = 0;
+  for (const at of options.session.changedTileCells(id)) { changed[at] = 1; count++; }
+  if (count < 256) return;
+  for (const { row, column } of extra ?? []) {
+    if (column >= 32) return;
+    const at = column * 256 + (row & 255);
+    if (!changed[at]) { changed[at] = 1; count++; }
+  }
+  let start = 0, previous = -1, emitted = 0;
+  const output: string[] = [];
+  while (start < rows.length) {
+    const close = rows.indexOf("</row>", start);
+    if (close < 0 || !reader.parse(rows, start, close + 6, descentNamespace) || reader.count > 32 ||
+        reader.row >>> 8 !== tile.tileRow || reader.row <= previous) return;
+    previous = reader.row;
+    let row = rows.slice(start, reader.ends[0]);
+    for (let col = 0, at = reader.row & 255; col < reader.count; col++, at += 256) {
+      if (!changed[at]) {
+        row += rows.slice(reader.ends[col], reader.ends[col + 1]);
+        continue;
+      }
+      const type = tile.types[at]!, style = tile.styleIds[at]!;
+      const pool = options.session.store.strings;
+      let formula = "";
+      const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.String ?
+        options.plainStrings.get(pool.get(tile.stringIds[at]!)) : tile.cachedValues?.get(at);
+      if (typeof value !== "number") return;
+      if (type === CellValueType.Formula) {
+        if (col !== reader.count - 1 || !reader.formula || reader.formula !== pool.get(tile.formulaAstIds![at]!)) return;
+        formula = "<f>" + reader.formula.slice(1) + "</f>";
+      }
+      // Preserve the native coordinate, rewriting only the payload attributes.
+      const opening = reader.ends[col]!;
+      row += rows.slice(opening, rows.indexOf('"', opening + 6) + 1) +
+        (style ? ' s="' + style + '"' : '') + (type === CellValueType.String ? ' t="s"' : '') + '>' + formula + '<v>' + value + '</v></c>';
+      emitted++;
+    }
+    output.push(row + "</row>");
+    start = close + 6;
+  }
+  return emitted === count ? { rows: output.join(""), count } : undefined;
+}
+
 export async function* streamPatchedSheet(options: StreamOutput): AsyncGenerator<Uint8Array> {
-  const {store, sheet, index, limits, session, filter} = options;
+  const {sheet, index, limits, session, filter} = options;
   if (!Number.isSafeInteger(index.size) || !Number.isSafeInteger(index.byteLength) || index.size < 1 || index.byteLength < 1)
     throw new Error("Invalid worksheet stream size.");
   zipLimit(index.size, limits.maxFileBytes);
   zipLimit(index.byteLength, options.maxZipBytes);
-  const compressed = new Uint8Array(index.byteLength);
-  let offset = 0;
-  for (const ref of index.segments) {
-    if (!Number.isSafeInteger(ref.byteLength) || ref.byteLength <= 0 || ref.byteLength > 1024 * 1024 || offset + ref.byteLength > compressed.length)
-      throw new Error("Invalid worksheet segment.");
-    const bytes = await store.readRange(ref.sha256, 0, ref.byteLength);
-    if (bytes.length !== ref.byteLength) throw new Error("Incomplete worksheet segment.");
-    compressed.set(bytes,offset);
-    offset+=bytes.length;
-  }
-  if (offset !== compressed.length) throw new Error("Incomplete worksheet stream.");
-  const source = {compressed, entry: {path: sheet.nativePart!, method: index.method, size: index.size, compressedSize: index.byteLength, crc: index.crc, dataOffset: 0, directory: false}};
   const filtered = (row: number) => session.store.filteredRows.get(sheet.sheetId)!.get(row);
   const hidden = (row: number) => session.store.hiddenRows.get(sheet.sheetId)!.get(row);
   let skeleton = patchWorksheetAxisSizes(options.source, options.sizes.filter(x => x.axis === "column"), col => session.store.measurementColumnWidths.get(sheet.sheetId)!.get(col));
   if (filter) skeleton = patchWorksheetFilter(skeleton, filter, filtered, hidden, 0);
-  const start = dataStart(skeleton), head = skeleton.slice(0, start), tail = skeleton.slice(start);
+  const {start, descentNamespace} = dataStart(skeleton), head = skeleton.slice(0, start), tail = skeleton.slice(start);
   yield encodeUtf8(head);
   const ids = new Map<number, string[]>();
   for (const id of sheet.tileIds) {
@@ -235,41 +356,51 @@ export async function* streamPatchedSheet(options: StreamOutput): AsyncGenerator
     if (!extraCells.has(band)) extraCells.set(band,[]);
     extraCells.get(band)!.push(cell);
   }
-  const windows = rewrittenRows(rowWindows(source,index,limits), options, head,tail);
-  let current = windows.next();
-  const last = Math.max(Math.ceil(sheet.rowCount / 256), (index.bands[index.bands.length - 1]?.band ?? 0) + 1);
-  for (let band = 0; band < last; band++) {
-    options.check();
-    const native = !current.done && current.value.band === band ? current.value : undefined;
-    const edits = new Map<string, WorkbookV3Cell>();
-    const tiles = ids.get(band) ?? [];
-    if (tiles.length) {
-      await session.ensureChunksLoaded(tiles);
-      for (const id of tiles) {
-        const tile = session.store.tiles.get(id)!;
-        for (const offset of session.changedTileCells(id)) {
-          const row = tile.tileRow * 256 + offset % 256, column = tile.tileCol * 32 + Math.floor(offset / 256);
-          edits.set(row + "." + column, session.store.getCell(sheet.sheetId, row, column));
+  const windows = rewrittenRows(rowWindows(options), options, head,tail);
+  try {
+    let current = await windows.next();
+    const reader = new DenseRowReader(), changed = new Uint8Array(8192);
+    const last = Math.max(Math.ceil(sheet.rowCount / 256), (index.bands[index.bands.length - 1]?.band ?? 0) + 1);
+    for (let band = 0; band < last; band++) {
+      options.check();
+      const native = !current.done && current.value.band === band ? current.value : undefined;
+      const edits = new Map<string, WorkbookV3Cell>();
+      const tiles = ids.get(band) ?? [];
+      let dense: ReturnType<typeof denseBand>;
+      if (tiles.length) {
+        await session.ensureChunksLoaded(tiles);
+        if (native && tiles.length === 1 && !options.rewriteRows) {
+          const id = tiles[0]!;
+          dense = denseBand(native.rows, session.store.tiles.get(id)!, id, options, reader, changed, descentNamespace, extraCells.get(band));
         }
       }
-      for (const {row,column} of extraCells.get(band) ?? [])
-        edits.set(row + "." + column,session.store.getCell(sheet.sheetId,row,column));
-      session.releaseCleanTiles();
+      if (tiles.length && !dense) {
+        for (const id of tiles) {
+          const tile = session.store.tiles.get(id)!;
+          for (const offset of session.changedTileCells(id)) {
+            const row = tile.tileRow * 256 + offset % 256, column = tile.tileCol * 32 + Math.floor(offset / 256);
+            edits.set(row + "." + column, session.store.getCell(sheet.sheetId, row, column));
+          }
+        }
+        for (const {row,column} of extraCells.get(band) ?? [])
+          edits.set(row + "." + column,session.store.getCell(sheet.sheetId,row,column));
+      }
+      if (tiles.length) session.releaseCleanTiles();
+      options.onEdits(dense?.count ?? edits.size);
+      let rows = dense?.rows ?? native?.rows ?? "";
+      const sizes = options.sizes.filter(size => size.axis === "row" && size.index >>> 8 === band);
+      if (edits.size || sizes.length || filter) {
+        const first = native?.first ?? band * 256;
+        let xml = head + rows + tail;
+        if (edits.size) xml = patchWorksheetCells(xml, edits, first);
+        if (filter) xml = patchWorksheetFilter(xml, filter, filtered, hidden, Math.min(sheet.rowCount, (band+1)*256), band*256, first);
+        if (sizes.length) xml = patchWorksheetAxisSizes(xml, sizes, undefined, first);
+        rows = xml.slice(head.length, xml.length - tail.length);
+      }
+      if (rows) yield encodeUtf8(rows);
+      if (native) current = await windows.next();
     }
-    options.onEdits(edits.size);
-    let rows = native?.rows ?? "";
-    const sizes = options.sizes.filter(size => size.axis === "row" && size.index >>> 8 === band);
-    if (edits.size || sizes.length || filter) {
-      const first = native?.first ?? band * 256;
-      let xml = head + rows + tail;
-      if (edits.size) xml = patchWorksheetCells(xml, edits, first);
-      if (filter) xml = patchWorksheetFilter(xml, filter, filtered, hidden, Math.min(sheet.rowCount, (band+1)*256), band*256, first);
-      if (sizes.length) xml = patchWorksheetAxisSizes(xml, sizes, undefined, first);
-      rows = xml.slice(head.length, xml.length - tail.length);
-    }
-    if (rows) yield encodeUtf8(rows);
-    if (native) current = windows.next();
-  }
-  if (!current.done) throw new Error("Unconsumed worksheet rows.");
+    if (!current.done) throw new Error("Unconsumed worksheet rows.");
+  } finally { await windows.return(undefined); }
   yield encodeUtf8(tail);
 }

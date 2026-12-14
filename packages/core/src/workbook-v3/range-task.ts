@@ -9,6 +9,7 @@ import type { ColumnarWorkbookStore } from "./columnar-store.js";
 const host = globalThis as unknown as {
     scheduler?: { yield(): Promise<void> };
     setTimeout(callback: () => void, ms: number): unknown;
+    setImmediate?(callback: () => void): unknown;
     performance?: { now(): number };
 };
 const now = () => host.performance?.now() ?? Date.now();
@@ -49,6 +50,7 @@ export class RangeTask {
         this.guard();
         if (now() < this.deadline) return;
         if (host.scheduler?.yield) await host.scheduler.yield();
+        else if (host.setImmediate) await new Promise<void>(resolve => host.setImmediate!(resolve));
         else await new Promise<void>(resolve => host.setTimeout(resolve, 0));
         this.guard();
         this.deadline = now() + 5;
@@ -131,6 +133,49 @@ async function sortPermutation(order: Uint32Array, compare: (a: number, b: numbe
     return order;
 }
 
+// Integer keys can use stable LSD passes. Process the least significant
+// column first. Equal keys retain the original order, including in reverse
+// directions. Any blank, text, fraction or wider value uses the full comparer.
+async function integerOrder(order: Uint32Array, keys: readonly { types: Uint8Array; numbers: Float64Array; descending?: boolean }[],
+    task: RangeTask): Promise<Uint32Array | undefined> {
+    const masks: number[] = [];
+    for (const { types, numbers } of keys) {
+        let mask = 0;
+        for (let i = 0; i < order.length; i++) {
+            if ((i & 16383) === 0) await task.checkpoint();
+            if (types[i] !== CellValueType.Number || numbers[i] !== (numbers[i]! | 0)) return;
+            mask |= numbers[i]! ^ numbers[0]!;
+        }
+        masks.push(mask);
+    }
+    let output: Uint32Array = new Uint32Array(order.length);
+    const counts = new Uint32Array(2048);
+    for (let k = keys.length - 1; k >= 0; k--) {
+        const { numbers, descending } = keys[k]!, sign = descending ? 0x7fffffff : 0x80000000;
+        for (let shift = 0; shift < 32; shift += 11) {
+            if (!(masks[k]! >>> shift & 2047)) continue;
+            counts.fill(0);
+            for (let i = 0; i < order.length; i++) {
+                if ((i & 16383) === 0) await task.checkpoint();
+                counts[(numbers[i]! ^ sign) >>> shift & 2047]!++;
+            }
+            let pos = 0;
+            for (let i = 0; i < counts.length; i++) {
+                const n = counts[i]!;
+                counts[i] = pos;
+                pos += n;
+            }
+            for (let i = 0; i < order.length; i++) {
+                if ((i & 16383) === 0) await task.checkpoint();
+                const index = order[i]!;
+                output[counts[(numbers[index]! ^ sign) >>> shift & 2047]!++] = index;
+            }
+            [order, output] = [output, order];
+        }
+    }
+    return order;
+}
+
 export interface SortColumn { readonly column: number; readonly descending?: boolean }
 export async function rowPermutation(store: ColumnarWorkbookStore, range: WorkbookV3Range, keys: readonly SortColumn[],
     stride: number, scan: TileScanner, task: RangeTask, locale: string): Promise<Uint32Array> {
@@ -183,6 +228,10 @@ export async function rowPermutation(store: ColumnarWorkbookStore, range: Workbo
                     }
                 }
             }
+        }
+        if (!ranks && cursor === unique.length && records >= 4096) {
+            const integers = await integerOrder(sorted, group, task);
+            if (integers) { sorted = integers; break; }
         }
         const comparisons = group.map(key => {
             const compare = createColumnarSortComparison(key.types, key.numbers, key.strings, store.strings, locale);

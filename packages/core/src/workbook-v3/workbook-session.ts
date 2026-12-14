@@ -19,7 +19,7 @@ import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./
 import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
 import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuery } from "./range-plan.js";
-import { WorkbookRangeJournal, isRange } from "./range-journal.js";
+import { WorkbookRangeJournal, SortSources, isRange } from "./range-journal.js";
 import type { Entry as RangeEntry } from "./range-journal.js";
 import type { ColumnarTile } from "./types.js";
 import { readTileCell, writeTileCell } from "./tile.js";
@@ -466,7 +466,7 @@ export class WorkbookKernelSession {
             this.formulas.recalculate([...changed.values()].map(value => ({ sheetId: value.sheetId, row: value.row, column: value.column })));
         }
     }
-    async ensureViewport(query: WorkbookViewport): Promise<void> {
+    private viewportIds(query: WorkbookViewport): string[] {
         const ids: string[] = [];
         for (let r = query.row >>> 8; r <= (query.row + Math.max(0, query.rows - 1)) >>> 8; r++)
             for (let c = query.column >>> 5; c <= (query.column + Math.max(0, query.columns - 1)) >>> 5; c++) {
@@ -474,7 +474,10 @@ export class WorkbookKernelSession {
                 if (this.manifest.chunkIndex[id] || this.journal.has(id))
                     ids.push(id);
             }
-        await this.ensureChunksLoaded(ids);
+        return ids;
+    }
+    async ensureViewport(query: WorkbookViewport): Promise<void> {
+        await this.ensureChunksLoaded(this.viewportIds(query));
     }
     /** Host-measured local font axes; no source mutation, revision or undo entry. */
     async setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx = 0): Promise<void> {
@@ -527,9 +530,30 @@ export class WorkbookKernelSession {
     async resolveAxisWindow(sheetId: string, scrollTopPx: number, scrollLeftPx: number, viewportWidthPx: number, viewportHeightPx: number): Promise<WorkbookAxisWindow> { this.check(); return this.engine.resolveAxisWindow(sheetId, scrollTopPx, scrollLeftPx, viewportWidthPx, viewportHeightPx); }
     async projectViewport(query: WorkbookViewport, signal?: KernelAbortSignal): Promise<WorkbookViewportFrame> {
         if (signal?.aborted) throw new DocumentError("OperationCancelled", "Viewport superseded.");
-        await this.ensureViewport(query);
+        const ids = this.viewportIds(query), revision = this.viewRevision, journal = this.journal;
+        const partial = new Map<string, ColumnarTile>();
+        const cold = query.rows < 256 ? ids.filter(id => journal.has(id) && !this.engine.tiles.has(id) && !this.loads.has(id)) : [];
+        if (cold.length && !this.filterState.record(query.sheetId)) {
+            for (const id of cold) {
+                const tile = await this.readRangeBase(id);
+                await journal.project(this.engine, id, tile, undefined, query);
+                // Formula registration and recalculation need a complete tile.
+                if (!tile.formulaAstIds) partial.set(id, tile);
+            }
+        }
+        await this.ensureChunksLoaded(ids.filter(id => !partial.has(id)));
+        if (revision !== this.viewRevision || journal !== this.journal) {
+            partial.clear();
+            await this.ensureViewport(query);
+        }
         if (signal?.aborted) throw new DocumentError("OperationCancelled", "Viewport superseded.");
-        return this.engine.projectViewport(query);
+        // No await between installing these private frame inputs and removing
+        // them. An editor, formula or export can only see fully loaded tiles.
+        for (const [id, tile] of partial) if (!this.engine.tiles.has(id)) this.engine.tiles.set(id, tile);
+        try { return this.engine.projectViewport(query); }
+        finally {
+            for (const [id, tile] of partial) if (this.engine.tiles.get(id) === tile) this.engine.tiles.delete(id);
+        }
     }
     /** Read columnar bases and formula results, including cells without an LWW edit. */
     async querySemanticSlice(query: Extract<SemanticSliceQuery, { targets: unknown }>): Promise<SemanticSliceResult> {
@@ -1785,8 +1809,11 @@ export class WorkbookKernelSession {
             if (read && !read.changed && read.dependencies.some(input => intersects(input, area))) read.changed = true;
         }
     }
-    private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[], task?: RangeTask): Promise<RangePublication> {
-        const sourceClock = this.clock, { journal, ids } = this.journal.stage(entries), areas = entries.map(item => item.data.range);
+    private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[], task?: RangeTask, sources?: SortSources): Promise<RangePublication> {
+        const sourceClock = this.clock, areas = entries.map(item => item.data.range);
+        const localToggle = entries.length === ops.length &&
+            entries.every(item => item.data.kind === "toggle" && item.op.opId.actor === this.options.actorId && item.op.clock > sourceClock);
+        const { journal, ids } = this.journal.stage(entries, sources, localToggle);
         const guard = task ?? new RangeTask(areas, undefined, () => this.check());
         await guard.checkpoint();
         const { targets, dependencies } = this.formulas.rangeInputs(areas);
@@ -1832,14 +1859,14 @@ export class WorkbookKernelSession {
             branchId: "main", actorKind: this.options.actorKind ?? "human",
             payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: plan as unknown as KernelValue } };
     }
-    private async commitRange(plan: RangePlan | readonly RangePlan[], task: RangeTask): Promise<void> {
+    private async commitRange(plan: RangePlan | readonly RangePlan[], task: RangeTask, sources?: SortSources): Promise<void> {
         const plans: readonly RangePlan[] = Array.isArray(plan) ? plan : [plan as RangePlan];
         for (;;) {
             task.guard();
             const source = this.journal, tentative = plans.map((item, index) => this.rangeOperation(item, index));
             const entries = tentative.map(op => source.prepare(this.engine, op));
             await task.checkpoint();
-            const publication = await this.preparePublication(entries, tentative, task);
+            const publication = await this.preparePublication(entries, tentative, task, sources);
             const committed = await this.mutate(async () => {
                 task.guard();
                 // Another disjoint range committed during staging. Rebuild
@@ -2165,10 +2192,17 @@ export class WorkbookKernelSession {
         const keys = typeof column === "number" ? [{ column, descending }] : column.map(key => ({ ...key }));
         const layout = resolveWorkbookSortLayout({ merges: workbookV3SheetMetadata(sheet).merges }, { from: area.from, to: area.to });
         return this.background([area], signal, async task => {
-            const order = await rowPermutation(this.engine, area, keys, layout.rowsPerRecord, this.scan, task, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN");
+            const sources = new SortSources(), scan = this.scan;
+            const capture: TileScanner = async function* (range, operation, start) {
+                for await (const slice of scan(range, operation, start)) {
+                    if (slice.tile) sources.capture(slice.id, slice.tile, area.to.column + 1);
+                    yield slice;
+                }
+            };
+            const order = await rowPermutation(this.engine, area, keys, layout.rowsPerRecord, capture, task, this.options.hostLocale ?? this.engine.shared.locale ?? "zh-CN");
             task.guard();
             if (order.some((row, i) => row !== area.from.row + i))
-                await this.commitRange({ kind: "sort", range: area, rows: encodeWords(order) }, task);
+                await this.commitRange({ kind: "sort", range: area, rows: encodeWords(order) }, task, sources);
         });
     }
     async copyRangeCells(range: WorkbookV3Range): Promise<readonly WorkbookV3Cell[]> {
