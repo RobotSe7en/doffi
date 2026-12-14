@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useReducer, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 
@@ -40,34 +40,56 @@ function text(node: FragmentNode): string {
     .map((c) => (typeof c === "string" ? c : text(c)))
     .join("");
 }
+// Compare just this page's current inputs. A prefix reflow can change the
+// local page within a chunk even if that chunk was never edited.
+function previewSource(r: WordWorkbenchRuntime, index: number, dirty: ReadonlyMap<string, number>) {
+  const view = r.editor.canvas, { layout, measurePool: pool } = view;
+  const { themeCss, word: { metadata } } = r.editor.session.getStyles();
+  const page = layout.page(index);
+  return {
+    view, layout, pool, index, themeCss, theme: metadata.word?.theme,
+    setup: metadata.sections[page.sectionIndex]?.pageSetup ?? metadata.pageSetup,
+    slices: page.chunkSlices.map(slice => ({
+      ...slice, local: index - layout.firstPageForChunk(slice.chunkId),
+      dirty: dirty.get(slice.chunkId), measured: layout.getChunk(slice.chunkId),
+    })),
+  };
+}
+type Source = ReturnType<typeof previewSource>;
+function sameSource(a: Source, b: Source): boolean {
+  return a.layout === b.layout && a.pool === b.pool && a.index === b.index &&
+    a.themeCss === b.themeCss && a.theme === b.theme && a.setup === b.setup &&
+    a.slices.length === b.slices.length && a.slices.every((part, i) => {
+      const next = b.slices[i]!;
+      return part.chunkId === next.chunkId && part.local === next.local &&
+        part.offsetPx === next.offsetPx && part.topPx === next.topPx && part.heightPx === next.heightPx &&
+        part.dirty === next.dirty && part.measured === next.measured;
+    });
+}
+
 /** Paint a reduced page from the same measured fragments as the live
  * viewport. No duplicate editing surfaces, asset requests or page DOM. */
-function PagePreview({
+const PagePreview = memo(function PagePreview({
   runtime: r,
-  index,
-  revision,
-}: {
-  readonly runtime: WordWorkbenchRuntime;
-  readonly index: number;
-  readonly revision: number;
-}): ReactElement {
+  source,
+  measured,
+}: Props & { readonly source: Source; readonly measured: () => void }): ReactElement {
   const ref = useRef<HTMLCanvasElement>(null);
-  const view = r.editor.canvas,
-    layout = view.layout,
-    pool = view.measurePool;
+  const { view, layout, pool, index } = source;
   useEffect(() => {
     const target = ref.current;
     if (!target || index >= layout.pageCount()) return;
     let cancelled = false;
     const paint = async () => {
-      const band = layout.page(index);
-      for (const part of band.chunkSlices) {
+      const version = layout.version;
+      for (const part of source.slices) {
         if (cancelled) return;
-        if (!pool.get(part.chunkId))
-          await pool.request(part.chunkId, "background");
+        // request also checks whether the preceding chunk moved the inset.
+        await pool.request(part.chunkId, "background");
       }
-      if (cancelled || layout !== view.layout || index >= layout.pageCount())
-        return;
+      if (cancelled || layout !== view.layout) return;
+      if (version !== layout.version) measured();
+      if (index >= layout.pageCount()) return;
       const page = layout.page(index),
         scale = Math.min(118 / page.rect.width, 142 / page.rect.height);
       target.width = Math.round(page.rect.width * scale * 2);
@@ -124,31 +146,20 @@ function PagePreview({
     return () => {
       cancelled = true;
     };
-  }, [view, layout, pool, index, revision]);
-  return (
-    <button
-      type="button"
-      className="wb-word-page-preview"
-      aria-label={"转到第 " + (index + 1) + " 页"}
-      aria-current={r.state.pageIndex === index ? "page" : undefined}
-      style={{ top: index * step, height: step }}
-      onClick={() =>
-        void r
-          .run(() => view.jumpToPage(index), false, false)
-          .catch((e) => r.report(e))
-      }
-    >
-      <canvas ref={ref} aria-hidden="true" />
-      <span>{index + 1}</span>
-    </button>
-  );
-}
+  }, [source, measured, r]);
+  return <canvas ref={ref} aria-hidden="true" />;
+}, (a, b) => a.runtime === b.runtime && sameSource(a.source, b.source));
 
 export function WordPageList({ runtime: r }: Props): ReactElement {
   const ref = useRef<HTMLDivElement>(null);
-  const count = r.state.pageCount;
-  const [revision, changed] = useState(0);
-  useEffect(() => r.editor.session.subscribe(() => changed((v) => v + 1)), [r]);
+  const view = r.editor.canvas, count = view.layout.pageCount();
+  const [, measured] = useReducer((n: number) => n + 1, 0);
+  const dirty = useRef(new Map<string, number>());
+  // The editor refreshes the workbench after invalidating its measurement
+  // pool. Remember only changed owners here, including offscreen previews.
+  useEffect(() => r.editor.session.subscribe(ids => {
+    for (const id of ids) dirty.current.set(id, (dirty.current.get(id) ?? 0) + 1);
+  }), [r]);
   const [window, setWindow] = useState({
     start: Math.max(0, r.state.pageIndex - 1),
     length: 5,
@@ -187,14 +198,27 @@ export function WordPageList({ runtime: r }: Props): ReactElement {
           {
             length: Math.max(0, Math.min(count - window.start, window.length)),
           },
-          (_, i) => (
-            <PagePreview
-              key={window.start + i}
-              runtime={r}
-              index={window.start + i}
-              revision={revision}
-            />
-          ),
+          (_, i) => {
+            const index = window.start + i;
+            return (
+              <button
+                key={index}
+                type="button"
+                className="wb-word-page-preview"
+                aria-label={"转到第 " + (index + 1) + " 页"}
+                aria-current={r.state.pageIndex === index ? "page" : undefined}
+                style={{ top: index * step, height: step }}
+                onClick={() =>
+                  void r
+                    .run(() => view.jumpToPage(index), false, false)
+                    .catch((e) => r.report(e))
+                }
+              >
+                <PagePreview runtime={r} source={previewSource(r, index, dirty.current)} measured={measured} />
+                <span>{index + 1}</span>
+              </button>
+            );
+          },
         )}
       </div>
     </div>

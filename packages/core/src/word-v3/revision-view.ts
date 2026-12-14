@@ -1,5 +1,8 @@
 import type { WordRevision } from "../contracts/word-revision.js";
 import type { WordChunkView, WordNodeView, WordInlineRun, WordSourceElement } from "./types.js";
+import type { KernelValue } from "../kernel/types.js";
+import { wordCssProperties } from "./chunk-model.js";
+import { wordCssMarks } from "./mark-css.js";
 import { reviewWordTableStructures } from "./table-review.js";
 
 export type WordRevisionDisplay = "all" | "simple" | "none" | "original";
@@ -24,6 +27,41 @@ function priorAttributes(attributes: Readonly<Record<string, string>>, before: N
       .filter(Boolean)
       .join(";");
   return out;
+}
+
+function cssMarks(css: Readonly<Record<string, string>>): Record<string, KernelValue> {
+  const marks = { ...wordCssMarks(css) };
+  if (css["font-weight"] !== undefined) marks.bold = /bold|^[6-9]00$/.test(css["font-weight"]);
+  if (css["font-style"] !== undefined) marks.italic = css["font-style"] === "italic";
+  for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
+    const font = css["--word-font-" + role];
+    if (font !== undefined) marks[role] = font;
+  }
+  const line = css["text-decoration-line"];
+  if (line !== undefined) {
+    // Native underline and strike share a CSS line. Only restore the
+    // families recorded by this change, or both for a plain CSS line.
+    const underline = marks.underlineStyle !== undefined, strike = marks.dstrike !== undefined;
+    if (underline || !strike) marks.underline = line.includes("underline");
+    if (strike || !underline) marks.strike = !marks.dstrike && line.includes("line-through");
+  }
+  return marks;
+}
+
+/** A native style attribute replaces its old declarations, while a property
+ * patch changes only named keys. Projection and reject use the same scope. */
+export function priorRunMarks(before: NonNullable<WordRevision["before"]>, current: WordSourceElement) {
+  const attrs = before.attributes;
+  const marks = cssMarks({ ...wordCssProperties(attrs?.style ?? ""), ...before.properties });
+  if (attrs?.style !== undefined) {
+    const now = cssMarks(wordCssProperties(current.attributes.style ?? ""));
+    for (const key of Object.keys(now)) {
+      if (marks[key] === undefined) marks[key] = null;
+      else if (marks[key] === now[key]) delete marks[key];
+    }
+  }
+  if (attrs?.lang !== undefined && attrs.lang !== (current.attributes.lang ?? null)) marks.langVal = attrs.lang;
+  return marks;
 }
 
 const cached = new WeakMap<WordChunkView, {mode: WordRevisionDisplay; value: WordChunkView}>();
@@ -113,7 +151,7 @@ export function projectWordRevisionView(view: WordChunkView, mode: WordRevisionD
     let changed = markup.has(node.nodeId),
       hasHidden = false;
     const run = (item: WordInlineRun): WordInlineRun[] => {
-      let restored = false;
+      let restored: Record<string, KernelValue> | undefined;
       const path: WordSourceElement[] = [];
       for (const element of item.path) {
         const id = element.attributes["data-node-id"];
@@ -128,7 +166,11 @@ export function projectWordRevisionView(view: WordChunkView, mode: WordRevisionD
         }
         const before = formats.get(id);
         if (before) {
-          restored = true;
+          restored ??= { ...item.marks };
+          for (const [key, value] of Object.entries(priorRunMarks(before, element))) {
+            if (value === null) delete restored[key];
+            else restored[key] = value;
+          }
           path.push({
             ...element,
             tagName: before.tagName ?? element.tagName,
@@ -142,7 +184,7 @@ export function projectWordRevisionView(view: WordChunkView, mode: WordRevisionD
         return [];
       }
       if (path.length === item.path.length && !restored) return [item];
-      return [{ ...item, path, ...(restored ? { marks: {} } : {}) }];
+      return [{ ...item, path, marks: restored ?? item.marks }];
     };
     const projected = node.runs?.flatMap(run);
     const children = projectSiblings(node.children);

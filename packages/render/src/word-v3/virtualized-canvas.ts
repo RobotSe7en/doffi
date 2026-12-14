@@ -4,7 +4,7 @@ import type { WordRevisionDisplay, WordChunkView, WordKernelSession } from "@dof
 import type { FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
 import { wordPageSetup } from "../word-grid.js";
-import { WordLayoutIndex, wordPx } from "./layout-index.js";
+import { WordLayoutIndex, wordPx, type WordChunkSlice } from "./layout-index.js";
 import { OffscreenMeasurePool } from "./measure-pool.js";
 import type { WordMeasuredChunk, WordPageFragment } from "./measure-pool.js";
 import { WORD_V3_CSS, WordPagePainter } from "./page-dom.js";
@@ -26,7 +26,7 @@ export interface VirtualizedWordCanvasOptions {
   readonly onLayoutChange?: () => void;
   readonly background?: boolean;
 }
-interface Mounted { page: WordPaintedPage; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
+interface Mounted { page: WordPaintedPage; slices: readonly WordChunkSlice[]; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
 interface Pin { readonly chunkId?: string; readonly nodeId?: string; readonly pageIndex?: number; readonly start?: number; readonly end?: number }
 /** The scroll extent is data. Only page fragments inside the bidirectional
  * window (plus explicit pins) become live DOM. The measurement pool is a sibling
@@ -149,9 +149,10 @@ export class VirtualizedWordCanvas {
     this.currentPool = this.createMeasurePool();
     this.releaseReadPins = session.protectReadChunks?.(() => {
       const retained = this.measurePool.protectedSources();
-      for (const id of this.retainedChunks()) retained.add(id);
-      for (const { page } of this.mounted.values()) for (const chunk of page.element.querySelectorAll<HTMLElement>("[data-word-chunk-id]"))
-        retained.add(chunk.dataset.wordChunkId!);
+      // Keep the actual painted band as well as the incoming one. During
+      // reflow a pinned surface can still belong to the previous layout.
+      for (const id of this.retainedChunks(this.wanted(false))) retained.add(id);
+      for (const { slices } of this.mounted.values()) for (const slice of slices) retained.add(slice.chunkId);
       return retained;
     }) ?? (() => {});
     this.painter = new WordPagePainter(session, this.layout, this.measurePool, options.fonts);
@@ -308,7 +309,7 @@ export class VirtualizedWordCanvas {
     }
     return false;
   }
-  private wanted(): Set<number> {
+  private wanted(checkMounted = true): Set<number> {
     const window = this.window(), wanted = new Set<number>();
     const first = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale) : window.startPage;
     const last = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification) : window.endPage;
@@ -321,7 +322,7 @@ export class VirtualizedWordCanvas {
         for (let i = from; i <= to; i++) wanted.add(i);
       } else for (let i = pin.start!; i <= pin.end!; i++) wanted.add(i);
     }
-    for (const [index, mounted] of this.mounted) if (this.protectedPage(index, mounted)) wanted.add(index);
+    if (checkMounted) for (const [index, mounted] of this.mounted) if (this.protectedPage(index, mounted)) wanted.add(index);
     return wanted;
   }
   private retainedChunks(wanted: ReadonlySet<number> = this.wanted()): Set<string> {
@@ -402,6 +403,7 @@ export class VirtualizedWordCanvas {
               (fragments.length !== protectedMount.fragments.length || fragments.some((f,j)=> f !== protectedMount.fragments[j]))) {
             const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.refinePinnedFlow(surface, band, available)) {
+              protectedMount.slices = band.chunkSlices;
               protectedMount.fragments = fragments;
               // After the input lease ends repaint from the canonical flow.
               protectedMount.signature = "";
@@ -411,6 +413,7 @@ export class VirtualizedWordCanvas {
           } else if (fragments.length > protectedMount.fragments.length && protectedMount.fragments.every((f, j) => f === fragments[j])) {
             const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.appendFragments(protectedMount.page, band, fragments.slice(protectedMount.fragments.length), available)) {
+              protectedMount.slices = band.chunkSlices;
               protectedMount.fragments = fragments;
               pageNodes = surface.querySelectorAll("*").length;
               void protectedMount.page.activate().catch(error => this.error(error));
@@ -449,7 +452,7 @@ export class VirtualizedWordCanvas {
             const surface = mounted.page.element; mounted.page.dispose(false); page.reuseSurface(surface); this.mountedNodeCount -= mounted.nodeCount;
           } else this.stage.append(page.element);
           this.scalePage(page.element); this.mountedNodeCount += nodeCount;
-          mounted = { page, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
+          mounted = { page, slices: band.chunkSlices, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
           void page.activate().catch(error => this.error(error));
         } else await this.painter.fields(mounted.page.element, band);
         mounted.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";

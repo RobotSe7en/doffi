@@ -49,6 +49,34 @@ class Port implements KernelMessageEndpoint {
   }
 }
 describe("Word v3 chunk session", () => {
+  it.each(["changed", "registered"])("rehydrates a chunk when a reader is %s during worker release", async kind => {
+    const target = await store(plan(3, 1)), id = "s0.c1";
+    const session = createWordKernelSession({ actorId: "reader", store: target, clientOptions: { inlineFallback: true } });
+    const release = session.client.releaseChunk.bind(session.client);
+    let owner = new Set<string>();
+    const collect = () => new Set(owner);
+    let unpin = kind === "changed" ? session.protectReadChunks(collect) : undefined;
+    try {
+      await session.open();
+      await session.ensureChunksLoaded([id, "s0.c2"]);
+      const read = vi.spyOn(target, "readChunk");
+      vi.spyOn(session.client, "releaseChunk").mockImplementationOnce(async chunk => {
+        const dropped = await release(chunk);
+        expect(dropped).toBe(true);
+        owner = new Set([chunk]);
+        if (kind === "registered") unpin = session.protectReadChunks(collect);
+        return dropped;
+      });
+      expect(await session.releaseReadChunks([id, "s0.c2"])).toEqual(["s0.c2"]);
+      expect(read.mock.calls).toEqual([[id]]);
+      expect(session.loadedChunkIds).toEqual(["s0.c0", id]);
+      await session.insertText("p1", 0, "新");
+      expect(session.getChunk(id)?.nodes.get("p1")?.text).toBe("新中文ABC𠀀-1");
+    } finally {
+      unpin?.();
+      await session.dispose();
+    }
+  });
   it("opens 100 chunks / 2,000 page blocks without cold chunks or media", async () => {
     const target = await store(plan(2000, 20)), read = vi.spyOn(target, "readChunk"), media = vi.spyOn(target, "readRange"), session = createWordKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } }), start = performance.now();
     await session.open();

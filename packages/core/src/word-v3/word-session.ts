@@ -49,6 +49,7 @@ import { itemKey } from "../kernel/fugue-text.js";
 import { expandWordRevisionGroups } from "../word-revision-groups.js";
 import type { WordMetadata } from "../contracts/word.js";
 import type { WordRevision } from "../contracts/word-revision.js";
+import { priorRunMarks } from "./revision-view.js";
 import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
 import { isWordDirectoryField, wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
@@ -384,7 +385,7 @@ export class WordKernelSession {
   private readonly chunkOrder = new Map<string, number>();
   private readonly definitionRecords = new Map<string, readonly WordRecord[]>();
   private readonly layoutVersions = new WordLayoutVersions();
-  private readonly readPins = new Set<() => ReadonlySet<string>>();
+  private readonly readPins = new Map<() => ReadonlySet<string>, (id: string) => boolean>();
   private readonly reviewSources = new Set<string>();
   private readonly releasing = new Map<string, Promise<boolean>>();
   private releaseCandidates: Set<string> | undefined;
@@ -574,8 +575,8 @@ export class WordKernelSession {
   }
   /** Viewports and editors own their live endpoints. A concurrent scan never
    * releases an input surface or an in-flight measurement. */
-  protectReadChunks(collect: () => ReadonlySet<string>): () => void {
-    this.readPins.add(collect);
+  protectReadChunks(collect: () => ReadonlySet<string>, isPinned = (id: string) => collect().has(id)): () => void {
+    this.readPins.set(collect, isPinned);
     return () => { this.readPins.delete(collect); };
   }
   /** Drop only unchanged snapshots. Kernel owns the authoritative dirty,
@@ -585,9 +586,13 @@ export class WordKernelSession {
     return this.enqueue(async () => {
       if (this.disposed || !this.client.releaseChunk || !ids.length) return [];
       const released: string[] = [], definition = this.definitionChunk();
-      // One viewport and dependency snapshot per batch. New reads after
-      // the snapshot cancel their own candidate, even across worker awaits.
-      const held = Array.from(this.readPins, collect => collect());
+      // Snapshot the initial exclusions once, then check live owners again
+      // after each asynchronous release, including newly registered readers.
+      const held = Array.from(this.readPins.keys(), collect => collect());
+      const reclaimed = (id: string): boolean => {
+        for (const isPinned of this.readPins.values()) if (isPinned(id)) return true;
+        return false;
+      };
       const candidates = this.releaseCandidates = new Set(ids);
       try {
         for (const id of candidates) {
@@ -601,7 +606,7 @@ export class WordKernelSession {
           }
           const release = this.client.releaseChunk(id).then(async dropped => {
             if (!dropped) return false;
-            if (!candidates.has(id) || held.some(set => set.has(id))) {
+            if (!candidates.has(id) || reclaimed(id)) {
               // A synchronous caret capture may take ownership while the
               // worker is returning the lease. Keep its projection visible
               // until the clean source is back in the worker.
@@ -1363,12 +1368,30 @@ export class WordKernelSession {
       if (values.strike !== undefined && values.strike !== null && typeof values.strike !== "boolean") fail("Invalid strike mark.");
       if (values.background !== undefined && values.background !== null && (typeof values.background !== "string" || !isValidCssPropertyValue("background-color", values.background) || /[;{}!]|var\(/i.test(values.background))) fail("Invalid highlight color.");
       validateWordFormat(values);
-      const normalized = { ...authoredShadow(values), ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
+      const normalized: WordFormat = { ...authoredShadow(values), ...(values.dstrike === true ? { strike: false } : {}), ...(values.strike === true ? { dstrike: false } : {}), ...(values.fontVariant === "small-caps" ? { textTransform: "none" } : {}), ...(values.textTransform === "uppercase" ? { fontVariant: "normal" } : {}) };
       const parts = [];
       for (const range of ranges) parts.push(...await this.textParts(range.target, range.from, range.to));
       for (const part of parts) {
-        if(this.tracking&&part.to>part.from){const run=part.node.runs?.find(run=>run.from<=part.from&&run.to>part.from),before=Object.fromEntries(wordMarkCssEntries({...run?.sourceMarks,...run?.marks}));this.wrapOrigin(tx,part,this.revision(tx,part.chunkId,"format",{property:"run",before:{properties:before}}));}
-        this.markFormatted(tx, part, normalized as WordFormat);
+        if (this.tracking && part.to > part.from) {
+          const run = part.node.runs?.find(run => run.from <= part.from && run.to > part.from);
+          const current = { ...run?.sourceMarks, ...run?.marks };
+          const keys = new Set(Object.keys(underlineFormat(normalized, current)));
+          // A run revision owns only these overrides. An absent mark still
+          // needs a before value when first applying e.g. bold to plain text.
+          const defaults = this.paragraphDefaults(part.chunkId, part.node);
+          if (keys.has("underline")) keys.add("underlineStyle");
+          if (keys.has("strike") || keys.has("dstrike")) { keys.add("strike"); keys.add("dstrike"); }
+          const prior: Record<string, KernelValue> = {};
+          for (const key of keys) prior[key] = current[key] ?? defaults[key] ?? null;
+          if (keys.has("underline") && !prior.underlineStyle) prior.underlineStyle = prior.underline ? "single" : "none";
+          const properties = Object.fromEntries(wordMarkCssEntries(prior));
+          if (!keys.has("underline") && !keys.has("strike")) {
+            delete properties["text-decoration-line"];
+            delete properties["--office-font-decoration-reset"];
+          }
+          this.wrapOrigin(tx, part, this.revision(tx, part.chunkId, "format", { property: "run", before: { properties } }));
+        }
+        this.markFormatted(tx, part, normalized);
       }
     }, options);
   }
@@ -3668,12 +3691,12 @@ export class WordKernelSession {
                     attributes.style = Object.entries(css).map(([name, value]) => `${name}:${value}`).join(";");
                     return { ...path, tagName: before.tagName ?? path.tagName, attributes };
                   }) }));
-                if (origins.some(origin => origin.path.some(path => path.attributes["data-node-id"] === revision.nodeId))) {
+                const element = origins.flatMap(origin => origin.path).find(path => path.attributes["data-node-id"] === revision.nodeId);
+                if (element) {
                   const replacement = changed.flatMap(origin => origin.path).find(path => path.attributes["data-node-id"] === revision.nodeId);
                   if (replacement)
                     tx.set(chunkId, root, `inline-format:${revision.nodeId}`, replacement);
-                  const css = { ...wordCssProperties(before.attributes?.style ?? ""), ...before.properties };
-                  const values: WordFormat = { ...Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink").map(key=>[key,null])),...wordCssMarks(css), bold: /bold|^[6-9]00$/.test(css["font-weight"] ?? ""), italic: css["font-style"] === "italic", underline: (css["text-decoration-line"] ?? "").includes("underline"), strike: (css["text-decoration-line"] ?? "").includes("line-through"), background: css["background-color"] ?? "transparent", color: css.color ?? null, fontSize: css["font-size"] ?? null, ascii: css["--word-font-ascii"] ?? null, hAnsi: css["--word-font-hAnsi"] ?? null, eastAsia: css["--word-font-eastAsia"] ?? null, cs: css["--word-font-cs"] ?? null };
+                  const values = priorRunMarks(before, element);
                   for (const origin of origins.filter(o => o.path.some(p => p.attributes["data-node-id"] === revision.nodeId))) {
                     const range = loaded.index.range(origin.start, origin.end);
                     if (range)

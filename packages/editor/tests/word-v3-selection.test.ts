@@ -103,12 +103,14 @@ it("protects just the unmounted anchor and focus through batched projection evic
   const { session } = await setup(100), selection = new WordV3Selection(session);
   const ids = Array.from({ length: 99 }, (_, i) => "s0.c" + (i + 1));
   await session.ensureChunksLoaded(ids);
-  const collect = vi.fn(() => new Set(["s0.c10"])), off = session.protectReadChunks(collect);
+  const pinned = new Set(["s0.c10"]), collect = vi.fn(() => new Set(pinned));
+  const live = vi.fn((id: string) => pinned.has(id)), off = session.protectReadChunks(collect, live);
   try {
     const point = (i: number) => ({ chunkId: "s0.c" + i, nodeId: "p" + i, offset: 2 });
     selection.set(point(98), point(3));
     const released = await session.releaseReadChunks(ids);
     expect(collect).toHaveBeenCalledTimes(1);
+    expect(live.mock.calls.map(([id]) => id)).toEqual(released);
     expect(released).toHaveLength(96);
     expect(session.loadedChunkIds).toEqual(["s0.c0", "s0.c3", "s0.c10", "s0.c98"]);
     expect(selection.ordered()).toMatchObject([point(3), point(98)]);
