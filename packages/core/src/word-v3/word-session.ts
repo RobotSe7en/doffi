@@ -722,9 +722,16 @@ export class WordKernelSession {
       .map(([id, values]) => ({ chunkId: id, records: values }));
     const before=this.styles.word.metadata.word;
     const styles = overlayWordDefinitions(this.baseStyles, this.styles, inputs);
-    if (this.dirtySnapshotChunks.has(chunkId)) this.definitionsDirty = true;
+    const edited = this.dirtySnapshotChunks.has(chunkId);
+    if (edited) this.definitionsDirty = true;
     if (styles !== this.styles) {
-      this.stylesDirty = true;
+      // Imported tab stops live in their paragraph's snapshot. Adding these
+      // entries to the live projection on first read is not a shared edit.
+      const scopedTabs = !edited && !previous && records.length > 0 &&
+        records.every(record => record.field === "tabs" && record.versionClock === undefined) &&
+        styles.word.metadata.word?.tabs.length === (before?.tabs.length ?? 0) + records.length &&
+        styles.themeCss === this.styles.themeCss && styles.word.assets === this.styles.word.assets;
+      if (!scopedTabs) this.stylesDirty = true;
       this.styles = styles;
     }
     const next=this.styles.word.metadata.word;

@@ -742,3 +742,36 @@ it("persists a direct Agent run's routing even for a text-only edit and reverts 
     await reviewer.flush();
   } finally { await reviewer.dispose(); }
 });
+
+it("hydrates imported paragraph tab stops without shared writes and persists explicit tab edits", async () => {
+  const stops = [{ position: 72, alignment: "right", leader: "dot" }];
+  const tabs = [{ paragraphNodeId: "p0", defaultInterval: 36, stops: [] }, { paragraphNodeId: "p1", defaultInterval: 48, stops }];
+  const { session, store: target, plan } = await dailyWord('<p data-node-id="p0">甲</p><p data-node-id="p1">乙</p>', 1, files => {
+    const metadata = JSON.parse(decodeText(files.get("metadata.json")!));
+    metadata.word.tabs = tabs;
+    files.set("metadata.json", encode(JSON.stringify(metadata)));
+  });
+  try {
+    expect(plan.styles.word.metadata.word!.tabs).toEqual([]);
+    const styles = vi.spyOn(target, "writeStyles"), manifest = vi.spyOn(target, "writeManifest");
+    const commit = vi.spyOn(target, "commitChunkSnapshot");
+    expect(session.getStyles().word.metadata.word!.tabs).toEqual(tabs.slice(0, 1));
+    await session.flush();
+    await session.ensureChunksLoaded(["s0.c1"]);
+    expect(session.getStyles().word.metadata.word!.tabs).toEqual(tabs);
+    await session.flush();
+    expect(commit).not.toHaveBeenCalled();
+    await session.insertText("p1", 1, "正文");
+    await session.flush();
+    expect(commit.mock.calls.map(([id]) => id)).toEqual(["s0.c1"]);
+    expect(styles).not.toHaveBeenCalled();
+    expect(manifest).not.toHaveBeenCalled();
+    await session.setParagraphTabStops("p1", { defaultInterval: 54, stops: [] });
+    await session.flush();
+    expect(styles).toHaveBeenCalledOnce();
+    const saved = await target.readStyles();
+    expect(readWordStyles(saved.tokens, saved.themeCss).word.metadata.word!.tabs).toEqual([
+      tabs[0], { paragraphNodeId: "p1", defaultInterval: 54, stops: [] },
+    ]);
+  } finally { await session.dispose(); }
+});
