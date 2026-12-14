@@ -39,6 +39,7 @@ export class WordV3Input {
   private pendingPlainTextPasteUntil = 0;
   private suspendedNative: NativeEndpoints | undefined;
   private pendingSelection: PendingSelection | undefined;
+  private inputPoint: WordV3Point | undefined;
   private rememberNative(native: Selection | null): void {
     this.suspendedNative = native ? { anchorNode: native.anchorNode, anchorOffset: native.anchorOffset, focusNode: native.focusNode, focusOffset: native.focusOffset } : undefined;
   }
@@ -49,6 +50,7 @@ export class WordV3Input {
       this.selectionSuspensions--;
       if (!this.selectionSuspensions) {
         this.suspendedNative = undefined;
+        this.inputPoint = undefined;
         if (this.pendingSelection) this.applyPending(this.pendingSelection);
       }
     };
@@ -132,6 +134,25 @@ export class WordV3Input {
     else native.removeAllRanges();
     if (this.selectionSuspensions) this.rememberNative(native);
   }
+  /** Only the current committed input can scroll a mounted caret. Undo, remote
+   * edits, large logical selections and later paints have no input point. */
+  revealInputCaret(point: WordV3Point, boundary: { node: Node; offset: number }): boolean {
+    const typed = this.inputPoint;
+    if (!typed || this.composing || typed.nodeId !== point.nodeId || typed.chunkId !== point.chunkId || typed.offset !== point.offset) return false;
+    const { stage, element } = this.host.canvas;
+    const caret = stage.ownerDocument.createRange();
+    caret.setStart(boundary.node, boundary.offset); caret.collapse(true);
+    // A run styled as display:contents has no box. The native caret does.
+    const rect = caret.getBoundingClientRect(), box = element.getBoundingClientRect();
+    if (!rect.height) return false;
+    const top = box.top + element.clientTop, bottom = top + element.clientHeight;
+    const left = box.left + element.clientLeft, right = left + element.clientWidth;
+    const dy = rect.top < top ? rect.top - top - rect.height : rect.bottom > bottom ? rect.bottom - bottom + rect.height : 0;
+    const dx = rect.left < left ? rect.left - left - rect.height : rect.right > right ? rect.right - right + rect.height : 0;
+    if (dy) element.scrollTop += dy;
+    if (dx) element.scrollLeft += dx;
+    return !!(dx || dy);
+  }
   private nativeSegment(): NativeSegment | undefined {
     this.capture();
     if (this.pendingSelection) this.applyPending(this.pendingSelection);
@@ -180,6 +201,7 @@ export class WordV3Input {
     const format = this.host.typingFormat;
     await this.host.session.replaceText(segment.point, segment.from + left, segment.to - right, after.slice(left, after.length - right), format ? { format } : {});
     const point = { ...segment.point, offset: segment.from + after.length - right }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
+    if (!this.composing) this.inputPoint = point;
   }
   private input(): void {
     if (!this.host.editable || this.composing) return;
@@ -212,12 +234,14 @@ export class WordV3Input {
     else await this.host.selection.replace(text);
     const node = this.host.session.getChunk(from.chunkId)?.nodes.get(from.nodeId);
     const point = { ...from, offset: Math.min(from.offset + text.length, node ? wordParagraphContentEnd(node) : from.offset + text.length) }; this.host.selection.set(point); if (format) this.host.advanceTyping?.(point);
+    if (text) this.inputPoint = point;
   }
   private async split(): Promise<void> {
     const ordered = this.host.selection.ordered(); if (!ordered) return;
     if (this.host.selection.compare(ordered[0], ordered[1])) await this.host.selection.delete();
     const format = this.host.typingFormat, point = this.host.selection.range!.focus, id = await this.host.session.splitParagraph(point, point.offset);
     const next = { chunkId: point.chunkId, nodeId: id, offset: 0 }; this.host.selection.set(next); if (format) this.host.advanceTyping?.(next);
+    this.inputPoint = next;
     this.host.pins.release("focus");
   }
   private async adjacent(point: WordV3Point, backward: boolean): Promise<WordV3Point | undefined> {
