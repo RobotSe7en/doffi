@@ -2,6 +2,8 @@ import { itemKey } from "../kernel/fugue-text.js";
 import { drawingEntry } from "./drawing-directory.js";
 import { wordCssMarks, wordNativeMarkProperties } from "./mark-css.js";
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
+import { htmlTextContent } from "../internal/html-utils.js";
+import { contentSource } from "../document/model-source.js";
 import { parse as parseCss, generate } from "css-tree";
 import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ItemId, KernelChunkSnapshot, KernelMarkKey, KernelValue, OpEnvelope } from "../kernel/types.js";
@@ -96,14 +98,19 @@ function embedKind(node: Tree.Element): WordEmbed["kind"] | undefined {
     return "native-inline";
   return undefined;
 }
-export function createWordChunkPlan(model: ContentDocumentModel, options: WordChunkModelOptions = {}): WordChunkPlan {
+type WordChunkStream = Omit<WordChunkPlan, "snapshots"> & { readonly snapshots: Iterable<KernelChunkSnapshot> };
+/** Native import consumes each snapshot once, with storage backpressure. */
+export function createWordChunkPlan(model: ContentDocumentModel, options: WordChunkModelOptions, stream: true): WordChunkStream;
+export function createWordChunkPlan(model: ContentDocumentModel, options?: WordChunkModelOptions): WordChunkPlan;
+export function createWordChunkPlan(model: ContentDocumentModel, options: WordChunkModelOptions = {}, stream = false): WordChunkStream {
   const snapshot = model.snapshot();
   if (snapshot.manifest.kind !== "document")
     throw new DocumentError("UnsupportedFormat", "Word chunks require a document model.");
   const blocksPerChunk = options.blocksPerChunk ?? DEFAULT_WORD_BLOCKS_PER_CHUNK, rowLimit = options.tableRowsPerChunk ?? blocksPerChunk;
   if (![blocksPerChunk, rowLimit].every(value => Number.isSafeInteger(value) && value > 0))
     throw new DocumentError("InvalidOperation", "Word chunk capacities must be positive integers.");
-  const metadata = snapshot.metadata as DeepReadonly<WordDocumentMetadata>, tree = parse(snapshot.html), nodes = new Map<string, Tree.Element>();
+  const metadata = snapshot.metadata as DeepReadonly<WordDocumentMetadata>, tree = contentSource(model)?.html.cloneTree?.() ?? parse(snapshot.html), nodes = new Map<string, Tree.Element>();
+  if (stream) contentSource(model)?.html.releaseTree?.();
   const sourceOrder = new WeakMap<Tree.Node, number>(), subtreeEnds = new Map<string, number>(); let nextSourceOrder = 0;
   const visit = (node: Tree.Node): void => {
     sourceOrder.set(node, nextSourceOrder++);
@@ -254,15 +261,30 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     return { kind: "text", text: "value" in node ? String(node.value) : "" };
   };
   const htmlRoot = tree.childNodes.find(n => element(n) && n.tagName === "html")!;
-  const drawingItems = new Map<string,string>();
-  const shell = sourceNode(htmlRoot), kernels = new Map<string, ReturnType<typeof createDocumentKernel>>(), originsByNode = new Map<string, {
-    chunkId: string;
-    paragraphId: string;
-    from: number;
-    to: number;
-    sourceFrom: number;
-    sourceTo: number;
-  }[]>(), snapshots: KernelChunkSnapshot[] = [], outline: WordChunkPlan["manifest"]["outline"][number][] = [];
+  const anonymousTitle = (node: Tree.Node): string => {
+    if (element(node)) return embedKind(node) ? "" : node.childNodes.map(anonymousTitle).join("");
+    return "value" in node ? String(node.value) : "";
+  };
+  const shell = sourceNode(htmlRoot), outline: WordChunkPlan["manifest"]["outline"][number][] = [];
+  // Establish cross-chunk ownership before allocating any kernel. Mirror the
+  // paragraph/opaque boundaries of build and flatten, including nested stories.
+  for (const descriptor of descriptors) {
+    let serial = 0;
+    const index = (node: Tree.Element, inline: boolean): void => {
+      const sourceId = id(node), story = sourceId && storyRoots.get(sourceId);
+      if (!inline && story && story !== descriptor.chunkId) return;
+      const nodeId = sourceId ?? (inline ? undefined : `${descriptor.chunkId}.anonymous.${serial++}`);
+      if (nodeId) nodeChunks[nodeId] = descriptor.chunkId;
+      const paragraph = !inline && paragraphTags.has(node.tagName);
+      if (paragraph) {
+        const level = /^h[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : attrs(node)["data-word-outline-level"] ? Number(attrs(node)["data-word-outline-level"]) + 1 : 0;
+        if (level > 0 && level <= 9)
+          outline.push({ nodeId: nodeId!, chunkId: descriptor.chunkId, level, title: sourceId ? htmlTextContent(node) : node.childNodes.map(anonymousTitle).join("") });
+      } else if (embedKind(node)) return;
+      for (const child of node.childNodes) if (element(child)) index(child, inline || paragraph);
+    };
+    for (const root of work.get(descriptor.chunkId)!) index(root, false);
+  }
   const revisionNodes = new Map((metadata.word?.revisions ?? []).map(revision => [revision.nodeId, revision]));
   const resolver = new SourceStyleResolver(snapshot.styles.map(style => style.css), DEFAULT_DOCUMENT_READ_LIMITS, new Set(revisionNodes.keys())), styleNodes = new WeakMap<Tree.Element, SourceStyleNode>();
   const styleNode = (node: Tree.Element): SourceStyleNode => {
@@ -273,16 +295,18 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     }
     return value;
   };
-  const records = new Map<string, WordRecord[]>(), batches = new Map<string, OpEnvelope[]>();
-  const queue = (chunkId: string, payload: Parameters<ReturnType<typeof createDocumentKernel>["createLocalOp"]>[1]): OpEnvelope => {
-    const batch = batches.get(chunkId) ?? [], op = kernels.get(chunkId)!.createLocalOp(chunkId, payload);
-    batch.push(op); batches.set(chunkId, batch); return op;
-  };
-  const applyBatches = (): void => { for (const [id, batch] of batches) if (batch.length) kernels.get(id)!.applyLocalOps(batch); batches.clear(); };
-  for (const descriptor of descriptors) {
-    const k = createDocumentKernel({ actorId: `word-import:${descriptor.chunkId}`, actorKind: "system" });
-    kernels.set(descriptor.chunkId, k);
-    const local = (payload: Parameters<typeof k.createLocalOp>[1]): OpEnvelope => queue(descriptor.chunkId, payload);
+  const records = new Map<string, WordRecord[]>();
+  const makeSnapshot = (descriptor: WordChunkDescriptor): KernelChunkSnapshot => {
+    const chunkId = descriptor.chunkId, kernel = createDocumentKernel({ actorId: `word-import:${chunkId}`, actorKind: "system" });
+    const batch: OpEnvelope[] = [];
+    const local = (payload: Parameters<typeof kernel.createLocalOp>[1]): OpEnvelope => {
+      const op = kernel.createLocalOp(chunkId, payload);
+      batch.push(op);
+      return op;
+    };
+    const drawingItems = new Map<string, string>();
+    const originsByNode = new Map<string, { paragraphId: string; from: number; to: number; sourceFrom: number; sourceTo: number }[]>();
+    const anchors = anchorIndex.get(chunkId);
     let textTail: ItemId | null = null;
     const appendText = (text: string): OpEnvelope => {
       const op = local({ kind: "text-insert", left: textTail, right: null, text });
@@ -296,7 +320,6 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       const nodeId = id(node) ?? `${descriptor.chunkId}.anonymous.${serial++}`, otherStory = id(node) ? storyRoots.get(id(node)!) : undefined;
       if (otherStory && otherStory !== descriptor.chunkId)
         return;
-      nodeChunks[nodeId] = descriptor.chunkId;
       const kind = paragraphTags.has(node.tagName) ? node.tagName.startsWith("h") ? "heading" : "paragraph" : node.tagName === "table" ? "table" : node.tagName === "tr" ? "row" : ["td", "th"].includes(node.tagName) ? "cell" : "container";
       local({ kind: "tree-create", nodeId, parentId, position: String(position).padStart(8, "0"), nodeKind: kind });
       set(nodeId, "tagName", node.tagName);
@@ -316,9 +339,6 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         }[] = [];
         const flatten = (child: Tree.Node, path: WordSourceElement[]): void => {
           if (element(child)) {
-            const childId = id(child);
-            if (childId)
-              nodeChunks[childId] = descriptor.chunkId;
             const embed = embedKind(child);
             if (embed)
               flattened.push({ text: WORD_V3_OBJECT, path, sourceOrder: sourceOrder.get(child)!, node: child, embed });
@@ -344,15 +364,15 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         for (const piece of flattened) {
           if (piece.embed && piece.node) {
             const source = sourceNode(piece.node, descriptor.chunkId) as WordSourceElement, asset = options.assets?.[source.attributes.src ?? ""];
-            if(snapshot.annotations.length && (piece.embed==="img"||piece.embed==="drawing") && source.attributes["data-node-id"])
+            if(anchors && (piece.embed==="img"||piece.embed==="drawing") && source.attributes["data-node-id"])
               drawingItems.set(itemKey(at(cursor)),source.attributes["data-node-id"]);
             embeds.push({ itemId: at(cursor), kind: piece.embed, source, path: piece.path, ...(asset ? { sha256: asset.sha256, mimeType: asset.mimeType, byteLength: asset.byteLength } : {}) });
           }
           const sourceMarks: Record<string, KernelValue> = {}; let hyperlinkNodeId: string | undefined;
-          const sourceLength = piece.embed && piece.node && id(piece.node) ? model.getNode(id(piece.node)!)!.text.length : piece.text.length;
-          for (const owner of [nodeId, ...piece.path.map(p => p.attributes["data-node-id"]).filter((value): value is string => !!value), ...(piece.node && id(piece.node) ? [id(piece.node)!] : [])]) {
+          const sourceLength = anchors && piece.embed && piece.node && id(piece.node) ? htmlTextContent(piece.node).length : piece.text.length;
+          if (anchors) for (const owner of [nodeId, ...piece.path.map(p => p.attributes["data-node-id"]).filter((value): value is string => !!value), ...(piece.node && id(piece.node) ? [id(piece.node)!] : [])]) {
             const ranges = originsByNode.get(owner) ?? [];
-            ranges.push({ chunkId: descriptor.chunkId, paragraphId: nodeId, from: cursor - 1, to: cursor - 1 + piece.text.length, sourceFrom: sourceCursor, sourceTo: sourceCursor + sourceLength });
+            ranges.push({ paragraphId: nodeId, from: cursor - 1, to: cursor - 1 + piece.text.length, sourceFrom: sourceCursor, sourceTo: sourceCursor + sourceLength });
             originsByNode.set(owner, ranges);
           }
           if (!piece.embed && piece.text.length) {
@@ -413,9 +433,6 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
             local({ kind: "mark", start: at(range.from), end: at(range.to - 1), key, value: range.value, expand: "none", context: [] });
         set(nodeId, "origins", origins);
         set(nodeId, "embeds", embeds);
-        const level = /^h[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : attrs(node)["data-word-outline-level"] ? Number(attrs(node)["data-word-outline-level"]) + 1 : 0;
-        if (level > 0 && level <= 9)
-          outline.push({ nodeId, chunkId: descriptor.chunkId, level, title: model.getNode(nodeId)?.text ?? flattened.map(p => p.embed ? "" : p.text).join("") });
       }
       else {
         const opaque = embedKind(node);
@@ -440,7 +457,65 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       parent = "parentNode" in parent ? parent.parentNode ?? undefined : undefined;
     }
     set(descriptor.rootNodeId, "styleAncestry", ancestry);
-  }
+
+    const values = records.get(chunkId) ?? [];
+    for (const record of values) if (record.field === "nativeFragments") {
+      const fragment = record.value as { nodeId: string; nativeId: string; assetPath: string };
+      const asset = options.assets?.[fragment.assetPath];
+      set(fragment.nodeId, `nativeResidual:${fragment.nativeId}`, { nativeId: fragment.nativeId, assetPath: fragment.assetPath, ...(asset ? { sha256: asset.sha256 } : {}) });
+    }
+    for (const record of values) {
+      local({ kind: "map-set", nodeId: descriptor.rootNodeId, key: `record:${record.field}:${record.index}`, value: wordValue(record) });
+      const value = record.value as Record<string, KernelValue>;
+      if (record.field === "tables" && typeof value.nodeId === "string")
+        for (const key of ["grid", "lookMask", "rowBandSize", "columnBandSize"])
+          if (value[key] !== undefined)
+            local({ kind: "map-set", nodeId: value.nodeId, key, value: value[key]! });
+    }
+    kernel.applyLocalOps(batch);
+    if (!anchors) return kernel.exportChunk(chunkId);
+    batch.length = 0;
+    const text = kernel.text(chunkId), projection = kernel.projectChunk(chunkId);
+    for (const { annotation, nodeId, ranges } of anchors) {
+      const resolved: { from: number; to: number }[] = [];
+      for (const target of ranges) {
+        const positions = originsByNode.get(target.nodeId) ?? [], paragraphId = positions[0]?.paragraphId??(projection.properties[target.nodeId]?.textRange?target.nodeId:undefined), range = paragraphId ? projection.properties[paragraphId]?.textRange as unknown as WordParagraphItemRange | undefined : undefined;
+        if (!range || target.to < target.from)
+          continue;
+        const base = text.positions(range.start, range.start)!.to, sourceBase = positions.length?Math.min(...positions.map(p => p.sourceFrom)):0;
+        const boundary = (offset: number, end: boolean): number => {
+          const absolute = sourceBase + offset;
+          for (const position of positions) {
+            if (position.sourceFrom === position.sourceTo) {
+              if(target.from===target.to&&absolute<=position.sourceFrom)return position.from;
+              continue;
+            }
+            if (absolute <= position.sourceFrom)
+              return position.from;
+            if (absolute <= position.sourceTo)
+              return position.to - position.from === position.sourceTo - position.sourceFrom ? position.from + absolute - position.sourceFrom : end ? position.to : position.from;
+          }
+          return positions[positions.length - 1]?.to??0;
+        };
+        const from=base+boundary(target.from,false);resolved.push({from,to:target.from===target.to?from:base+boundary(target.to,true)});
+      }
+      // A native point comment owns an exact empty reference marker. Preserve
+      // its gap identity rather than degrading it to a whole-node annotation.
+      if(!ranges.length&&nodeId&&nativeCommentPoints.get(annotation.annotationId)===nodeId&&nodes.get(nodeId)?.tagName==="span"&&nodes.get(nodeId)!.childNodes.length===0){
+        const position=originsByNode.get(nodeId)?.[0],range=position?projection.properties[position.paragraphId]?.textRange as unknown as WordParagraphItemRange|undefined:undefined;
+        if(position&&range){const from=text.positions(range.start,range.start)!.to+position.from;resolved.push({from,to:from});}
+      }
+      const valid = resolved.filter(range => range.to > range.from && range.to <= text.length), anchor: import("../kernel/types.js").ItemRangeAnchor | import("../kernel/types.js").MovableContainerAnchor = resolved.length===1&&resolved[0]!.from===resolved[0]!.to?{kind:"item-range",chunkId,start:text.itemAt(resolved[0]!.from-1),end:text.itemAt(resolved[0]!.from),bias:"after",quoteFallback:"",collapsed:true}:valid.length ? { kind: "item-range", chunkId, start: text.itemAt(valid[0]!.from), end: text.itemAt(valid[valid.length - 1]!.to - 1), bias: "after", quoteFallback: ranges.map(r => r.quote).join(""), originalSpans: valid.flatMap(range => text.deletePayload(range.from, range.to).spans) } : { kind: "node-item", nodeId: ranges[0]?.nodeId ?? nodeId! };
+      // DOCX writes an object comment as the exact atomic range of
+      // its drawing. Recover the movable target instead of a text range.
+      const objectId=anchor.kind==="item-range" && !anchor.collapsed && valid.length===1 && valid[0]!.to===valid[0]!.from+1
+        ? drawingItems.get(itemKey(anchor.start)) : undefined;
+      const value = { annotationId: annotation.annotationId, chunkId, anchor:objectId?{kind:"node-item",nodeId:objectId}:anchor, ...(annotation.anchor.kind==="region"?{region:annotation.anchor}:{}), body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
+      local({ kind: "map-set", nodeId: `annotation:${annotation.annotationId}`, key: "annotation", value: wordValue(value) });
+    }
+    kernel.applyLocalOps(batch);
+    return kernel.exportChunk(chunkId);
+  };
   // Nested group children share the outer embed's owner. Walk only drawing
   // ancestors here, while the import tree is still available.
   const drawingDirectory = [];
@@ -494,28 +569,11 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         const list = records.get(chunkId) ?? [];
         list.push({ field: "nativeFragments", index, value: wordValue(fragment) });
         records.set(chunkId, list);
-        const nodeId = fragment.nodeId!, asset = options.assets?.[fragment.assetPath];
-        queue(chunkId, { kind: "map-set", nodeId, key: `nativeResidual:${fragment.nativeId}`, value: wordValue({ nativeId: fragment.nativeId, assetPath: fragment.assetPath, ...(asset ? { sha256: asset.sha256 } : {}) }) });
       }
       sharedMetadata.word.nativeContent = { ...metadata.word.nativeContent, fragments: remaining } as NonNullable<NonNullable<WordDocumentMetadata["word"]>["nativeContent"]>;
     }
   }
   const revisionChunks: Record<string, string[]> = Object.create(null) as Record<string, string[]>, annotationChunks: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const [chunkId, values] of records) {
-    const root = descriptors.find(d => d.chunkId === chunkId)!.rootNodeId;
-    for (const record of values) {
-      queue(chunkId, { kind: "map-set", nodeId: root, key: `record:${record.field}:${record.index}`, value: wordValue(record) });
-      const value = record.value as Record<string, KernelValue>;
-      if (record.field === "tables" && typeof value.nodeId === "string")
-        for (const key of ["grid", "lookMask", "rowBandSize", "columnBandSize"])
-          if (value[key] !== undefined)
-            queue(chunkId, { kind: "map-set", nodeId: value.nodeId, key, value: value[key]! });
-      if (record.field === "revisions") {
-        const key = String(value.revisionId ?? value.nodeId);
-        (revisionChunks[key] ??= []).push(chunkId);
-      }
-    }
-  }
   const revisions = metadata.word?.revisions ?? [], parents = revisions.map((_, index) => index), groupOwners = new Map<string, number>();
   const component = (index: number): number => parents[index] === index ? index : (parents[index] = component(parents[index]!));
   for (const [index, revision] of revisions.entries())
@@ -535,10 +593,10 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   }
   for (const [index, revision] of revisions.entries())
     revisionChunks[revision.revisionId ?? revision.nodeId] = [...(componentChunks.get(component(index)) ?? [])];
-  applyBatches();
-  const projections = new Map<string, ReturnType<ReturnType<typeof createDocumentKernel>["projectChunk"]>>();
   const annotationFragments: Record<string, string[]> = {};
   const nativeCommentPoints=new Map((metadata.word?.comments??[]).map(comment=>[comment.annotationId,comment.referenceNodeId]));
+  type SourceRange = Extract<(typeof snapshot.annotations)[number]["anchor"], { kind: "text" }>;
+  const anchorIndex = new Map<string, { annotation: (typeof snapshot.annotations)[number]; nodeId: string | undefined; ranges: Omit<SourceRange, "kind">[] }[]>();
   for (const annotation of snapshot.annotations) {
     const sourceRanges = annotation.anchor.kind === "text" ? [annotation.anchor] : annotation.anchor.kind === "text-set" ? annotation.anchor.ranges : [], groups = new Map<string, (typeof sourceRanges)[number][]>();
     for (const range of sourceRanges) {
@@ -553,52 +611,13 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     if (!groups.size && nodeId && nodeChunks[nodeId])
       groups.set(nodeChunks[nodeId]!, []);
     for (const [chunkId, ranges] of groups) {
-      const kernel = kernels.get(chunkId)!, text = kernel.text(chunkId), projection = projections.get(chunkId) ?? kernel.projectChunk(chunkId), resolved: {
-        from: number;
-        to: number;
-      }[] = [];
-      projections.set(chunkId, projection);
-      for (const target of ranges) {
-        const positions = (originsByNode.get(target.nodeId) ?? []).filter(p => p.chunkId === chunkId), paragraphId = positions[0]?.paragraphId??(projection.properties[target.nodeId]?.textRange?target.nodeId:undefined), range = paragraphId ? projection.properties[paragraphId]?.textRange as unknown as WordParagraphItemRange | undefined : undefined;
-        if (!range || target.to < target.from)
-          continue;
-        const base = text.positions(range.start, range.start)!.to, sourceBase = positions.length?Math.min(...positions.map(p => p.sourceFrom)):0;
-        const boundary = (offset: number, end: boolean): number => {
-          const absolute = sourceBase + offset;
-          for (const position of positions) {
-            if (position.sourceFrom === position.sourceTo) {
-              if(target.from===target.to&&absolute<=position.sourceFrom)return position.from;
-              continue;
-            }
-            if (absolute <= position.sourceFrom)
-              return position.from;
-            if (absolute <= position.sourceTo)
-              return position.to - position.from === position.sourceTo - position.sourceFrom ? position.from + absolute - position.sourceFrom : end ? position.to : position.from;
-          }
-          return positions[positions.length - 1]?.to??0;
-        };
-        const from=base+boundary(target.from,false);resolved.push({from,to:target.from===target.to?from:base+boundary(target.to,true)});
-      }
-      // A native point comment owns an exact empty reference marker. Preserve
-      // its gap identity rather than degrading it to a whole-node annotation.
-      if(!ranges.length&&nodeId&&nativeCommentPoints.get(annotation.annotationId)===nodeId&&nodes.get(nodeId)?.tagName==="span"&&nodes.get(nodeId)!.childNodes.length===0){
-        const position=originsByNode.get(nodeId)?.find(position=>position.chunkId===chunkId),range=position?projection.properties[position.paragraphId]?.textRange as unknown as WordParagraphItemRange|undefined:undefined;
-        if(position&&range){const from=text.positions(range.start,range.start)!.to+position.from;resolved.push({from,to:from});}
-      }
-      const valid = resolved.filter(range => range.to > range.from && range.to <= text.length), anchor: import("../kernel/types.js").ItemRangeAnchor | import("../kernel/types.js").MovableContainerAnchor = resolved.length===1&&resolved[0]!.from===resolved[0]!.to?{kind:"item-range",chunkId,start:text.itemAt(resolved[0]!.from-1),end:text.itemAt(resolved[0]!.from),bias:"after",quoteFallback:"",collapsed:true}:valid.length ? { kind: "item-range", chunkId, start: text.itemAt(valid[0]!.from), end: text.itemAt(valid[valid.length - 1]!.to - 1), bias: "after", quoteFallback: ranges.map(r => r.quote).join(""), originalSpans: valid.flatMap(range => text.deletePayload(range.from, range.to).spans) } : { kind: "node-item", nodeId: ranges[0]?.nodeId ?? nodeId! };
-      // DOCX writes an object comment as the exact atomic range of
-      // its drawing. Recover the movable target instead of a text range.
-      const objectId=anchor.kind==="item-range" && !anchor.collapsed && valid.length===1 && valid[0]!.to===valid[0]!.from+1
-        ? drawingItems.get(itemKey(anchor.start)) : undefined;
       annotationChunks[annotation.annotationId] ??= chunkId;
       (annotationFragments[annotation.annotationId] ??= []).push(chunkId);
-      const value = { annotationId: annotation.annotationId, chunkId, anchor:objectId?{kind:"node-item",nodeId:objectId}:anchor, ...(annotation.anchor.kind==="region"?{region:annotation.anchor}:{}), body: "instruction" in annotation ? annotation.instruction ?? "" : "", status: annotation.status, original: annotation };
-      queue(chunkId, { kind: "map-set", nodeId: `annotation:${annotation.annotationId}`, key: "annotation", value: wordValue(value) });
+      const targets = anchorIndex.get(chunkId) ?? [];
+      targets.push({ annotation, nodeId, ranges });
+      anchorIndex.set(chunkId, targets);
     }
   }
-  applyBatches();
-  for (const descriptor of descriptors)
-    snapshots.push(kernels.get(descriptor.chunkId)!.exportChunk(descriptor.chunkId));
   const bookmarkTargets: NonNullable<WordSharedData["bookmarkTargets"]> = Object.fromEntries((metadata.word?.bookmarks ?? []).flatMap(bookmark => {
     const chunkId = nodeChunks[bookmark.startNodeId], descriptor = descriptors.find(d => d.chunkId === chunkId); if (!descriptor) return [];
     let source = nodes.get(bookmark.startNodeId), blockNodeId: string | undefined;
@@ -616,5 +635,26 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   }));
   const word: WordSharedData = { metadata: sharedMetadata, shell, chunks, nodeChunks, drawingDirectory, ...(noteTargets.length ? {noteTargets}:{}), ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
+  function* generateSnapshots(): Generator<KernelChunkSnapshot> {
+    // The private clone is no longer needed for global lookups. Retain the
+    // empty-chunk ancestry and exact native point markers used by makeSnapshot.
+    const keep = new Set<string | undefined>(nativeCommentPoints.values());
+    for (const descriptor of descriptors) if (!work.get(descriptor.chunkId)!.length) keep.add(descriptor.ownerNodeId);
+    for (const id of nodes.keys()) if (!keep.has(id)) nodes.delete(id);
+    for (const descriptor of descriptors) {
+      const result = makeSnapshot(descriptor);
+      records.delete(descriptor.chunkId);
+      anchorIndex.delete(descriptor.chunkId);
+      // Nested stories are rooted independently in work; preserve their ancestry
+      // links while releasing completed paragraph and table descendants.
+      for (const root of work.get(descriptor.chunkId)!) {
+        const owner = storyRoots.get(id(root) ?? "");
+        if (!owner || owner === descriptor.chunkId) root.childNodes.length = 0;
+      }
+      work.delete(descriptor.chunkId);
+      yield result;
+    }
+  }
+  const snapshots = stream ? generateSnapshots() : [...generateSnapshots()];
   return { styles, snapshots, manifest: { formatVersion: 2, documentId: snapshot.manifest.documentId, kind: "document", outline, chunkIndex: Object.fromEntries(descriptors.map(d => [d.chunkId, { snapshotPath: `chunks/${d.chunkId}.snap.bin`, opLogPath: `chunks/${d.chunkId}.oplog.bin` }])), assetIndex: Object.fromEntries(Object.values(options.assets ?? {}).map(a => [a.sha256, { mimeType: a.mimeType, byteLength: a.byteLength }])), versionVector: {} } };
 }

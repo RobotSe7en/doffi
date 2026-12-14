@@ -1,15 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkManifest, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
-import type { WordKernelSession } from "@doffi/core";
+import type { KernelMessageEndpoint, WordKernelSession } from "@doffi/core";
 import { loadWordV3DefaultTemplate } from "@doffi/editor";
 import type { WordV3WorkbenchInstance } from "@doffi/editor/react";
 import { WordWorkbench } from "@doffi/editor/react";
-import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
+import { exportChunkedPackageToDocx, importDocxToChunkedPackage, importDocxInWorker, exportDocxInWorker } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
 import { readWordV3ComparisonDocument } from "./word-v3-comparison.js";
+function codecWorker(): KernelMessageEndpoint {
+  return new Worker(new URL("./word/docx-codec-worker.ts", import.meta.url), { type: "module" }) as unknown as KernelMessageEndpoint;
+}
 interface OpenedWord { readonly store: InMemoryChunkStore; readonly session: WordKernelSession; workbench?: WordV3WorkbenchInstance }
 const examples = [
   ["01-text-numbering.docx", "文字与编号"], ["02-table-merges.docx", "表格与合并"], ["03-images.docx", "图片"],
@@ -21,23 +24,29 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
   const active = useRef<OpenedWord | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined);
   const [opened, setOpened] = useState<OpenedWord | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建文档.docx"), [error, setError] = useState("");
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
-  async function release(value: OpenedWord | undefined): Promise<void> { if (value) { await value.workbench?.dispose(); await value.session.dispose(); } }
+  async function release(value: OpenedWord | undefined): Promise<void> { if (value) { try { await value.workbench?.dispose(); } finally { await value.session.dispose(); } } }
   async function open(file?: File, example?: string): Promise<void> {
     if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
     setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWord | undefined;
     try {
-      await release(previous); const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+      await release(previous);
+      if (controller.signal.aborted) return;
+      const documentId = createOpaqueId(), store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       if (file || example) {
         const response = example ? await fetch(example, { signal: controller.signal }) : undefined;
         if (response && !response.ok) throw new Error("示例文档加载失败。");
-        await importDocxToChunkedPackage(new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer()), store, { documentId });
+        const bytes = new Uint8Array(file ? await file.arrayBuffer() : await response!.arrayBuffer());
+        if (controller.signal.aborted) return;
+        const options = { documentId };
+        if (typeof Worker === "undefined") await importDocxToChunkedPackage(bytes, store, options);
+        else await importDocxInWorker(codecWorker(), bytes, store, { ...options, signal: controller.signal });
       } else {
         let defaults: ReturnType<typeof loadWordV3DefaultTemplate>;
         try { defaults = loadWordV3DefaultTemplate(window.localStorage); } catch (failure) { if (token === generation.current) report(failure); }
         const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId, ...(defaults ? {pageSetup: defaults.pageSetup} : {}) }), { kind: "document" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
         for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock), snapshot.textCheckpoint?.clock ?? 0));
-        if (defaults?.theme) {
+        if (defaults?.theme && !controller.signal.aborted) {
           const initializer = createWordKernelSession({actorId:"playground-default-template",store,clientOptions:{inlineFallback:true}});
           try { await initializer.open(); await initializer.setWordOptions({theme: defaults.theme}); await initializer.flush(); }
           finally { await initializer.dispose(); }
@@ -45,14 +54,24 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
       }
       if (token !== generation.current) return;
       next = { store, session: createWordKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();
-      if (token !== generation.current) { await release(next); return; }
+      if (token !== generation.current) { await release(next).catch(() => {}); return; }
       active.current = next; setName(file?.name ?? example ?? "未命名文档"); setOpened(next);
     } catch (failure) { if (active.current === next) active.current = undefined; await release(next).catch(() => {}); if (token === generation.current) { report(failure); setBusy(false); } }
   }
   useEffect(() => { void open(initialFile); return () => { generation.current++; abort.current?.abort(); const value = active.current; active.current = undefined; void release(value).catch(() => {}); }; }, []);
   async function save(): Promise<void> {
-    const value = active.current; if (!value) return; setBusy(true); setError("");
-    try { await value.workbench?.editor.idle(); await value.session.flush(); const result = await exportChunkedPackageToDocx(value.store); if (active.current === value) downloadBytes(result.bytes, name.replace(/\.docx$/i, "") + ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"); }
+    const value = active.current, signal = abort.current?.signal;
+    if (!value || !signal) return;
+    setBusy(true); setError("");
+    try {
+      await value.workbench?.editor.idle();
+      if (signal.aborted) return;
+      await value.session.flush();
+      if (signal.aborted || active.current !== value) return;
+      const result = typeof Worker === "undefined" ? await exportChunkedPackageToDocx(value.store)
+        : await exportDocxInWorker(codecWorker(), value.store, { signal });
+      if (active.current === value) downloadBytes(result.bytes, name.replace(/\.docx$/i, "") + ".docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    }
     catch (failure) { if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   async function output(format: "pdf" | "png"): Promise<void> {
