@@ -33,3 +33,37 @@ it("keeps structure changes review-only, with host-granted sheet context and ato
         expect((await human.getCell(sheetId,5,6)).value).toBe(41);
     } finally { await human.dispose(); }
 });
+
+it.each(["sortRange", "replaceAll", "small fillRange", "large fillRange"] as const)(
+    "detects a concurrent %s in a scoped cell and permits proposals on its winning version", async command => {
+        const store = await nativeStore("xlsx"), sheetId = (await readDocumentOutline(store)).sheets![0]!.sheetId;
+        const human = createWorkbookKernelSession({ store, actorId: "human", clientOptions: { inlineFallback: true } });
+        try {
+            await human.open();
+            if (command === "large fillRange") await human.insertRows(sheetId, 1, 33000);
+            const from = { row: 4, column: 3 }, to = { row: 5, column: 3 };
+            await human.setCell(sheetId, from.row, from.column, { value: 42 });
+            await human.setCell(sheetId, to.row, to.column, { value: 17 });
+            await human.flush();
+            const read = () => readSemanticChunk(store, { cells: { sheetId, ...to, rows: 1, columns: 1 } }, { concurrency: "scoped" });
+            const previous = await read();
+            const patch = { documentId: previous.documentId, versionVector: previous.versionVector,
+                operations: [{ op: "cell", sheetId, ...to, cell: { value: 123 } }] } as const;
+            const agent = { actorId: "bot", agentRunId: "one", scope: previous.scope, concurrency: "scoped" } as const;
+            if (command === "sortRange") await human.sortRange({ sheetId, from, to }, from.column);
+            else if (command === "replaceAll") expect(await human.replaceAll({ sheetId, from, to }, { text: "17", wholeCell: true }, "42")).toBe(1);
+            else await human.fillRange(sheetId, { from, to: from }, { from, to: command === "small fillRange" ? to : { ...to, row: 33000 } },
+                { mode: "copy", axis: "row", format: "source" });
+            await human.flush();
+            expect((await human.getCell(sheetId, to.row, to.column)).value).toBe(42);
+            await expect(validateAgentPatchForCommit(store, patch, agent)).rejects.toMatchObject({ code: "RevisionConflict" });
+            await expect(buildOpsFromAgentPatch(store, patch, agent)).rejects.toMatchObject({ code: "RevisionConflict" });
+            const latest = await read();
+            const next = await buildOpsFromAgentPatch(store, { ...patch, versionVector: latest.versionVector }, { ...agent, scope: latest.scope });
+            expect(next.operations[0]!.condition?.previous).toEqual(latest.scope.targets[0]!.registers.cell);
+            await human.applyRemoteOps(next.operations);
+            await human.acceptBranch("sug:one");
+            expect((await human.getCell(sheetId, to.row, to.column)).value).toBe(123);
+        } finally { await human.dispose(); }
+    },
+);

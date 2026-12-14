@@ -1,6 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createDocumentKernel } from "../src/kernel/document-kernel.js";
 import { itemKey } from "../src/kernel/fugue-text.js";
+import { KernelMovableTree } from "../src/kernel/movable-tree.js";
+import { KernelPeritext } from "../src/kernel/peritext.js";
 import { KernelSuggestionOverlay } from "../src/kernel/suggestion-overlay.js";
 import * as digest from "../src/document/assets.js";
 import { CollaborationSamples } from "./wave0-observations.js";
@@ -54,4 +56,47 @@ it("Wave 0 keeps single reviews and run compensation indexed during 2,000 rounds
     }
   } finally { for (const spy of spies) spy.mockRestore(); }
   expect(kernel.projectChunk(owner).properties.shape).toEqual({ x: 1999, y: 1999 });
+});
+
+it("indexes target liveness and each chunk's mark segments once per scoped batch", () => {
+  const kernel = createDocumentKernel({ actorId: "reviewer" });
+  const agent = createDocumentKernel({ actorId: "agent", actorKind: "agent" });
+  for (const id of ["first", "second"]) {
+    const root = kernel.createLocalOp(id, { kind: "tree-create", nodeId: "root", parentId: null, nodeKind: "p", position: "1" });
+    const text = kernel.createLocalOp(id, { kind: "text-insert", left: null, right: null, text: "abcd" });
+    const item = (offset: number) => ({ actor: text.opId.actor, seq: text.opId.seq + offset });
+    const mark = { kind: "mark", key: "bold", start: item(0), end: item(3), value: true, expand: "none" } as const;
+    const original = kernel.createLocalOp(id, mark);
+    kernel.applyLocalOps([root, text, original]);
+    kernel.applyRemoteOps(["bold", "italic", "bold", "italic"].map((key, i) => ({
+      ...agent.createLocalOp(id, { ...mark, key: key as "bold" | "italic", start: item(i), end: item(i), value: false }),
+      condition: { nodeId: "root", spans: [{ start: item(i), length: 1 }], marks: key === "bold" ? [original.opId] : [] },
+    })));
+  }
+  const tree = vi.spyOn(KernelMovableTree.prototype, "project"), marks = vi.spyOn(KernelPeritext.prototype, "segments");
+  try {
+    expect(kernel.acceptBranch("sug:agent").operations.filter(op => op.payload.kind === "mark")).toHaveLength(8);
+    expect(tree).toHaveBeenCalledTimes(2);
+    expect(marks).toHaveBeenCalledTimes(2);
+  } finally { tree.mockRestore(); marks.mockRestore(); }
+});
+
+it("invalidates live descendants on deletion and restoration before a scoped review", () => {
+  const kernel = createDocumentKernel({ actorId: "reviewer" });
+  const agent = createDocumentKernel({ actorId: "agent", actorKind: "agent" });
+  kernel.applyLocalOps(["root", "child"].map((nodeId, i) => kernel.createLocalOp("c", {
+    kind: "tree-create", nodeId, parentId: i ? "root" : null, nodeKind: "p", position: "1",
+  })));
+  const suggest = (value: number) => kernel.applyRemoteOps([{
+    ...agent.createLocalOp("c", { kind: "map-set", nodeId: "child", key: "x", value }), condition: { nodeId: "child" },
+  }]);
+  suggest(1);
+  kernel.acceptBranch("sug:agent");
+  suggest(2);
+  const remove = (deleted: boolean) => kernel.applyLocalOps([kernel.createLocalOp("c", { kind: "tree-delete", nodeId: "root", deleted })]);
+  remove(true);
+  expect(() => kernel.acceptBranch("sug:agent")).toThrow(expect.objectContaining({ code: "RevisionConflict" }));
+  remove(false);
+  kernel.acceptBranch("sug:agent");
+  expect(kernel.projectChunk("c").properties.child).toEqual({ x: 2 });
 });

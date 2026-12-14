@@ -9,7 +9,16 @@ import { compareOperations, itemKey } from "./fugue-text.js";
 export class KernelMovableTree {
   private readonly operations = new Map<string, OpEnvelope>();
   private cached: readonly KernelTreeNode[] | undefined;
-  apply(op: OpEnvelope): void { if (op.payload.kind.startsWith("tree-")) { this.operations.set(itemKey(op.opId), op); this.cached = undefined; } }
+  private live: Set<string> | undefined;
+  hasLive(nodeId: string): boolean {
+    if (!this.live) {
+      const live = new Set<string>();
+      for (const node of this.project()) if (!node.deleted) live.add(node.nodeId);
+      this.live = live;
+    }
+    return this.live.has(nodeId);
+  }
+  apply(op: OpEnvelope): void { if (op.payload.kind.startsWith("tree-")) { this.operations.set(itemKey(op.opId), op); this.cached = undefined; this.live = undefined; } }
   project(): readonly KernelTreeNode[] {
     if (this.cached) return this.cached;
     const nodes = new Map<string, { nodeId: string; parentId: string | null; position: string; nodeKind: string; deleted: boolean }>();
