@@ -178,12 +178,26 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
   return { ...base, mixed, mixedParagraphProperties, bold: base.bold && !mixed.bold, italic: base.italic && !mixed.italic, underline: base.underline && !mixed.underline, strike: base.strike && !mixed.strike };
 }
 
+interface ReviewIds { readonly revisions: Set<string>; readonly annotations: Set<string> }
+function liveReviewIds(view: WordChunkView): ReviewIds {
+  const revisions = new Set<string>(), annotations = new Set<string>();
+  for (const record of view.records) if (record.field === "revisions") {
+    const value = record.value as Record<string, KernelValue>;
+    revisions.add(String(value.revisionId ?? value.nodeId));
+  }
+  for (const annotation of view.annotations) annotations.add(annotation.annotationId);
+  return { revisions, annotations };
+}
 /** Derived summaries are retained per editor and invalidated by projection identity. */
 export class WordV3StateReader {
   private views: readonly WordChunkView[] = [];
   private resolver: SourceStyleResolver | undefined;
   private resolverTheme: string | undefined;
   private styles: ReturnType<WordKernelSession["getStyles"]> | undefined;
+  private loadedIds = new Set<string>();
+  private lastRawOutline: ReturnType<WordKernelSession["readOutline"]> | undefined;
+  private cold: ReviewIds = { revisions: new Set(), annotations: new Set() };
+  private readonly live = new WeakMap<WordChunkView, ReviewIds>();
   private counts = { revisions: 0, annotations: 0 };
   private outline: readonly WordV3OutlineItem[] = [];
   private numbering: readonly WordV3NumberingOption[] = [];
@@ -194,17 +208,33 @@ export class WordV3StateReader {
     const styles = session.getStyles(), views = session.loadedChunkIds.map(id => session.getChunk(id)!);
     if (!this.resolver || this.resolverTheme !== styles.themeCss) { this.resolver = formattingResolver(session); this.resolverTheme = styles.themeCss; }
     const projectionChanged = styles !== this.styles || views.length !== this.views.length || views.some((view, index) => view !== this.views[index]);
+    const loadedIdsChanged = projectionChanged && (views.length !== this.loadedIds.size || views.some(view => !this.loadedIds.has(view.chunkId)));
+    if (loadedIdsChanged) this.loadedIds = new Set(views.map(view => view.chunkId));
+    const rawOutline = session.readOutline();
+    if (rawOutline !== this.lastRawOutline || loadedIdsChanged) {
+      this.lastRawOutline = rawOutline;
+      this.outline = rawOutline.map(value => ({ chunkId: value.chunkId, nodeId: value.nodeId!, level: value.level ?? 1, title: value.title, loaded: this.loadedIds.has(value.chunkId) }));
+    }
     if (projectionChanged) {
+      const previous = this.styles?.word, { revisionChunks, annotationChunks, annotationFragments } = styles.word;
+      if (loadedIdsChanged || previous?.revisionChunks !== revisionChunks || previous.annotationChunks !== annotationChunks || previous.annotationFragments !== annotationFragments) {
+        const revisions = new Set<string>(), annotations = new Set<string>();
+        const cold = (chunkId: string): boolean => !this.loadedIds.has(chunkId);
+        for (const [id, chunks] of Object.entries(revisionChunks)) if (chunks.some(cold)) revisions.add(id);
+        for (const [id, chunk] of Object.entries(annotationChunks)) if (cold(chunk)) annotations.add(id);
+        for (const [id, chunks] of Object.entries(annotationFragments ?? {})) if (chunks.some(cold)) annotations.add(id);
+        this.cold = { revisions, annotations };
+      }
       this.styles = styles; this.views = views;
-      const loaded = new Set(views.map(view => view.chunkId)), revisions = new Set(Object.entries(styles.word.revisionChunks).filter(([, chunks]) => chunks.some(id => !loaded.has(id))).map(([id]) => id));
-      const annotations = new Set(Object.entries(styles.word.annotationChunks).filter(([, id]) => !loaded.has(id)).map(([id]) => id));
-      for (const [id, chunks] of Object.entries(styles.word.annotationFragments ?? {})) if (chunks.some(chunk => !loaded.has(chunk))) annotations.add(id);
+      // A single review can span multiple cold and live chunks simultaneously.
+      const revisions = new Set(this.cold.revisions), annotations = new Set(this.cold.annotations);
       for (const view of views) {
-        for (const record of view.records) if (record.field === "revisions") { const value = record.value as Record<string, KernelValue>; revisions.add(String(value.revisionId ?? value.nodeId)); }
-        for (const annotation of view.annotations) annotations.add(annotation.annotationId);
+        let ids = this.live.get(view);
+        if (!ids) this.live.set(view, ids = liveReviewIds(view));
+        for (const id of ids.revisions) revisions.add(id);
+        for (const id of ids.annotations) annotations.add(id);
       }
       this.counts = { revisions: revisions.size, annotations: annotations.size };
-      this.outline = session.readOutline().map(value => ({ chunkId: value.chunkId, nodeId: value.nodeId!, level: value.level ?? 1, title: value.title, loaded: loaded.has(value.chunkId) }));
       this.numbering = (styles.word.metadata.word?.numbering ?? []).map(value => ({ numberingId: value.numberingId, kind: value.levels[0]?.format === "bullet" ? "bullet" as const : value.levels[0]?.format === "decimal" ? "decimal" as const : "other" as const, levels: value.levels.length, builtin: value.numberingId === "doffi-bullet" || value.numberingId === "doffi-decimal" }));
       for (const kind of ["bullet", "decimal"] as const) if (!this.numbering.some(value => value.numberingId === "doffi-" + kind)) this.numbering = [...this.numbering, { numberingId: "doffi-" + kind, kind, levels: 9, builtin: true }];
     }

@@ -3,7 +3,7 @@ import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkSto
 import { WordV3Pins } from "../src/word-v3/table-resize.js";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordStoreData } from "../../../scripts/word-v3-browser-harness.mjs";
-import { createWordV3EditorBrowser } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
+import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../../scripts/phase2-3-word-editor-benchmark.mjs";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -102,3 +102,65 @@ it("retains legacy whole-block pins while rejecting invalid fragment ordinals", 
     expect(result.pages).toBeGreaterThan(10); expect(result).toMatchObject({ legacyAllPages: true, scopedBounded: true, identity: true, invalid: 3 });
   } finally { await harness.close(); }
 }, 120000);
+
+it("keeps the previous input lease alive if acquiring the new buffer fails", () => {
+  let id = 0;
+  const block = vi.fn(() => ({ id: ++id })), pages = vi.fn(() => ({ id: ++id })), unpin = vi.fn();
+  const canvas = { layout: { chunkIds: ["one"], pageCount: () => 20 }, pinBlock: block, pinPageRange: pages, unpin } as unknown as VirtualizedWordCanvas;
+  const pins = new WordV3Pins(canvas), point = { chunkId: "one", nodeId: "long", offset: 0 };
+  pins.pin("focus", point, 3);
+  pages.mockImplementationOnce(() => { throw new Error("buffer unavailable"); });
+  expect(() => pins.pin("focus", point, 10)).toThrow("buffer unavailable");
+  expect(unpin.mock.calls).toEqual([[{ id: 3 }]]);
+  expect(pins.count).toBe(2); expect(pins.focusPage).toBe(3);
+  pins.dispose(); expect(unpin).toHaveBeenCalledTimes(3);
+});
+
+it.each([true, false])("moves a typing lease and paints the new page while a stale paint is in flight (chunk left old page = %s)", async crossed => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async ({ data, crossed }) => {
+      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
+      const session = w.wordV3.createWordKernelSession({ actorId: "input-reflow", store, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+      });
+      const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
+      const id = crossed ? "p20" : "p31", chunk = "s0.c1", prefix = "s0.c0";
+      try {
+        await editor.ready; await canvas.measureAll(); await canvas.jumpToNode(id, chunk); await editor.idle();
+        const span = stage.querySelector<HTMLElement>('[data-word-source-node="' + id + '"]')!;
+        const oldPage = Number(span.closest<HTMLElement>("[data-word-page-index]")!.dataset.wordPageIndex);
+        stage.focus({ preventScroll: true }); native.collapse(span.firstChild, 0); editor.input.capture();
+        let enter!: () => void, release!: () => void;
+        const entered = new Promise<void>(yes => { enter = yes; }), gate = new Promise<void>(yes => { release = yes; });
+        const fields = canvas.painter.fields.bind(canvas.painter);
+        canvas.painter.fields = async (...args: unknown[]) => { canvas.painter.fields = fields; enter(); await gate; return fields(...args); };
+        await canvas.waitForPaint();
+        const painting = canvas.syncViewport(); await entered;
+        // A preceding chunk finishes a late measurement. Advance the physical
+        // prefix beyond the old overscan while keeping its fractional inset.
+        const layout = canvas.layout, before = layout.getChunk(prefix);
+        layout.updateChunkMetrics(prefix, { ...before, heightPx: before.heightPx + 9 * layout.pitchForChunk(prefix), pageCount: before.pageCount + 9 });
+        const oldHasChunk = layout.page(oldPage).chunkSlices.some((s: any) => s.chunkId === chunk);
+        if (crossed) editor.pins.release("focus");
+        stage.dispatchEvent(new InputEvent("beforeinput", { inputType: "insertText", data: "回显", bubbles: true, cancelable: true }));
+        const idle = editor.idle();
+        await new Promise(yes => requestAnimationFrame(() => requestAnimationFrame(yes)));
+        release(); await painting; await idle;
+        const target = layout.firstPageForChunk(chunk) + canvas.measurePool.get(chunk).fragments.find((f: any) => f.blockId === id).page;
+        const nodes = [...stage.querySelectorAll<HTMLElement>('[data-node-id="' + id + '"]')];
+        const rect = nodes[0]?.getBoundingClientRect(), box = canvas.element.getBoundingClientRect();
+        const nativeSpan = native.focusNode?.parentElement?.closest("[data-word-source-node]");
+        return { oldHasChunk, delta: target - oldPage, count: nodes.length, mounted: canvas.window().mountedPages.includes(target),
+          visible: !!rect && rect.bottom > box.top && rect.top < box.bottom, source: session.getChunk(chunk).nodes.get(id).text.startsWith("回显"),
+          echo: nodes[0]?.textContent?.startsWith("回显"), page: Number(nodes[0]?.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex) === target,
+          active: canvas.element.shadowRoot.activeElement === stage, focus: editor.selection.range.focus.offset, nativeId: nativeSpan?.dataset.wordSourceNode,
+          nativeOffset: native.focusOffset + Number(nativeSpan?.dataset.wordFrom), errors };
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, { data: await wordStoreData(await syntheticWordV3EditorStore(64)), crossed });
+    expect(result).toEqual({ oldHasChunk: !crossed, delta: 9, count: 1, mounted: true, visible: true, source: true,
+      echo: true, page: true, active: true, focus: 2, nativeId: crossed ? "p20" : "p31", nativeOffset: 2, errors: [] });
+  } finally { await harness.close(); }
+}, 30000);
