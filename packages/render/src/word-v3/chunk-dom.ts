@@ -538,7 +538,13 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
   if (options.storyViews?.length || localStories.length) {
     const templates = document.createElement("div"); templates.style.display = "none";
     for (const root of localStories) templates.append(instantiateWordNode(document, root, assets));
-    for (const story of options.storyViews ?? []) for (const block of story.blocks) templates.append(instantiateWordNode(document, block, assets));
+    for (const story of options.storyViews ?? []) for (const block of story.blocks) {
+      const template = instantiateWordNode(document, block, assets);
+      // Repeated notes are cloned into a body fragment. Keep the original
+      // story owner so a caret there targets the note, not its reference.
+      if (template.dataset.officeStory === "footnote" || template.dataset.officeStory === "endnote") template.dataset.wordChunkId = story.chunkId;
+      templates.append(template);
+    }
     article.append(templates);
   }
     let captureReflow = options.captureReflow;
