@@ -4275,7 +4275,9 @@ export class WordKernelSession {
           const owner = this.definitionChunk();
           if (this.loaded.has(owner)) owners.add(owner);
           const definitions: WordChunkView[] = [];
-          for (const id of owners) definitions.push(await readMain(id));
+          // Match updateDefinitions when records tie on version and index.
+          for (const id of [...owners].sort((a, b) => this.chunkOrder.get(a)! - this.chunkOrder.get(b)!))
+            definitions.push(await readMain(id));
           this.styles = overlayWordDefinitions(this.baseStyles, this.styles, definitions);
         }
         for (const view of main) this.updateFieldIndices(view);

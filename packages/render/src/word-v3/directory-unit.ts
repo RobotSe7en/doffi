@@ -1,5 +1,5 @@
 import type { WordNodeView, WordSourceElement, WordSourceNode } from "@doffi/core";
-import type { WordDomData } from "./chunk-dom.js";
+import { wordDomData, type WordDomData } from "./chunk-dom.js";
 import type { WordPageFragment } from "./measure-pool.js";
 
 // Embedded fields and opaque native fallbacks can contain thousands of source
@@ -110,16 +110,72 @@ function combine(unit: DirectoryUnit, next: WordDomData, prior?: WordDomData): W
   const merged = visit(next, previous ? prior : undefined, 0);
   return prior && !previous ? { ...merged, children: [...prior.children, ...merged.children] } : merged;
 }
-export function appendDirectoryFragment(fragments: WordPageFragment[], unit: DirectoryUnit, next: WordPageFragment,
-    firstPage: number, last: boolean, style: string): void {
+/** Column projection moves individual rows, leaving their common paragraph in
+ * the narrow logical flow. Its bounding box can miss a whole physical column.
+ * Capture each row once, with no dependency on gaps or rows on other pages. */
+export function columnDirectory(element: HTMLElement, field: HTMLElement, origin: DOMRect, pitch: number): {
+  first: number; last: number; startTop: number;
+  fragment(page: number): Omit<WordPageFragment, "blockId" | "page"> | undefined;
+} | undefined {
+  const pages = new Map<number, { top: number; bottom: number; left: number; right: number; rows: WordDomData[] }>();
+  let startTop: number | undefined;
+  for (const line of field.querySelectorAll<HTMLElement>(":scope > .sdk-field-line")) {
+    const box = line.getBoundingClientRect();
+    const page = Math.max(0, Math.floor((box.top - origin.top + .1) / pitch));
+    const x = box.left - origin.left, y = Math.max(0, box.top - origin.top - page * pitch);
+    startTop ??= page * pitch + y;
+    let group = pages.get(page);
+    if (!group) pages.set(page, group = { top: y, bottom: y, left: x, right: x, rows: [] });
+    group.top = Math.min(group.top, y); group.bottom = Math.max(group.bottom, y + box.height);
+    group.left = Math.min(group.left, x); group.right = Math.max(group.right, x + box.width);
+    const data = wordDomData(line);
+    // The page origin stays fixed even when a second batch expands the
+    // wrapper upward or sideways. Do not rewrite already published rows.
+    const style = (data.attrs.style ?? "") + `;position:absolute;width:${box.width}px;left:calc(${x}px - var(--word-toc-x));top:calc(${y}px - var(--word-toc-y))`;
+    group.rows.push({ ...data, attrs: { ...data.attrs, style } });
+  }
+  if (startTop === undefined) return;
+  const first = Math.min(...pages.keys()), last = Math.max(...pages.keys());
+  const slice = (parent: HTMLElement, page: number, rows: WordDomData[]): WordDomData => {
+    const children: (WordDomData | string)[] = [];
+    if (parent === field) children.push(...rows);
+    else {
+      let before = true;
+      for (const child of parent.childNodes) {
+        if (child.contains(field)) {
+          children.push(slice(child as HTMLElement, page, rows)); before = false;
+        } else if (page === (before ? first : last)) {
+          if (child.nodeType === 1 && !(child as Element).classList.contains("sdk-page-gap")) children.push(wordDomData(child as Element));
+          if (child.nodeType === 3) children.push(child.nodeValue ?? "");
+        }
+      }
+    }
+    const attrs = Object.fromEntries([...parent.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
+    attrs.style = (attrs.style ?? "") + ";position:static";
+    return { tag: parent.localName, attrs, children };
+  };
+  return { first, last, startTop, fragment(page: number) {
+    const group = pages.get(page);
+    if (!group) return;
+    return { topPx: group.top, leftPx: group.left, widthPx: group.right - group.left, heightPx: group.bottom - group.top,
+      data: slice(element, page, group.rows) };
+  } };
+}
+export function appendDirectoryFragment(fragments: WordPageFragment[], unit: DirectoryUnit | undefined, next: WordPageFragment,
+    firstPage: number, last: boolean, style: string, columns = false): void {
   let i = fragments.length - 1;
   while (i >= 0 && fragments[i]!.page === next.page && fragments[i]!.blockId !== next.blockId) i--;
   const prior = i >= 0 && fragments[i]!.page === next.page ? fragments[i] : undefined;
-  const data = combine(unit, next.data, prior?.data);
-  const fragment = { ...(prior ?? next), data: { ...data, attrs: {
+  const data = unit ? combine(unit, next.data, prior?.data) : next.data;
+  const start = prior ?? next;
+  const topPx = Math.min(start.topPx, next.topPx), leftPx = Math.min(start.leftPx, next.leftPx);
+  const widthPx = Math.max(start.leftPx + start.widthPx, next.leftPx + next.widthPx) - leftPx;
+  const heightPx = Math.max(start.topPx + (start.heightPx ?? 0), next.topPx + (next.heightPx ?? 0)) - topPx;
+  if (columns) style += `;position:static;--word-toc-x:${leftPx}px;--word-toc-y:${topPx}px;height:${heightPx}px`;
+  const fragment = { ...next, topPx, leftPx, widthPx, heightPx, data: { ...data, attrs: {
     ...data.attrs, style: style + directoryEdges(next.page === firstPage, last),
   } } };
   if (!prior) fragments.push(fragment);
-  else fragments[i] = { ...fragment, heightPx: next.topPx + (next.heightPx ?? 0) - prior.topPx,
+  else fragments[i] = { ...fragment,
     ...(next.lineBands ? { lineBands: [...(prior.lineBands ?? []), ...next.lineBands] } : {}) };
 }

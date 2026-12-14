@@ -1,4 +1,4 @@
-import { appendDirectoryFragment, directoryEdges, directoryUnit, wordNodeCost } from "./directory-unit.js";
+import { appendDirectoryFragment, columnDirectory, directoryEdges, directoryUnit, wordNodeCost } from "./directory-unit.js";
 import { noteDirectory } from "./note-directory.js";
 import { wordPageSetup } from "../word-grid.js";
 import { projectWordRevisionView, type WordRevisionDisplay, DocumentError, isDocumentTextBoundary } from "@doffi/core";
@@ -823,7 +823,9 @@ export class OffscreenMeasurePool {
       }
       if (flowInset > 0.01) { const spacer = flow.ownerDocument.createElement("div"); spacer.style.height = flowInset + "px"; spacer.className = "sdk-page-gap"; flow.prepend(spacer); }
       const currentElement = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(node.nodeId) + '"]');
-      const directoryStyle = directory && currentElement ? currentElement.style.cssText : "";
+      const columnField = columns > 1 && node.runs?.length === 1 && node.runs[0]!.embed
+        ? currentElement?.querySelector<HTMLElement>(".sdk-field-lines") : undefined;
+      const directoryStyle = currentElement && (directory || columnField) ? currentElement.style.cssText : "";
       if (directory && currentElement) currentElement.style.cssText += directoryEdges(progress.row === 0, rowEnd === rows);
       const previous = directory && progress.row ? undefined : progress.nodes[progress.cursor - 1];
       if (currentElement && previous && (previous.attributes["data-word-style"] ?? previous.tagName) === (node.attributes["data-word-style"] ?? node.tagName)
@@ -874,6 +876,8 @@ export class OffscreenMeasurePool {
       }
       await checkpoint();
       const origin = flow.getBoundingClientRect();
+      const projectedDirectory = columnField && currentElement && columnField.querySelector("[data-word-toc-target]")
+        ? columnDirectory(currentElement, columnField, origin, pitch) : undefined;
       const flowBlocks = [...batch.map(block => flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]')), ...(finalEndnotes.length ? endnoteRegions : [])]
         .filter((element): element is HTMLElement => !!element && element.style.position !== "absolute" && element.closest<HTMLElement>(".sdk-word-floating-table")?.style.position !== "absolute");
       const measuredPageCount = Math.max(paginator.count, pages.length);
@@ -884,10 +888,11 @@ export class OffscreenMeasurePool {
       for (const block of batch) {
         const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
         const box = item?.getBoundingClientRect(), top = box ? box.top - origin.top : inset;
-        const blockStart = Math.max(0, Math.floor((top + 0.1) / pitch));
-        const blockEnd = box ? Math.max(blockStart, Math.floor((box.bottom - origin.top - 0.1) / pitch)) : measuredPageCount - 1;
-        const relTop = basePage * pitch + top - progress.initialInset;
-        const height = rows ? consumed : box?.height ?? 0;
+        const projected = item === currentElement ? projectedDirectory : undefined;
+        const blockStart = projected?.first ?? Math.max(0, Math.floor((top + 0.1) / pitch));
+        const blockEnd = projected?.last ?? (box ? Math.max(blockStart, Math.floor((box.bottom - origin.top - 0.1) / pitch)) : measuredPageCount - 1);
+        const relTop = basePage * pitch + (projected?.startTop ?? top) - progress.initialInset;
+        const height = rows || projected ? consumed : box?.height ?? 0;
         if (!rows || progress.row === 0) progress.blocks.push({ blockId: block.nodeId, startPage: basePage + blockStart, endPage: basePage + blockEnd, relTopPx: relTop, heightPx: height, splitOffsets: [] });
         else {
           const old = progress.blocks[progress.blocks.length - 1]!;
@@ -922,6 +927,16 @@ export class OffscreenMeasurePool {
             if (front && page !== targetPage) continue;
             const data = front ? wordDomData(child) : fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
             if (data) progress.fragments.push({ page: basePage + page, blockId: floatingTable.dataset.nodeId!, layer: front ? "front" : "body", topPx: front ? rect.top - pageTop + wordPx(setup.margins.top) : Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left + (front ? wordPx(setup.margins.left) : 0), widthPx: rect.width, data: stripFragmentOffset(data, dom.document) });
+            continue;
+          }
+          if (projectedDirectory && child === currentElement) {
+            const part = projectedDirectory.fragment(page);
+            if (part) {
+              const block = progress.blocks[progress.blocks.length - batch.length]!;
+              appendDirectoryFragment(progress.fragments, directory, { ...part, page: basePage + page, blockId: node.nodeId,
+                ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}) },
+                block.startPage, rowEnd === rows && page === projectedDirectory.last, directoryStyle, true);
+            }
             continue;
           }
           const rect = child.getBoundingClientRect();

@@ -87,3 +87,70 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
     expect(result.printedRows).toBe(2500);
   } finally { await harness.close(); }
 }, 120000);
+
+it.each([256, 257, 280, 2500])("keeps all %i directory rows inside their physical columns in edit, preview and print", async count => {
+  const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: count, revisions: 0, tableRows: 1 })));
+  const xml = new TextDecoder().decode(files.get("word/document.xml"))
+    .replace("<w:body>", "<w:body><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>目录</w:t></w:r></w:p>")
+    .replace("<w:docGrid", '<w:cols w:num="2" w:space="720"/><w:docGrid');
+  files.set("word/document.xml", new TextEncoder().encode(xml));
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "columns", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(writeOpcZip(files), store, { documentId: "columns", blocksPerChunk: 32 });
+  const harness = await createWordV3AcceptanceBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as unknown as Record<string, any>, api = w.wordV3;
+      const session = api.createWordKernelSession({ actorId: "columns", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+      await session.open();
+      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+      });
+      try {
+        await editor.ready;
+        const canvas = editor.canvas;
+        await canvas.measureAll();
+        const chunk = canvas.layout.chunkIds[0], view = session.getChunk(chunk), id = view.blocks[1].nodeId;
+        const toc = view.records.find((record: any) => record.field === "fields" && /^\s*TOC\b/i.test(record.value.instruction)).value;
+        const entries = await editor.fields.refreshToc(toc.nodeId);
+        await editor.idle();
+        const second = await editor.fields.refreshToc(toc.nodeId);
+        await editor.idle();
+        const headings = session.readOutline();
+        const stable = entries.every((entry: any, i: number) => entry.targetNodeId === headings[i].nodeId &&
+          entry.targetNodeId === second[i].targetNodeId && entry.pageLabel === second[i].pageLabel &&
+          entry.pageLabel === api.wordV3PageLabel(session, canvas.layout, api.wordV3NodePage(canvas.layout, headings[i].chunkId, headings[i].nodeId)));
+        const pages: number[] = canvas.measurePool.get(chunk).fragments.filter((f: any) => f.blockId === id).map((f: any) => f.page);
+        const inspect = async (printed?: HTMLElement[]) => {
+          let seen = 0, outside = 0, unordered = 0, overlap = 0, both = 0;
+          for (const index of pages) {
+            if (!printed) { await canvas.jumpToPage(index); await editor.idle(); }
+            const page: HTMLElement = printed ? printed[index]! : canvas.stage.querySelector('[data-word-page-index="' + index + '"]');
+            const body = page.querySelector<HTMLElement>(".word-v3-body")!, box = body.getBoundingClientRect();
+            const ends: number[] = [];
+            for (const line of body.querySelectorAll<HTMLElement>(".sdk-field-line")) {
+              const rect = line.getBoundingClientRect(), col = rect.left - box.left > box.width / 2 ? 1 : 0;
+              const entry = entries[seen++];
+              if (line.dataset.wordTocTarget !== entry?.targetNodeId ||
+                line.querySelector(".sdk-field-line-page")?.textContent !== entry?.pageLabel) unordered++;
+              if (rect.width <= 0 || rect.height <= 0 || rect.top < box.top - 1 || rect.bottom > box.bottom + 1 ||
+                rect.left < box.left + col * box.width / 2 - 1 || rect.right > box.left + (col + 1) * box.width / 2 + 1) outside++;
+              if (rect.top < (ends[col] ?? -Infinity) - 1 || (!col && ends[1] !== undefined)) overlap++;
+              ends[col] = rect.bottom;
+            }
+            if (ends[0] !== undefined && ends[1] !== undefined) both++;
+          }
+          return { seen, outside, unordered, overlap, twoColumns: both > 0 };
+        };
+        const edit = await inspect();
+        editor.setMode("readonly"); await editor.idle();
+        const preview = await inspect();
+        const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+        try {
+          return { errors, stable, continuous: pages.every((page, i) => page === i), edit, preview, print: await inspect(print.pages) };
+        } finally { print.dispose(); }
+      } finally { await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(store));
+    const expected = { seen: count, outside: 0, unordered: 0, overlap: 0, twoColumns: true };
+    expect(result).toEqual({ errors: [], stable: true, continuous: true, edit: expected, preview: expected, print: expected });
+  } finally { await harness.close(); }
+}, 120000);

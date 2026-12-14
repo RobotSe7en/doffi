@@ -8,7 +8,7 @@ import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } fro
 import { InMemoryChunkStore, InMemorySyncRelay } from "../src/chunk-package/memory-store.js";
 import { readWordStyles } from "../src/word-v3/storage.js";
 import { dailyWord } from "./word-v3-parity-fixture.js";
-import { decodeChunkManifest, encodeChunkSnapshot } from "../src/chunk-package/codec.js";
+import { decodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../src/chunk-package/codec.js";
 import { AssetCacheManager } from "../src/chunk-package/asset-cache.js";
 import * as digest from "../src/document/assets.js";
 import { createKernelWorkerServer } from "../src/worker/kernel-worker-server.js";
@@ -616,6 +616,23 @@ describe("incremental Word saves", () => {
         await read.open({ initialChunkIds: ["s0.c1"] });
         expect(read.getChunk("s0.c1")!.nodes.get("p1")!.text).toBe("sBecond");
       } finally { await read.dispose(); }
+    } finally { await session.dispose(); }
+  });
+
+  it("persists tied tab records in document order when their chunks load in reverse", async () => {
+    const { session, store: target } = await dailyWord();
+    try {
+      for (const i of [2, 1]) {
+        const { chunkId, rootNodeId } = session.getStyles().word.chunks[i]!;
+        const op = session.allocate(chunkId, { kind: "map-set", nodeId: rootNodeId, key: "record:tabs:0",
+          value: { field: "tabs", index: 0, value: { paragraphNodeId: "p" + i, defaultInterval: 48, stops: [] } } });
+        await target.writeChunkDelta(chunkId, encodeOpLogFrame([op]));
+        await session.ensureChunksLoaded([chunkId]);
+      }
+      const live = session.getStyles().word.metadata.word!.tabs;
+      expect(live.map(tab => tab.paragraphNodeId)).toEqual(["p1", "p2"]);
+      await session.flush();
+      expect((await persisted(target)).word.metadata.word!.tabs).toEqual(live);
     } finally { await session.dispose(); }
   });
 

@@ -53,6 +53,18 @@ it("joins same-page directory slices once without mutating an already published 
   }, "后"] } });
 });
 
+it("keeps the full bounds when the next slice starts higher in the second column", () => {
+  const node = paragraph(257), fragments: WordPageFragment[] = [];
+  const first: WordPageFragment = { page: 0, blockId: "para", topPx: 80, leftPx: 0, widthPx: 200, heightPx: 20,
+    data: { tag: "span", attrs: { class: "sdk-field-lines", "data-node-id": "toc" }, children: ["甲"] } };
+  appendDirectoryFragment(fragments, directoryUnit(node, 0, 7900), first, 0, false, "", true);
+  const prior = fragments[0]!;
+  appendDirectoryFragment(fragments, directoryUnit(node, 128, 7900),
+    { ...first, leftPx: 220, topPx: 0, heightPx: 30, data: { ...first.data, children: ["乙"] } }, 0, true, "", true);
+  expect(prior).toMatchObject({ topPx: 80, heightPx: 20, data: { children: ["甲"] } });
+  expect(fragments).toMatchObject([{ topPx: 0, leftPx: 0, widthPx: 420, heightPx: 100, data: { children: ["甲", "乙"] } }]);
+});
+
 it("coordinates theme writes for a shared sheet without reading its text", () => {
   const writes: string[] = [];
   const sheet = { get textContent(): string { throw new Error("unexpected DOM read"); }, set textContent(css: string) { writes.push(css); } } as HTMLStyleElement;

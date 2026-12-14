@@ -467,7 +467,7 @@ export function pageFlow(
   /** Derived directory rows are already indivisible block boxes. Read all boxes
    * before writing gaps, then advance a page cursor without rescanning text. */
   function directoryLines(element: HTMLElement, inset: number, marginBottom: number): boolean {
-    if (pageStride !== 1 || element.closest("td,th") || hasBreaks(element)) return false;
+    if (element.closest("td,th") || hasBreaks(element)) return false;
     const displays = element.querySelectorAll<HTMLElement>(".sdk-field-display");
     const display = displays.length === 1 ? displays[0] : undefined;
     if (!display?.classList.contains("sdk-field-lines")) return false;
@@ -485,7 +485,10 @@ export function pageFlow(
     };
     if (!onlyDirectory(element)) return false;
     const rows = [...display.children] as HTMLElement[];
-    if (rows.length < 4 || rows.some(row => !row.classList.contains("sdk-field-line"))) return false;
+    // In the narrow flow each logical page is a column. Even a single
+    // trailing TOC row must move as a box before its children are projected.
+    if (pageStride === 1 ? rows.length < 4 : !rows[0]?.hasAttribute("data-word-toc-target")) return false;
+    if (rows.some(row => !row.classList.contains("sdk-field-line"))) return false;
     const boxes = rows.map(row => row.getBoundingClientRect()), flowTop = origin();
     // Oversize rows and explicit widow/orphan groups use ordinary fragmentation.
     const css = view.getComputedStyle(element);
