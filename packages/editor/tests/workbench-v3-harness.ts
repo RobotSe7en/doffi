@@ -32,6 +32,7 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
   const cleanup = async (): Promise<void> => { await browser?.close(); if (server.listening) await new Promise<void>(yes => server.close(() => yes())); await rm(directory, { recursive: true, force: true }); };
   try {
     await writeFile(entry, options.entry);
+    // Keep import.meta.url for the actual native Worker URLs used by Playground.
     await build({ configFile: false, logLevel: "error", oxc: { jsx: { development: false } }, define: { "process.env.NODE_ENV": JSON.stringify(options.reactMode ?? "production") }, plugins: options.plugins ? Array.from(options.plugins) : [], resolve: { alias: [
       { find: /^react$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/index.js") },
       { find: /^react\/jsx-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-runtime.js") },
@@ -40,15 +41,21 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
       { find: /^react-dom$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react-dom/index.js") },
       { find: "@doffi/core", replacement: resolve(workbenchRepository, "packages/core/src/index.ts") },
       { find: "@doffi/render", replacement: resolve(workbenchRepository, "packages/render/src/index.ts") },
-    ] }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WorkbenchV3Test", fileName: () => "runtime.js" } } });
+    ] }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["es"], fileName: () => "runtime.js" } } });
     const script = await readFile(resolve(directory, "dist/runtime.js"));
     server.on("request", (request, response) => {
       void (async () => {
         const path = (request.url ?? "/").split("?")[0]!;
         if (path === "/runtime.js") { response.setHeader("Content-Type", "text/javascript"); response.end(script); return; }
+        // Playground imports emit a separate, hashed codec Worker alongside the host module.
+        if (/^\/(?:assets\/)?(?:docx|pptx)-codec-worker-[\w-]+\.js$/.test(path)) {
+          response.setHeader("Content-Type", "text/javascript");
+          response.end(await readFile(resolve(directory, "dist", path.slice(1))));
+          return;
+        }
         if (path === "/workbook-worker.js") { response.setHeader("Content-Type", "text/javascript"); response.end(await readFile(resolve(workbenchRepository, "packages/core/dist/workbook-v3/workbook-worker.js"))); return; }
         if (/^\/fonts\/[\w.-]+\.(woff2?|ttf|otf)$/.test(path)) { response.setHeader("Content-Type", "font/" + extname(path).slice(1)); response.end(await readFile(resolve(workbenchRepository, "apps/playground/src/assets/word-fonts", path.slice(7)))); return; }
-        response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="host" style="width:100%;height:100vh"></div><script src="/runtime.js"></script>');
+        response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="host" style="width:100%;height:100vh"></div><script type="module" src="/runtime.js"></script>');
       })().catch(error => { response.statusCode = 500; response.end(String(error)); });
     });
     await new Promise<void>((yes, no) => { server.once("error", no); server.listen(0, "127.0.0.1", yes); });
