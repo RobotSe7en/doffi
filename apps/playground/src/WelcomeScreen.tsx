@@ -1,3 +1,4 @@
+import { DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
 import { useState } from "react";
 import type { DragEvent, ReactNode } from "react";
 import { OfficeIcon as Icon } from "@doffi/editor/react";
@@ -240,7 +241,7 @@ export function WelcomeScreen({
           >
             选择文件
           </button>
-          <small>最大 64 MiB</small>
+          <small>最大 {DEFAULT_OFFICE_FILE_BYTES / 1024 / 1024} MiB</small>
         </div>
         <div className="local-file-note">
           <Icon name="shield" size={20} />

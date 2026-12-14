@@ -1,7 +1,7 @@
 import { inflateRawSync } from "node:zlib";
 import { DocumentError, decodeChunkManifest } from "@doffi/core";
 import type { ChunkPackageStore, DocumentKind } from "@doffi/core";
-import { importDocxToChunkedPackage, importPptxToChunkedPackage, importXlsxToChunkedPackage, exportChunkedPackageToDocx, exportChunkedPackageToPptx, exportChunkedPackageToXlsx } from "@doffi/office";
+import { DEFAULT_OFFICE_FILE_BYTES, importDocxToChunkedPackage, importPptxToChunkedPackage, importXlsxToChunkedPackage, exportChunkedPackageToDocx, exportChunkedPackageToPptx, exportChunkedPackageToXlsx } from "@doffi/office";
 import type { DocxChunkImportOptions, DocxChunkExportOptions, PptxImportOptions, PptxExportOptions, XlsxChunkImportOptions, DocxChunkImportResult, PptxChunkImportResult, XlsxChunkImportResult, DocxExportResult, PptxExportResult } from "@doffi/office";
 export type OfficeKind = "docx" | "xlsx" | "pptx";
 export interface OfficeChunkImportOptions {
@@ -108,7 +108,7 @@ export function detectOfficeKind(bytes: Uint8Array): OfficeKind {
     return [...roots][0]!;
 }
 export async function importOfficeToChunkedPackage(bytes: Uint8Array, store: ChunkPackageStore, options: OfficeChunkImportOptions): Promise<OfficeChunkImportResult> {
-    if (!(bytes instanceof Uint8Array) || bytes.byteLength > quota(options.maxInputBytes ?? 64 * 1024 * 1024))
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > quota(options.maxInputBytes ?? DEFAULT_OFFICE_FILE_BYTES))
         throw new DocumentError("ResourceLimitExceeded", "Office input exceeds its byte quota.");
     const detected = detectOfficeKind(bytes), kind = options.kind ?? detected;
     if (kind !== detected)
@@ -125,11 +125,11 @@ export async function exportChunkedPackageToOffice(store: ChunkPackageStore, opt
     if (kind === "docx") result = { kind, ...await exportChunkedPackageToDocx(store, options.docx) };
     else if (kind === "xlsx") result = { kind, ...await exportChunkedPackageToXlsx(store, {repairThreadPlaceholders:true,...options.xlsx}) };
     else result = { kind, ...await exportChunkedPackageToPptx(store, { ...options.pptx, verifyReopen: false }) };
-    if (result.bytes.length > quota(options.maxOutputBytes ?? 64 * 1024 * 1024))
+    if (result.bytes.length > quota(options.maxOutputBytes ?? DEFAULT_OFFICE_FILE_BYTES))
         throw new DocumentError("ResourceLimitExceeded", "Office output exceeds its byte quota.");
     if (options.verifyReopen) {
         const { emptyChunkPackage } = await import("./package-io.js");
-        await importOfficeToChunkedPackage(result.bytes, emptyChunkPackage(manifest.kind, manifest.documentId), { kind, documentId: manifest.documentId, maxInputBytes: options.maxOutputBytes ?? 64 * 1024 * 1024 });
+        await importOfficeToChunkedPackage(result.bytes, emptyChunkPackage(manifest.kind, manifest.documentId), { kind, documentId: manifest.documentId, maxInputBytes: options.maxOutputBytes ?? DEFAULT_OFFICE_FILE_BYTES });
     }
     return result;
 }

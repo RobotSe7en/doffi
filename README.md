@@ -103,6 +103,18 @@ const { bytes } = await exportChunkedPackageToOffice(store, { verifyReopen: true
 await writeFile("output.docx", bytes);
 ```
 
+v3 分块导入和可编辑导出的原生文件默认上限为 256 MiB（`@doffi/office` 的 `DEFAULT_OFFICE_FILE_BYTES`）。Playground、Node 和 CLI 使用同一默认值。宿主可用 `maxInputBytes`、`maxOutputBytes` 或各格式选项收紧限制。CLI 的 `--max-bytes` 还会检查序列化后的包大小，Base64 编码会增加字节数。
+
+| 检查对象 | 默认上限 |
+| --- | --- |
+| DOCX、PPTX 单部件 / 解压总量 | 128 MiB / 512 MiB，分别最多 8,192 / 16,384 个部件 |
+| XLSX 流式工作表 / 解压总量 | 768 MiB / 1,024 MiB，最多 2,400 万个单元格、100 万个公式 |
+| 单块快照、共享样式与字典 | 各 96 MiB、600 万个值 |
+| 本地 Kernel 和 Workbook Worker 消息 | 128 MiB，按协议估算对象开销 |
+| Node 单次快照合并输入 | 128 MiB，含快照与操作日志 |
+
+这些值用于拒绝超限输入。实际可流畅编辑的规模取决于内容复杂度和设备内存，压缩文件大小无法预测峰值内存。通用 ZIP、协作同步、操作日志和 PDF/PNG 输出各有独立限制。可用 `pnpm exec vitest run packages/node/tests/v3-native-limits.test.ts` 检查三种格式的边界和保存重开，只使用仓库内的小样例。
+
 浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。
 
 完整 Office 工作台统一从 `@doffi/editor/react` 导入 `WordWorkbench`、`WorkbookWorkbench`、`PresentationWorkbench`，使用原生 React 控件和恢复的 V1 紧凑 macOS Office 操作样式。阶段 4～8 的常规功能区界面已提前展示；未迁移的操作灰色禁用，不表示底层功能已经完成。Plain JS 工作台及 DOM 控件工厂已移除；普通 JS 宿主继续使用零 React 核心编辑器 `mount*V3Editor`。标题、模式、忙碌状态、字体和宿主回调更新保留同一画布，外部会话由宿主释放。React 18/19、Node SSR、ShadowRoot 和 LAN HTTP 接入详见[接入说明](docs/workbench.md#v3-sdk-公共工作台)。原生来源保留在 [DOCX](examples/docx/)、[PPTX](examples/pptx/) 与 [XLSX](examples/xlsx/)。

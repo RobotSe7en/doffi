@@ -57,6 +57,7 @@ export function composeWordTypography(
   model: ContentDocumentModel,
   limits: Readonly<RenderLimits>,
   scope?: HTMLElement,
+  maxWork: number = limits.maxNodes * 32,
 ): void {
   const snapshot = model.snapshot();
   if (!snapshot.metadata.word) return;
@@ -160,7 +161,7 @@ export function composeWordTypography(
     let previous: Kind = "other",
       previousSize = 0;
     const visit = (node: Node): void => {
-      if (++work > limits.maxNodes * 32)
+      if (++work > maxWork)
         throw new DocumentError(
           "ResourceLimitExceeded",
           "Word typography exceeds its render work budget.",
@@ -199,7 +200,7 @@ export function composeWordTypography(
         boundaries: { at: number; size: number }[] = [];
       if (pureCjkOrPunct.test(data)) {
         work += data.length;
-        if (work > limits.maxNodes * 32)
+        if (work > maxWork)
           throw new DocumentError(
             "ResourceLimitExceeded",
             "Word typography exceeds its render work budget.",
@@ -212,7 +213,7 @@ export function composeWordTypography(
         previousSize = size;
       } else {
         for (const cluster of segmenter.segment(data)) {
-          if (++work > limits.maxNodes * 32)
+          if (++work > maxWork)
             throw new DocumentError(
               "ResourceLimitExceeded",
               "Word typography exceeds its render work budget.",

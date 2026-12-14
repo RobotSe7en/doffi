@@ -178,6 +178,26 @@ it("settles a malformed forward reply immediately and releases its pending slot"
     expect(endpoint.terminate).toHaveBeenCalledOnce();
 });
 
+it("allows a large local workbook dictionary on the reverse store channel", async () => {
+    let injected = false;
+    const endpoint = pair(message => {
+        if (message.kind !== "storeResponse") return;
+        const reply = message.value as { tokens?: { workbook?: { data: { strings: string[] } } } };
+        const strings = reply?.tokens?.workbook?.data.strings;
+        if (!strings) return;
+        strings.push(...Array.from({ length: 512 }, (_, i) => String(i) + "名".repeat(24000)));
+        injected = true;
+    });
+    const session = createWorkbookKernelSession({ actorId: "host", store: await source(), clientOptions: { createWorker: () => endpoint } });
+    try {
+        await session.open();
+        expect(injected).toBe(true);
+        expect((await session.getCell("s", 0, 0)).value).toBe(5);
+    } finally {
+        await session.dispose();
+    }
+});
+
 it("enforces the configured call budget on the Worker without rejecting larger internal replies", async () => {
     const endpoint = pair(() => {});
     const session = createWorkbookKernelSession({ actorId: "host", store: await source(), clientOptions: {

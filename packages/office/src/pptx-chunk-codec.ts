@@ -1,3 +1,4 @@
+import { withNativeLimits } from "./native-limits.js";
 import { attachPptxMedia, detachPptxMedia, mediaOwner } from "./pptx-v3/media-codec.js";
 import { encodeUtf8, decodeUtf8 } from "./ooxml/codecs.js";
 import { replayPptxNativeResiduals } from "./pptx-v3/native-residual.js";
@@ -13,6 +14,7 @@ export interface PptxChunkImportResult {
 }
 /** Native OOXML mapping remains first-party and single-sourced. */
 export async function importPptxToChunkedPackage(bytes: Uint8Array, store: ChunkStore & AssetStreamProvider, options: PptxImportOptions): Promise<PptxChunkImportResult> {
+    options = withNativeLimits("pptx", options);
     const target = presentationStore(store), detached = detachPptxMedia(bytes, options), model = importPptxModel(detached.bytes, options), assets: Record<string, PresentationCasReference> = {}, dedup = new Map<string, {
         readonly sha256: string;
         readonly byteLength: number;
@@ -74,6 +76,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
 }
 /** Sequential current-source projection; only actually referenced media is fetched. */
 export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStreamProvider, options: PptxExportOptions & { readonly verifyReopen?: boolean } = {}): Promise<PptxExportResult> {
+    options = withNativeLimits("pptx", options);
     const target = presentationStore(store), { manifest } = await readChunkPackage(target), stored = await target.readStyles(), sourceStyles = readPresentationStyles(stored.tokens, stored.themeCss);
     const assets = { ...sourceStyles.presentation.assets }, residuals = [...sourceStyles.presentation.nativeResiduals ?? []];
     async function* slides(): AsyncGenerator<SlideChunkView> {

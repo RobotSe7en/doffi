@@ -1,3 +1,4 @@
+import { chunkedXlsxLimits } from "../native-limits.js";
 import { nativeCommentThreads, patchWorkbookComments } from "./comments-patch.js";
 import { WorkbookRuleWriter } from "./rules-patch.js";
 import { patchWorkbookStyles } from "./styles-patch.js";
@@ -65,8 +66,8 @@ function chunkLimits(options: XlsxReadOptions) {
     // Validate explicit options before applying the chunk codec defaults.
     xlsxLimits(options);
     return xlsxLimits({ ...options,
-        nativeLimits: { maxPartBytes: 512*1024*1024, maxPackageBytes: 768*1024*1024, maxXmlNodes: 64_000_000, ...options.nativeLimits },
-        workbookLimits: { maxCells: 12_000_000, maxFormulas: 500_000, ...options.workbookLimits }
+        nativeLimits: { ...chunkedXlsxLimits.nativeLimits, ...options.nativeLimits },
+        workbookLimits: { ...chunkedXlsxLimits.workbookLimits, ...options.workbookLimits },
     });
 }
 export async function importXlsxToChunkedPackage(bytes: Uint8Array, store: WorkbookV3PackageStore, options: XlsxChunkImportOptions): Promise<XlsxChunkImportResult> {
@@ -111,7 +112,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                     const source = literal(node);
                     units += source.length;
                     if (strings.length >= limits.native.maxSharedStrings || units > limits.native.maxSharedStringCodeUnits)
-                        throw new Error("Shared string budget exceeded.");
+                        throw new DocumentError("ResourceLimitExceeded", "Shared string budget exceeded.");
                     const rich = richRuns(node, styles);
                     if (rich) sharedRichText.set(strings.length, rich);
                     strings.push(source);
@@ -156,7 +157,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
         }, second: boolean): void => {
             if (!second) {
                 writer.visit(at.row);
-                if (++cells > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
+                if (++cells > limits.workbook.maxCells) throw new DocumentError("ResourceLimitExceeded", "Cell budget exceeded.");
                 const f = child(node, "f", S);
                 if (f && value(f, "t") === "shared") {
                     const key = value(f, "si")!;
@@ -164,7 +165,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                     members.push(at.row * 16384 + at.column);
                     sharedGroups.set(key, members);
                 }
-                if (f && ++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
+                if (f && ++formulaCount > limits.workbook.maxFormulas) throw new DocumentError("ResourceLimitExceeded", "Formula budget exceeded.");
             }
             const raw = child(node, "v", S), inline = child(node, "is", S), kind = value(node, "t") ?? "n", rawValue = text(raw), formula = second ? { expression: cellFormula(node, at, sharedFormulas, 1), needsSecondPass: false } : cellFormulaSinglePass(node, at, sharedFormulas, defined);
             if (!second && kind === "s")
@@ -218,7 +219,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
         };
         const denseRow = ({ row, values, count, formula, shared, styles: formats }: DenseRowReader): void => {
             writer.visit(row);
-            if ((cells += count) > limits.workbook.maxCells) throw new Error("Cell budget exceeded.");
+            if ((cells += count) > limits.workbook.maxCells) throw new DocumentError("ResourceLimitExceeded", "Cell budget exceeded.");
             const length = formula ? count - 1 : count;
             for (let first = 0; first < length; first += 32) {
                 const id = engine.tileId(sheet.sheetId, row, first);
@@ -244,7 +245,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                 }
             }
             if (formula) {
-                if (++formulaCount > limits.workbook.maxFormulas) throw new Error("Formula budget exceeded.");
+                if (++formulaCount > limits.workbook.maxFormulas) throw new DocumentError("ResourceLimitExceeded", "Formula budget exceeded.");
                 const column = count - 1;
                 calculationChain.formula(sheet.nativeId, {row,column});
                 formulaIndex.set(sheet.sheetId + "." + row + "." + column, {sheetId:sheet.sheetId,row,column,expression:formula});

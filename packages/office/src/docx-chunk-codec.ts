@@ -1,3 +1,4 @@
+import { withNativeLimits } from "./native-limits.js";
 import { strFromU8 } from "fflate";
 import { assembleWordPackage, createDocumentKernel, createWordChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openDocument, projectWordChunk, readChunkPackage, readIndexedChunk, readWordStyles, setWordStyles, wordChunkAssetReferences, DocumentError } from "@doffi/core";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, WordCasReference, WordChunkModelOptions, WordChunkView, WordPackageStore } from "@doffi/core";
@@ -22,6 +23,7 @@ function writable(store: ChunkStore & AssetStreamProvider): WordPackageStore {
 }
 /** Reuse the native importer once; partition its result, with no second OOXML mapper. */
 export async function importDocxToChunkedPackage(bytes: Uint8Array, store: ChunkStore & AssetStreamProvider, options: DocxChunkImportOptions): Promise<DocxChunkImportResult> {
+  options = withNativeLimits("docx", options);
   const target = writable(store), { blocksPerChunk, tableRowsPerChunk, ...nativeOptions } = options, { model, report } = importDocxModel(bytes, nativeOptions), assets: Record<string, WordCasReference> = {}, dedup = new Map<string, {
     sha256: string;
     byteLength: number;
@@ -51,6 +53,7 @@ export async function importDocxToChunkedPackage(bytes: Uint8Array, store: Chunk
 }
 /** Sequential chunk assembly is confined to the native export boundary. */
 export async function exportChunkedPackageToDocx(store: ChunkStore & AssetStreamProvider, options: DocxChunkExportOptions = {}): Promise<DocxExportResult> {
+  options = withNativeLimits("docx", options);
   const target = writable(store), { manifest } = await readChunkPackage(target), storedStyles = await target.readStyles(), sourceStyles = readWordStyles(storedStyles.tokens, storedStyles.themeCss);
   const assets = { ...sourceStyles.word.assets };
   const styles = setWordStyles(sourceStyles.tokens, sourceStyles.themeCss, { ...sourceStyles.word, assets });

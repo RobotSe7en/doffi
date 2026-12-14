@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PERSISTED_DATA_LIMITS } from "./limits.js";
 import { validateKernelValue } from "./kernel-value.js";
 import type { ActorPresence, KernelChunkSnapshot, KernelOpPayload, KernelValue, OpEnvelope } from "../kernel/types.js";
 
@@ -78,15 +79,21 @@ export const ChunkManifestSchema = z.strictObject({
     ctx.addIssue({ code: "custom", message: "Outline references an unindexed chunk." });
 });
 export type ChunkManifest = z.infer<typeof ChunkManifestSchema>;
-export const StyleTokensSchema = z.strictObject({
-  workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
-  presentation: z.strictObject({ format: z.literal("doffi-presentation-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
-  word: z.strictObject({ format: z.literal("doffi-word-chunks"), version: z.literal(1), data: KernelValueSchema }).optional(),
+// The shared dictionary can be larger than a single operation payload.
+function styleTokensSchema(sharedDataSchema: z.ZodType<KernelValue>) { return z.strictObject({
+  workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
+  presentation: z.strictObject({ format: z.literal("doffi-presentation-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
+  word: z.strictObject({ format: z.literal("doffi-word-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
   colors: z.record(id, z.string().max(1024)),
   fonts: z.record(id, z.strictObject({ ascii: id.optional(), hAnsi: id.optional(), eastAsia: id.optional(), cs: id.optional() })),
   styles: z.record(id, z.strictObject({ basedOn: id.optional(), properties: z.record(id, KernelValueSchema) })),
   numbering: z.record(id, KernelValueSchema),
-});
+}); }
+export const StyleTokensSchema = styleTokensSchema(z.custom<KernelValue>(value => {
+  try { validateKernelValue(value, PERSISTED_DATA_LIMITS); return true; } catch { return false; }
+}));
+// JSON codecs have already checked all nested values against the caller's budget.
+export const StyleTokensShapeSchema = styleTokensSchema(z.custom<KernelValue>(value => value !== undefined));
 export type ChunkStyleTokens = z.infer<typeof StyleTokensSchema>;
 export const SuggestionOverlaySchema = z.strictObject({ branchId: SuggestionBranchIdSchema, operations: z.array(OpEnvelopeSchema).max(1_000_000) }).superRefine((overlay, ctx) => {
   if (overlay.operations.some(op => op.branchId !== overlay.branchId)) ctx.addIssue({ code: "custom", message: "Overlay operation branch mismatch." });

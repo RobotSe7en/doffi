@@ -286,7 +286,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     for (const root of work.get(descriptor.chunkId)!) index(root, false);
   }
   const revisionNodes = new Map((metadata.word?.revisions ?? []).map(revision => [revision.nodeId, revision]));
-  const resolver = new SourceStyleResolver(snapshot.styles.map(style => style.css), DEFAULT_DOCUMENT_READ_LIMITS, new Set(revisionNodes.keys())), styleNodes = new WeakMap<Tree.Element, SourceStyleNode>();
+  const resolver = new SourceStyleResolver(snapshot.styles.map(style => style.css), contentSource(model)?.limits ?? DEFAULT_DOCUMENT_READ_LIMITS, new Set(revisionNodes.keys())), styleNodes = new WeakMap<Tree.Element, SourceStyleNode>();
   const styleNode = (node: Tree.Element): SourceStyleNode => {
     let value = styleNodes.get(node);
     if (!value) {

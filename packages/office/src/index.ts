@@ -1,3 +1,4 @@
+export { DEFAULT_OFFICE_FILE_BYTES } from "./native-limits.js";
 export { DEFAULT_MAX_ZIP_BYTES, readDocumentZip, writeDocumentZip, writeDocumentZipAsync } from "./document-zip.js";
 export type { DocumentZipOptions } from "./document-zip.js";
 export type { DocxImportOptions, DocxImportReport } from "./docx-import.js";

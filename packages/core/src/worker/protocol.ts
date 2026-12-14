@@ -1,3 +1,4 @@
+import { DEFAULT_LOCAL_MESSAGE_BYTES } from "../chunk-package/limits.js";
 import { DocumentError } from "../errors.js";
 import type { KernelEngine } from "../kernel/types.js";
 
@@ -24,7 +25,7 @@ export interface KernelRpcCancel { readonly protocol: typeof DOFFI_KERNEL_PROTOC
 export interface KernelRpcResponse { readonly protocol: typeof DOFFI_KERNEL_PROTOCOL; readonly kind: "response"; readonly requestId: number; readonly value?: unknown; readonly error?: { readonly code: string; readonly message: string } }
 export function kernelTransportConfig(input: KernelTransportOptions = {}): KernelTransportConfig {
   if (!plain(input) || !only(input, ["maxMessageBytes", "maxMessageDepth", "maxPendingRequests", "requestTimeoutMs"])) invalidKernelMessage("Invalid kernel transport options.");
-  const config = { maxMessageBytes: 32 * 1024 * 1024, maxMessageDepth: 64, maxPendingRequests: 32, requestTimeoutMs: 60_000, ...input };
+  const config = { maxMessageBytes: DEFAULT_LOCAL_MESSAGE_BYTES, maxMessageDepth: 64, maxPendingRequests: 32, requestTimeoutMs: 60_000, ...input };
   if (!Object.values(config).every(value => Number.isSafeInteger(value) && value > 0) || config.requestTimeoutMs > 2_147_483_647) invalidKernelMessage("Kernel budgets must be positive safe integers.");
   return config;
 }

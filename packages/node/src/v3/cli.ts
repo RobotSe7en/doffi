@@ -1,3 +1,4 @@
+import { DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
 import { readFile, writeFile, stat } from "node:fs/promises";
 import { DocumentError } from "@doffi/core";
 import type { ConverterOptions } from "../render.js";
@@ -26,7 +27,7 @@ export async function runV3Command(args: readonly string[], signal?: AbortSignal
     }
     if (flags.has("--verify-reopen") && !["true", "false"].includes(flags.get("--verify-reopen")!))
         throw new DocumentError("InvalidOperation", "verify-reopen must be true or false.");
-    const maximum = Number(flags.get("--max-bytes") ?? 128 * 1024 * 1024);
+    const maximum = Number(flags.get("--max-bytes") ?? DEFAULT_OFFICE_FILE_BYTES);
     if (!Number.isSafeInteger(maximum) || maximum < 1)
         throw new DocumentError("InvalidOperation", "Invalid CLI byte budget.");
     let host: ConverterOptions = {};

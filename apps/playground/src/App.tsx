@@ -1,3 +1,4 @@
+import { DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
 import { useRef, useState } from "react";
 import { WelcomeScreen } from "./WelcomeScreen.js";
 import { WordV3Playground } from "./WordV3Playground.js";
@@ -39,8 +40,12 @@ export function App() {
         : /\.pptx$/i.test(file.name)
           ? "Presentation"
           : undefined;
-    if (!kind || file.size > (kind === "Workbook" ? 128 : 64) * 1024 * 1024) {
-      setError("DOCX、PPTX 最大 64 MiB，XLSX 最大 128 MiB。");
+    if (!kind) {
+      setError("请选择 DOCX、PPTX 或 XLSX 文件。");
+      return;
+    }
+    if (file.size > DEFAULT_OFFICE_FILE_BYTES) {
+      setError(`文件不得超过 ${DEFAULT_OFFICE_FILE_BYTES / 1024 / 1024} MiB。`);
       return;
     }
     setError("");

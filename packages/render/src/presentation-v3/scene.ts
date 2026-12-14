@@ -130,7 +130,8 @@ export class PresentationV3SceneBuilder {
       [prototype(masterNode, definition, "master"), prototype(layoutNode, definition, "layout")].filter((n): n is SlideNodeView => !!n)); });
     const ordered = this.currentStyles.presentation.slides.filter(slide => !slide.deleted).slice().sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.chunkId.localeCompare(b.chunkId));
     const slideNumber = (metadata.firstSlideNumber ?? 1) + ordered.findIndex(slide => slide.chunkId === view.chunkId);
-    return { view, width: metadata.size.width, height: metadata.size.height, slideNumber, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver, sources,
+    // Share the compiled theme, but charge inline CSS only to this scene.
+    return { view, width: metadata.size.width, height: metadata.size.height, slideNumber, objects: [...inherited, ...own], source: rootSource, ...(background ? { background } : {}), resolver: this.resolver.fork(), sources,
       charts: [...metadata.charts, ...(view.records.charts as unknown as PresentationMetadata["charts"] ?? [])], dataSets: [...metadata.dataSets, ...(view.records.dataSets as unknown as PresentationMetadata["dataSets"] ?? [])] };
   }
 }
