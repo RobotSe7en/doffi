@@ -5,8 +5,7 @@ import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } fro
 import type { WordV3PasteData } from "./clipboard.js";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
-import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection } from "./selection.js";
-import type { WordV3Point, WordV3Selection } from "./selection.js";
+import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection, type WordV3Point, WordV3Selection } from "./selection.js";
 import type { WordV3Commands } from "./commands.js";
 import { wordV3SelectionFormat, wordV3TableContext, wordV3TableCells, wordV3ListState } from "./state.js";
 import type { WordV3Pins } from "./table-resize.js";
@@ -25,6 +24,8 @@ export interface WordV3InputHost {
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
+interface PendingSelection { readonly selection: WordV3Selection; readonly page: number | undefined }
+type NativeEndpoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
 interface NativeSegment { readonly point: WordV3Point; readonly element: HTMLElement; readonly before: string; readonly from: number; readonly to: number; readonly pageIndex?: number }
 /** Events never mutate a second document model: native DOM is a transient IME buffer. */
 export class WordV3Input {
@@ -36,7 +37,22 @@ export class WordV3Input {
   private disposed = false;
   private selectionSuspensions = 0;
   private pendingPlainTextPasteUntil = 0;
-  suspendSelection(): () => void { this.selectionSuspensions++; return () => { this.selectionSuspensions--; }; }
+  private suspendedNative: NativeEndpoints | undefined;
+  private pendingSelection: PendingSelection | undefined;
+  private rememberNative(native: Selection | null): void {
+    this.suspendedNative = native ? { anchorNode: native.anchorNode, anchorOffset: native.anchorOffset, focusNode: native.focusNode, focusOffset: native.focusOffset } : undefined;
+  }
+  suspendSelection(): () => void {
+    if (!this.selectionSuspensions) this.rememberNative(wordV3NativeSelection(this.host.canvas.stage));
+    this.selectionSuspensions++;
+    return () => {
+      this.selectionSuspensions--;
+      if (!this.selectionSuspensions) {
+        this.suspendedNative = undefined;
+        if (this.pendingSelection) this.applyPending(this.pendingSelection);
+      }
+    };
+  }
   constructor(readonly host: WordV3InputHost) {
     const stage = host.canvas.stage, doc = stage.ownerDocument;
     const listen = (target: EventTarget, name: string, callback: EventListener): void => { target.addEventListener(name, callback); this.unsubs.push(() => target.removeEventListener(name, callback)); };
@@ -62,17 +78,50 @@ export class WordV3Input {
     });
   }
   get composing(): boolean { return this.compositionActive || !!this.composition || this.endingComposition; }
-  private execute(work: () => Promise<unknown>): void { void this.host.run(work).catch(error => this.host.error(error)); }
+  private applyPending(pending: PendingSelection): void {
+    if (this.pendingSelection === pending) this.pendingSelection = undefined;
+    try {
+      const range = pending.selection.range!;
+      this.host.selection.set(range.anchor, range.focus);
+      if (this.host.editable) this.host.pins.pin("focus", range.focus, pending.page);
+    } finally { pending.selection.clear(); }
+  }
+  private execute(work: () => Promise<unknown>): void {
+    // A new caret chosen while an earlier command is repainting belongs to
+    // this queued edit. The earlier restore must not consume or overwrite it.
+    const pending = this.pendingSelection; this.pendingSelection = undefined;
+    const task = this.host.run(pending ? () => { this.applyPending(pending); return work(); } : work);
+    void task.catch(error => { pending?.selection.clear(); this.host.error(error); });
+  }
   capture(): boolean {
-    if (this.selectionSuspensions) return false;
     const stage = this.host.canvas.stage, native = wordV3NativeSelection(stage);
     const root = stage.getRootNode() as ShadowRoot;
     if (!native || root.activeElement !== stage && !stage.contains(root.activeElement)) return false;
+    if (this.selectionSuspensions) {
+      const previous = this.suspendedNative;
+      // Rapid typing sees the old DOM until the previous refresh finishes.
+      // Ignore that unchanged caret and the container boundaries exposed by
+      // detached pages. Keep only a new, explicit source selection.
+      if (previous && previous.anchorNode === native.anchorNode && previous.anchorOffset === native.anchorOffset &&
+          previous.focusNode === native.focusNode && previous.focusOffset === native.focusOffset) return false;
+      if (!native.anchorNode?.parentElement?.closest("[data-word-source-node]") ||
+          !native.focusNode?.parentElement?.closest("[data-word-source-node]")) return false;
+    }
     const anchor = wordV3DomPoint(stage, native.anchorNode, native.anchorOffset), focus = wordV3DomPoint(stage, native.focusNode, native.focusOffset);
     if (!anchor || !focus) return false;
+    if (this.selectionSuspensions) {
+      const valid = (point: WordV3Point): boolean => point.offset <= (this.host.session.getChunk(point.chunkId)?.nodes.get(point.nodeId)?.text?.length ?? -1);
+      if (!valid(anchor) || !valid(focus)) return false;
+      const selection = this.pendingSelection?.selection ?? new WordV3Selection(this.host.session);
+      selection.set(anchor, focus);
+      this.pendingSelection = { selection, page: wordV3DomPage(native.focusNode) };
+      this.rememberNative(native);
+      return false;
+    }
     this.host.selection.set(anchor, focus); if (this.host.editable) this.host.pins.pin("focus", focus, wordV3DomPage(native.focusNode)); return true;
   }
   restore(): void {
+    if (this.pendingSelection && !this.composing) this.applyPending(this.pendingSelection);
     const range = this.host.selection.range; if (!range || this.composing) return;
     const anchor = wordV3DomBoundary(this.host.canvas.stage, range.anchor, this.host.pins.pageForPoint(range.anchor)), focus = wordV3DomBoundary(this.host.canvas.stage, range.focus, this.host.pins.pageForPoint(range.focus));
     const native = wordV3NativeSelection(this.host.canvas.stage);
@@ -81,9 +130,12 @@ export class WordV3Input {
     // A virtual range may span an unmounted endpoint. An older native caret is
     // not its DOM projection and must not overwrite it on selectionchange.
     else native.removeAllRanges();
+    if (this.selectionSuspensions) this.rememberNative(native);
   }
   private nativeSegment(): NativeSegment | undefined {
-    this.capture(); const point = this.host.selection.range?.focus; if (!point) return undefined;
+    this.capture();
+    if (this.pendingSelection) this.applyPending(this.pendingSelection);
+    const point = this.host.selection.range?.focus; if (!point) return undefined;
     const boundary = wordV3DomBoundary(this.host.canvas.stage, point, this.host.pins.pageForPoint(point)), parent = boundary?.node.nodeType === 1 ? boundary.node as HTMLElement : boundary?.node.parentElement;
     const element = parent?.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li,blockquote"); if (!element) return undefined;
     const spans = [...element.querySelectorAll<HTMLElement>("[data-word-source-node]")].filter(e => e.dataset.wordSourceNode === point.nodeId), from = Math.min(point.offset, ...spans.map(e => Number(e.dataset.wordFrom))), to = Math.max(point.offset, ...spans.map(e => Number(e.dataset.wordTo)));
@@ -286,5 +338,5 @@ export class WordV3Input {
     this.host.selection.set(point); this.host.pins.release("focus"); this.host.changedSelection();
   }
 
-  dispose(): void { this.disposed = true; this.segment = undefined; this.composition = undefined; this.compositionActive = false; this.endingComposition = false; for (const unsub of this.unsubs) unsub(); this.host.pins.release("composition"); this.host.pins.release("focus"); }
+  dispose(): void { this.disposed = true; this.suspendedNative = undefined; this.pendingSelection?.selection.clear(); this.pendingSelection = undefined; this.segment = undefined; this.composition = undefined; this.compositionActive = false; this.endingComposition = false; for (const unsub of this.unsubs) unsub(); this.host.pins.release("composition"); this.host.pins.release("focus"); }
 }
