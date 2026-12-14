@@ -1960,11 +1960,16 @@ export class WorkbookKernelSession {
             return result;
         });
     }
+    /** @internal Inline readers must load the target first. Range writes never
+     * expand into per-cell clocks, so both sources participate in the LWW read. */
+    static loadedCellVersion(session: WorkbookKernelSession, id: string, row: number, column: number): ItemId | undefined {
+        const stamp = session.engine.tiles.get(id)?.clocks.get(tileOffset(row, column));
+        const range = session.journal.winner(id, row, column);
+        return range && (!stamp || winsCell(range, stamp)) ? range.opId : stamp;
+    }
     private validationCellStamp(sheetId:string,row:number,column:number):string {
-        const id=this.engine.tileId(sheetId,row,column);
-        const stamp=this.engine.tiles.get(id)?.clocks.get(tileOffset(row,column));
-        const batch=this.journal.winner(id,row,column);
-        return this.canonicalCellStamp(batch && (!stamp || winsCell(batch,stamp)) ? batch.opId : stamp,{sheetId,row,column});
+        const id = this.engine.tileId(sheetId, row, column);
+        return this.canonicalCellStamp(WorkbookKernelSession.loadedCellVersion(this, id, row, column), { sheetId, row, column });
     }
     async validateCellInput(sheetId:string,row:number,column:number,value:WorkbookV3Cell) {
         this.check();
@@ -2460,9 +2465,7 @@ export class WorkbookKernelSession {
     private checkProposalStamp(op: OpEnvelope, value: WorkbookV3CellOperationValue): void {
         const expected = op.condition?.previous;
         if (expected === undefined) return;
-        const prior = this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(value.row, value.column));
-        const layer = this.journal.winner(op.chunkId, value.row, value.column);
-        const winner = layer && (!prior || winsCell(layer, prior)) ? layer.opId : prior;
+        const winner = WorkbookKernelSession.loadedCellVersion(this, op.chunkId, value.row, value.column);
         if (expected === null ? !!winner : expected.actor !== winner?.actor || expected.seq !== winner.seq)
             throw new DocumentError("RevisionConflict", "The suggested cell was edited.");
     }
