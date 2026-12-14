@@ -1749,7 +1749,7 @@ export class WorkbookKernelSession {
             for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
                 for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++) {
                     const id = workbookTileId(area.sheetId, r, c);
-                    if ((this.manifest.chunkIndex[id] || this.journal.has(id)) && !this.engine.tiles.has(id))
+                    if (this.manifest.chunkIndex[id] || this.journal.has(id))
                         required.add(id);
                 }
         await this.ensureChunksLoaded([...required]);
@@ -2147,14 +2147,7 @@ export class WorkbookKernelSession {
             const targets = this.formulas.formulaLocations(areas);
             const dependencies = this.formulas.requiredAreas(targets, "upstream");
             task.watch(dependencies);
-            const updates: import("./formula-bridge.js").RangeFormulaUpdate[] = [];
-            for (let i = 0; i < targets.length; i += 128) {
-                const batch = targets.slice(i, i + 128);
-                const required = this.formulas.requiredAreas(batch, "upstream");
-                await this.loadAreas(required);
-                await task.checkpoint();
-                updates.push(...await this.formulas.prepareRange(new Map(), batch, task));
-            }
+            const updates = await this.formulas.prepareRecalculation(targets, task, required => this.loadAreas(required));
             return this.mutate(async () => {
                 task.guard();
                 this.formulas.publishRange(updates);
