@@ -4,7 +4,7 @@ import type { KernelMessageEndpoint, WordKernelSession } from "@doffi/core";
 import { loadWordV3DefaultTemplate } from "@doffi/editor";
 import type { WordV3WorkbenchInstance } from "@doffi/editor/react";
 import { WordWorkbench } from "@doffi/editor/react";
-import { exportChunkedPackageToDocx, importDocxToChunkedPackage, importDocxInWorker, exportDocxInWorker } from "@doffi/office";
+import { DEFAULT_OFFICE_FILE_BYTES, exportChunkedPackageToDocx, importDocxToChunkedPackage, importDocxInWorker, exportDocxInWorker } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
@@ -26,7 +26,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: OpenedWord | undefined): Promise<void> { if (value) { try { await value.workbench?.dispose(); } finally { await value.session.dispose(); } } }
   async function open(file?: File, example?: string): Promise<void> {
-    if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
+    if (file && file.size > DEFAULT_OFFICE_FILE_BYTES) { report(new Error(`文件不得超过 ${DEFAULT_OFFICE_FILE_BYTES / 1024 / 1024} MiB。`)); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
     setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWord | undefined;
     try {
@@ -95,7 +95,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
     <V3HostFileInput fileInputRef={fileInputRef} kind="Word" extension="docx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WordWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
-      onReadComparisonDocument={readWordV3ComparisonDocument} hostActions={hostActions} />}
+      onReadComparisonDocument={(file, signal) => readWordV3ComparisonDocument(file, signal, DEFAULT_OFFICE_FILE_BYTES)} hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建文档</button></div>}
     {error && <div role="alert" style={{ position: "absolute", bottom: 32, left: 8, right: 8, zIndex: 20, background: "#fff0f0", color: "#9b1c1c", padding: 8 }}>{error}<button aria-label="关闭错误提示" onClick={() => setError("")}>×</button></div>}
   </main>;

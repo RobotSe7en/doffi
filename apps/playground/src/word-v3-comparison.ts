@@ -6,9 +6,10 @@ const MAX_COMPARISON_BYTES = 64 * 1024 * 1024;
 function checkAbort(signal: AbortSignal): void {
   if (signal.aborted) throw new DocumentError("OperationCancelled", "Document comparison was cancelled.");
 }
-async function readBytes(file: File, signal: AbortSignal): Promise<Uint8Array> {
+async function readBytes(file: File, signal: AbortSignal, maxBytes: number): Promise<Uint8Array> {
   checkAbort(signal);
-  if (file.size > MAX_COMPARISON_BYTES) throw new DocumentError("ResourceLimitExceeded", "Comparison files must not exceed 64 MiB.");
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new DocumentError("InvalidOperation", "Invalid comparison byte limit.");
+  if (file.size > maxBytes) throw new DocumentError("ResourceLimitExceeded", `Comparison files must not exceed ${maxBytes / 1024 / 1024} MiB.`);
   let onAbort: (() => void) | undefined;
   try {
     const cancelled = new Promise<never>((_, reject) => {
@@ -17,7 +18,7 @@ async function readBytes(file: File, signal: AbortSignal): Promise<Uint8Array> {
     });
     const buffer = await Promise.race([file.arrayBuffer(), cancelled]);
     checkAbort(signal);
-    if (buffer.byteLength > MAX_COMPARISON_BYTES) throw new DocumentError("ResourceLimitExceeded", "Comparison files must not exceed 64 MiB.");
+    if (buffer.byteLength > maxBytes) throw new DocumentError("ResourceLimitExceeded", `Comparison files must not exceed ${maxBytes / 1024 / 1024} MiB.`);
     return new Uint8Array(buffer);
   } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
@@ -25,13 +26,13 @@ async function readBytes(file: File, signal: AbortSignal): Promise<Uint8Array> {
 }
 
 /** The host reads an authorized file in an isolated current Word Kernel. */
-export async function readWordV3ComparisonDocument(file: File, signal: AbortSignal): Promise<string> {
-  const bytes = await readBytes(file, signal), documentId = createOpaqueId();
+export async function readWordV3ComparisonDocument(file: File, signal: AbortSignal, maxBytes: number = MAX_COMPARISON_BYTES): Promise<string> {
+  const bytes = await readBytes(file, signal, maxBytes), documentId = createOpaqueId();
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   let session: WordKernelSession | undefined;
   try {
     checkAbort(signal);
-    await importDocxToChunkedPackage(bytes, store, { documentId });
+    await importDocxToChunkedPackage(bytes, store, { documentId, maxZipBytes: maxBytes });
     checkAbort(signal);
     session = createWordKernelSession({ actorId: "word-comparison-reader", store, clientOptions: { inlineFallback: true } });
     await session.open();

@@ -4,6 +4,7 @@ import { OpEnvelopeSchema } from "../chunk-package/schema.js";
 import { ReviewDirectorySchema } from "../kernel/review-index.js";
 import { z } from "zod";
 import { DocumentError } from "../errors.js";
+import { PERSISTED_DATA_LIMITS } from "../chunk-package/limits.js";
 import { validateKernelValue } from "../chunk-package/kernel-value.js";
 import { ChunkIdSchema } from "../chunk-package/schema.js";
 import type { PresentationSharedData } from "./types.js";
@@ -12,7 +13,7 @@ const plain = (value: unknown): value is Record<string, unknown> => !!value && t
 const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 1024;
 /** Single traversal; z.custom retains the already bounded opaque data identity. */
 export function validatePresentationSharedData(value: unknown): asserts value is PresentationSharedData {
-    validateKernelValue(value);
+    validateKernelValue(value, PERSISTED_DATA_LIMITS);
     if (!plain(value) || Object.keys(value).some(k => !["metadata", "shell", "slides", "stylePaths", "assets", "collaboration", "catalogOperations", "nativeResiduals"].includes(k)) || !plain(value.metadata) || !plain(value.metadata.presentation) || !Array.isArray(value.slides) || !value.slides.length || !Array.isArray(value.stylePaths) || !value.stylePaths.every(id) || !plain(value.assets))
         throw new DocumentError("InvalidDocument", "Invalid presentation shared semantics.");
     const chunks = new Set<string>(), slides = new Set<string>();

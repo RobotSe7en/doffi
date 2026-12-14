@@ -1,5 +1,9 @@
 import { DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
 import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData } from "@doffi/core";
+
+// A persisted 96 MiB snapshot can arrive together with a 32 MiB delta.
+const DEFAULT_MERGE_INPUT_BYTES = 128 * 1024 * 1024;
+
 export interface MergeOpLogOptions {
     readonly chunkId?: string;
     readonly versionVector?: VersionVector;
@@ -128,7 +132,7 @@ function mergeSnapshotWithOps(snapshotBytes: Uint8Array, all: readonly OpEnvelop
 export function mergeOpLogs(snapshotBytes: Uint8Array, opLogFrames: readonly Uint8Array[], options: MergeOpLogOptions = {}): MergedOpLogs {
     if (!(snapshotBytes instanceof Uint8Array) || !Array.isArray(opLogFrames) || opLogFrames.some(frame => !(frame instanceof Uint8Array)))
         throw new DocumentError("InvalidDocument", "Snapshot merge requires owned byte frames.");
-    const maximum = options.maxInputBytes ?? 64 * 1024 * 1024;
+    const maximum = options.maxInputBytes ?? DEFAULT_MERGE_INPUT_BYTES;
     if (!Number.isSafeInteger(maximum) || maximum < 1 || snapshotBytes.length + opLogFrames.reduce((sum, frame) => sum + frame.length, 0) > maximum)
         throw new DocumentError("ResourceLimitExceeded", "Snapshot merge input exceeds its byte budget.");
     const vector = VersionVectorSchema.parse(options.versionVector ?? {}), confirmation = options.confirmedVector === undefined ? undefined : VersionVectorSchema.parse(options.confirmedVector);
@@ -165,7 +169,7 @@ export async function compactChunkSnapshot(store: ChunkPackageStore, confirmedVe
     for (const [actor, seq] of Object.entries(vector))
         if (seq > (manifest.versionVector[actor] ?? 0))
             throw new DocumentError("RevisionConflict", "The confirmed vector exceeds the package's received version vector.");
-    const maximum = options.maxInputBytes ?? 64 * 1024 * 1024;
+    const maximum = options.maxInputBytes ?? DEFAULT_MERGE_INPUT_BYTES;
     if (!Number.isSafeInteger(maximum) || maximum < 1)
         throw new DocumentError("ResourceLimitExceeded", "Snapshot merge input exceeds its byte budget.");
     const styles = await store.readStyles();

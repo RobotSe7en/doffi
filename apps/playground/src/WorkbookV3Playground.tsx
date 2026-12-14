@@ -3,7 +3,7 @@ import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore
 import type { WorkbookLink, WorkbookKernelSession, KernelMessageEndpoint } from "@doffi/core";
 import type { WorkbookV3WorkbenchInstance } from "@doffi/editor/react";
 import { WorkbookWorkbench } from "@doffi/editor/react";
-import { importXlsxInWorker, exportXlsxInWorker } from "@doffi/office";
+import { DEFAULT_OFFICE_FILE_BYTES, importXlsxInWorker, exportXlsxInWorker } from "@doffi/office";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
@@ -21,7 +21,7 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: OpenedWorkbook | undefined): Promise<void> { if (value) { await value.workbench?.dispose(); await value.session.dispose(); } }
   async function open(file?: File, example?: string): Promise<void> {
-    if (file && file.size > 128 * 1024 * 1024) { report(new Error("文件不得超过 128 MiB。")); return; }
+    if (file && file.size > DEFAULT_OFFICE_FILE_BYTES) { report(new Error(`文件不得超过 ${DEFAULT_OFFICE_FILE_BYTES / 1024 / 1024} MiB。`)); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
     setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedWorkbook | undefined;
     try {

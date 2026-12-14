@@ -644,7 +644,9 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const hasHiddenText = composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
     composeWordContextualSpacing(scoped, bridge.model); await checkpoint();
     const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted); await checkpoint();
-    composeWordTypography(scoped, bridge.model, limits, flow); await checkpoint();
+    // Long paragraphs can contain a million characters in a few spans.
+    // Raise the text work allowance without increasing the mounted node cap.
+    composeWordTypography(scoped, bridge.model, limits, flow, limits.maxNodes * 160); await checkpoint();
     const source = new PreviewSource(scoped, bridge.model);
     for (const paragraph of scope.querySelectorAll<HTMLElement>("p,h1,h2,h3,h4,h5,h6")) {
       if (paragraph.textContent || paragraph.querySelector("br,img,[data-word-tab]")) continue;

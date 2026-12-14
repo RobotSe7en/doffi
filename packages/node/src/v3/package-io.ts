@@ -1,3 +1,4 @@
+import { DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
 import { DocumentError, InMemoryChunkStore, InMemoryWorkbookChunkStore, decodeChunkManifest } from "@doffi/core";
 import type { ChunkPackageStore, ChunkStyleTokens, ChunkManifest } from "@doffi/core";
 export interface ChunkedPackageEnvelope {
@@ -26,13 +27,15 @@ export function emptyChunkPackage(kind: ChunkManifest["kind"], documentId: strin
     return kind === "workbook" ? new InMemoryWorkbookChunkStore(manifest) : new InMemoryChunkStore(manifest);
 }
 function decode(value: string, quota: number): Uint8Array {
-    if (typeof value !== "string" || value.length > Math.ceil(quota / 3) * 4 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value))
+    // A repeated four-character group can overflow the regexp stack on large assets.
+    if (typeof value !== "string" || value.length % 4 !== 0 || value.length > Math.ceil(quota / 3) * 4 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(value) || Buffer.byteLength(value, "base64") > quota)
         throw new DocumentError("InvalidDocument", "Envelope binary is invalid or exceeds its byte budget.");
     return new Uint8Array(Buffer.from(value, "base64"));
 }
 /** A bounded explicit interchange envelope for stdin/stdout and file consumers.
  * Normal library APIs continue to accept lazy host stores directly. */
-export async function readChunkedPackageEnvelope(input: ChunkedPackageEnvelope, maxBytes: number = 128 * 1024 * 1024): Promise<ChunkPackageStore> {
+export async function readChunkedPackageEnvelope(input: ChunkedPackageEnvelope, maxBytes: number = DEFAULT_OFFICE_FILE_BYTES): Promise<ChunkPackageStore> {
     if (!input || input.format !== "doffi-chunked-envelope" || input.version !== 1 || !Array.isArray(input.chunks) || !Array.isArray(input.assets) || !Number.isSafeInteger(maxBytes) || maxBytes < 1)
         throw new DocumentError("InvalidDocument", "Invalid chunked package envelope.");
     let used = 0;
@@ -74,7 +77,7 @@ export async function readChunkedPackageEnvelope(input: ChunkedPackageEnvelope, 
         await store.writeOverlay?.(overlay.branchId, binary(overlay.bytesBase64));
     return store;
 }
-export async function writeChunkedPackageEnvelope(store: ChunkPackageStore, maxBytes: number = 128 * 1024 * 1024): Promise<ChunkedPackageEnvelope> {
+export async function writeChunkedPackageEnvelope(store: ChunkPackageStore, maxBytes: number = DEFAULT_OFFICE_FILE_BYTES): Promise<ChunkedPackageEnvelope> {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 1)
         throw new DocumentError("InvalidOperation", "Invalid envelope output byte budget.");
     const manifestBytes = await store.readManifest(), manifest = decodeChunkManifest(manifestBytes), styles = await store.readStyles();

@@ -316,10 +316,11 @@ export class PresentationV3Stage {
           comments.className = "sdk-ppt-comments"; comments.setAttribute("aria-label","文档批注预览");
           this.documentPlane.append(comments);
           let storyNodes = 0;
+          let reviewStyles: SourceStyleResolver | undefined;
           for (const review of reviewViews) {
             const cached = this.reviews.get(review.chunkId);
             if (cached?.view === review) { comments.append(cached.element); continue; }
-            const reviewScene = createPresentationV3StoryContext(review,this.reviewResolver);
+            const reviewScene = createPresentationV3StoryContext(review, reviewStyles ??= this.reviewResolver.fork());
             const group = document.createElement("div"); group.dataset.reviewChunkId = review.chunkId; comments.append(group);
             for (const annotation of review.annotations) {
               const card = document.createElement("section"),

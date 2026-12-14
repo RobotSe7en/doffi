@@ -1,3 +1,4 @@
+import { DEFAULT_LOCAL_MESSAGE_BYTES, PERSISTED_DATA_LIMITS } from "../chunk-package/limits.js";
 import { markTransferredWorkbookSnapshot } from "./snapshot-ownership.js";
 declare const URL: new (url: string, base: string) => {
     readonly href: string;
@@ -9,7 +10,7 @@ import type { KernelAbortSignal, KernelMessageEndpoint } from "../worker/protoco
 import type { ActorPresence, OpEnvelope } from "../kernel/types.js";
 declare const AbortController: new () => { readonly signal: KernelAbortSignal; abort(): void };
 const PROTOCOL = "doffi-workbook-kernel-v3";
-const DEFAULT_MESSAGE_BYTES = 32 * 1024 * 1024;
+const SYNC_MESSAGE_BYTES = 32 * 1024 * 1024;
 const methods = ["transferDrawing", "editDrawing", "editTable", "editHyperlink", "editRule", "validateCellInput", "setPrintSettings", "editDefinedName", "recalculate", "editComment", "open", "ensureChunksLoaded", "ensureViewport", "projectViewport", "querySemanticSlice", "setLayoutMetrics", "querySheetAxisMetrics", "resolveAxisWindow", "queryAxisPosition", "queryDrawingPositions", "readPreviewAsset", "readChartData", "getCell", "setCell", "setCells", "formatRanges", "applyNamedCellStyle", "defineNamedCellStyle", "setNamedCellStyleName", "removeNamedCellStyleName", "adjustDecimals", "moveSheet", "copySheet", "updateSheet", "setSheetVisibility", "setAxisHidden", "clearRanges", "fillRange", "setAxisSize", "setAxisSizes", "insertRows", "deleteRows", "insertColumns", "deleteColumns", "mergeCells", "unmergeCells", "setFreeze", "addSheet", "deleteSheet", "renameSheet", "findCellEdge", "sortRows", "findCells", "replaceAll", "filterRows", "applyFilter", "reapplyFilter", "clearFilter", "readFilterState", "readConditionalRules", "readVisualRules", "readCalculatedCells", "sortRange", "copyRangeCells", "pasteRange", "pasteGrid", "cutRange", "applyRemoteOps", "undo", "redo", "proposeStructure", "readSuggestionAnchor", "reviewSuggestions", "acceptBranch", "rejectBranch", "acceptHunk", "rejectHunk", "revertAgentRun", "flush", "dispose"] as const;
 const signalAt = new Map<string, number>([["recalculate", 1], ["readChartData", 1], ["readPreviewAsset", 2], ["fillRange", 4],
     ["projectViewport", 1], ["filterRows", 3], ["applyFilter", 3], ["reapplyFilter", 1], ["readConditionalRules", 2], ["readVisualRules", 2],
@@ -52,16 +53,12 @@ function buffers(value: unknown, result: ArrayBuffer[] = []): ArrayBuffer[] {
             buffers(item, result);
     return result;
 }
-function checkMessage(value: unknown, maxBytes = DEFAULT_MESSAGE_BYTES): void {
-    const pending: {
-        value: unknown;
-        depth: number;
-    }[] = [{ value, depth: 0 }];
+function checkMessage(value: unknown, maxBytes: number = DEFAULT_LOCAL_MESSAGE_BYTES, maxValues: number = PERSISTED_DATA_LIMITS.maxValues): void {
     let bytes = 0, count = 0;
     const seen = new Set<object>();
-    while (pending.length) {
-        const entry = pending.pop()!, item = entry.value;
-        if (++count > 1000000 || entry.depth > 64)
+    // Traverse at bounded depth without queuing millions of sibling records.
+    function visit(item: unknown, depth: number): void {
+        if (++count > maxValues || depth > 64)
             throw new Error("Workbook RPC depth/value budget exceeded.");
         if (item === null || item === undefined || typeof item === "boolean")
             bytes += 8;
@@ -81,25 +78,29 @@ function checkMessage(value: unknown, maxBytes = DEFAULT_MESSAGE_BYTES): void {
         }
         else if (typeof item === "object") {
             if (seen.has(item))
-                continue;
+                return;
             seen.add(item);
             if (!Array.isArray(item) && Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null)
                 throw new Error("Workbook RPC requires plain data.");
-            for (const child of Object.values(item))
-                pending.push({ value: child, depth: entry.depth + 1 });
+            if (Array.isArray(item) && item.length > maxValues - count)
+                throw new Error("Workbook RPC depth/value budget exceeded.");
+            for (const key in item)
+                if (Object.prototype.hasOwnProperty.call(item, key))
+                    visit((item as Record<string, unknown>)[key], depth + 1);
         }
         else
             throw new Error("Unsupported Workbook RPC value.");
         if (bytes > maxBytes)
             throw new Error("Workbook RPC byte budget exceeded.");
     }
+    visit(value, 0);
 }
 function validId(id: unknown): id is number { return typeof id === "number" && Number.isSafeInteger(id) && id > 0; }
 function valid(message: unknown): message is Message { return !!message && typeof message === "object" && (message as Message).protocol === PROTOCOL; }
 /** Whole-session ownership stays in the Worker. Storage and optional transport remain
  * host capabilities, reached through bounded reverse RPC; viewport buffers transfer. */
 export function createWorkbookWorkerSession(options: WorkbookKernelSessionOptions, config: WorkbookWorkerClientOptions): WorkbookKernelSession {
-    for (const value of [config.maxPendingRequests ?? 64, config.requestTimeoutMs ?? 30000, config.maxMessageBytes ?? DEFAULT_MESSAGE_BYTES])
+    for (const value of [config.maxPendingRequests ?? 64, config.requestTimeoutMs ?? 30000, config.maxMessageBytes ?? DEFAULT_LOCAL_MESSAGE_BYTES])
         if (!Number.isSafeInteger(value) || value < 1)
             throw new Error("Invalid Workbook Worker budget.");
     const endpoint = config.createWorker?.() ?? (platform.Worker ? new platform.Worker(config.workerUrl ?? resolveDefaultWorkbookWorkerUrl()) : undefined);
@@ -264,7 +265,7 @@ interface WorkbookWorkerSummary {
     suggestions?: ReturnType<WorkbookKernelSession["suggestions"]>;
 }
 export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoint): () => void {
-    let session: WorkbookKernelSession | undefined, nextStore = 0, maxMessageBytes = DEFAULT_MESSAGE_BYTES;
+    let session: WorkbookKernelSession | undefined, nextStore = 0, maxMessageBytes = DEFAULT_LOCAL_MESSAGE_BYTES;
     let sentUndo: boolean | undefined, sentRedo: boolean | undefined;
     let sentLoadedCatalog: ReturnType<WorkbookKernelSession["getStyles"]>["workbook"]["catalogStamp"] | undefined;
     let sentThemeCss: string | undefined;
@@ -317,7 +318,8 @@ export function createWorkbookSessionWorkerServer(endpoint: KernelMessageEndpoin
         }
         try {
             // Check each request once, on the receiving side.
-            checkMessage(message, message.kind === "call" ? maxMessageBytes : undefined);
+            if (message.kind === "call") checkMessage(message, maxMessageBytes);
+            else checkMessage(message, SYNC_MESSAGE_BYTES, 1_000_000);
         } catch (error) {
             if (message.kind === "call" && validId(message.id))
                 endpoint.postMessage({ protocol: PROTOCOL, kind: "response", id: message.id, error: String(error) });

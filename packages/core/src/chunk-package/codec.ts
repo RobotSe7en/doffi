@@ -1,13 +1,14 @@
 import type { z } from "zod";
 import { parse as parseCss, walk, ident } from "css-tree";
 import type { CssNode } from "css-tree";
+import { PERSISTED_DATA_LIMITS } from "./limits.js";
 import { budgets, invalid, limit, validateKernelValue } from "./kernel-value.js";
 import type { ChunkCodecBudgets } from "./kernel-value.js";
 export { validateKernelValue } from "./kernel-value.js";
 export type { ChunkCodecBudgets } from "./kernel-value.js";
 import { encode, decodeText } from "../document/package.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../kernel/types.js";
-import { ChunkManifestSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeShapeSchema, StyleTokensSchema, SuggestionOverlaySchema } from "./schema.js";
+import { ChunkManifestSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeShapeSchema, StyleTokensShapeSchema, SuggestionOverlaySchema } from "./schema.js";
 import type { ChunkManifest, ChunkStyleTokens } from "./schema.js";
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -110,9 +111,12 @@ function unframe(kind: number, bytes: Uint8Array, options?: ChunkCodecBudgets): 
   if (bytes.length < 9 || magic.some((b, i) => bytes[i] !== b) || bytes[4] !== kind || new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(5, true) !== bytes.length - 9) invalid("Invalid binary frame header.");
   return decodeKernelValue(bytes.subarray(9), options);
 }
+function persistedBudgets(options?: ChunkCodecBudgets): ChunkCodecBudgets {
+  return options ? { ...PERSISTED_DATA_LIMITS, ...options } : PERSISTED_DATA_LIMITS;
+}
 /** Boundary validation is performed before persistence/transfer, never by the editing kernel. */
-export function encodeChunkSnapshot(snapshot: KernelChunkSnapshot, options?: ChunkCodecBudgets): Uint8Array { const bytes = frame(1, snapshot, options); parse(KernelChunkSnapshotShapeSchema, snapshot); return bytes; }
-export function decodeChunkSnapshot(bytes: Uint8Array, options?: ChunkCodecBudgets): KernelChunkSnapshot { return parse(KernelChunkSnapshotShapeSchema, unframe(1, bytes, options)); }
+export function encodeChunkSnapshot(snapshot: KernelChunkSnapshot, options?: ChunkCodecBudgets): Uint8Array { const bytes = frame(1, snapshot, persistedBudgets(options)); parse(KernelChunkSnapshotShapeSchema, snapshot); return bytes; }
+export function decodeChunkSnapshot(bytes: Uint8Array, options?: ChunkCodecBudgets): KernelChunkSnapshot { return parse(KernelChunkSnapshotShapeSchema, unframe(1, bytes, persistedBudgets(options))); }
 export function encodeOpLogFrame(operations: readonly OpEnvelope[], options?: ChunkCodecBudgets): Uint8Array { const bytes = frame(2, operations, options); parse(OpEnvelopeShapeSchema.array().max(1_000_000), operations); return bytes; }
 /** Appended self-delimiting frames are decoded together without rewriting earlier deltas. */
 export function decodeOpLogFrame(bytes: Uint8Array, options?: ChunkCodecBudgets): readonly OpEnvelope[] {
@@ -127,8 +131,8 @@ function readJson<T>(schema: z.ZodType<T>, bytes: Uint8Array, options?: ChunkCod
 function writeJson<T>(schema: z.ZodType<T>, value: T, options?: ChunkCodecBudgets): Uint8Array { validateKernelValue(value, options); const result = encode(JSON.stringify(parse(schema, value))); if (result.length > budgets(options).maxBytes) limit(); return result; }
 export function encodeChunkManifest(manifest: ChunkManifest, options?: ChunkCodecBudgets): Uint8Array { return writeJson(ChunkManifestSchema, manifest, options); }
 export function decodeChunkManifest(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkManifest { return readJson(ChunkManifestSchema, bytes, options); }
-export function encodeStyleTokens(tokens: ChunkStyleTokens, options?: ChunkCodecBudgets): Uint8Array { return writeJson(StyleTokensSchema, tokens, options); }
-export function decodeStyleTokens(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkStyleTokens { return readJson(StyleTokensSchema, bytes, options); }
+export function encodeStyleTokens(tokens: ChunkStyleTokens, options?: ChunkCodecBudgets): Uint8Array { return writeJson(StyleTokensShapeSchema, tokens, persistedBudgets(options)); }
+export function decodeStyleTokens(bytes: Uint8Array, options?: ChunkCodecBudgets): ChunkStyleTokens { return readJson(StyleTokensShapeSchema, bytes, persistedBudgets(options)); }
 export function encodeSuggestionOverlay(overlay: z.infer<typeof SuggestionOverlaySchema>, options?: ChunkCodecBudgets): Uint8Array { return writeJson(SuggestionOverlaySchema, overlay, options); }
 export function decodeSuggestionOverlay(bytes: Uint8Array, options?: ChunkCodecBudgets): z.infer<typeof SuggestionOverlaySchema> { return readJson(SuggestionOverlaySchema, bytes, options); }
 /** Theme CSS remains inert data; media are CAS pointers on content, never arbitrary CSS URLs. */

@@ -3,7 +3,7 @@ import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, cr
 import type { KernelMessageEndpoint, PresentationKernelSession } from "@doffi/core";
 import type { PresentationV3WorkbenchInstance } from "@doffi/editor/react";
 import { PresentationWorkbench } from "@doffi/editor/react";
-import { importPptxToChunkedPackage, exportChunkedPackageToPptx, importPptxInWorker, exportPptxInWorker } from "@doffi/office";
+import { DEFAULT_OFFICE_FILE_BYTES, importPptxToChunkedPackage, exportChunkedPackageToPptx, importPptxInWorker, exportPptxInWorker } from "@doffi/office";
 import { proposePresentationEdit } from "./presentation-proposal.js";
 import { downloadBytes } from "./download.js";
 import { renderV3Output } from "./v3-output.js";
@@ -23,7 +23,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
   async function release(value: OpenedPresentation | undefined): Promise<void> { if (value) { try { await value.workbench?.dispose(); } finally { await value.session.dispose(); } } }
   async function open(file?: File, example?: string): Promise<void> {
-    if (file && file.size > 64 * 1024 * 1024) { report(new Error("文件不得超过 64 MiB。")); return; }
+    if (file && file.size > DEFAULT_OFFICE_FILE_BYTES) { report(new Error(`文件不得超过 ${DEFAULT_OFFICE_FILE_BYTES / 1024 / 1024} MiB。`)); return; }
     const token = ++generation.current; abort.current?.abort(); const controller = new AbortController(); abort.current = controller;
     setBusy(true); setError(""); setMode("edit"); setOpened(undefined); const previous = active.current; active.current = undefined; let next: OpenedPresentation | undefined;
     try {
