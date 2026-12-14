@@ -1,7 +1,7 @@
 import type { ColumnarTile, WorkbookV3Cell, WorkbookCellValue } from "./types.js";
 import type { RangeTask } from "./range-task.js";
-import { createWorkbookScalarKernel } from "../workbook/scalar.js";
-import { createFormulaTemplatePool, parseFormula } from "../workbook/formula.js";
+import { createWorkbookScalarKernel, type ScalarResolved } from "../workbook/scalar.js";
+import { createFormulaTemplatePool, parseFormula, type FormulaExpression } from "../workbook/formula.js";
 import { WorkbookDependencyIndex } from "../workbook/dependency-index.js";
 import { workbookExpressionDependencies } from "../workbook/expression-dependencies.js";
 import { workbookReferences } from "../workbook/reference.js";
@@ -19,6 +19,27 @@ export interface RangeFormulaUpdate {
     readonly expression?: string;
     readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
 }
+interface Formula {
+    readonly at: WorkbookReferenceLocation;
+    readonly expression: string;
+    readonly ast: FormulaExpression;
+    readonly areas: WorkbookReferenceArea[];
+}
+interface Projection {
+    readonly tiles: ReadonlyMap<string, ColumnarTile>;
+    readonly overrides: Map<string, Formula | null>;
+    readonly additions?: WorkbookDependencyIndex;
+}
+class PendingFormula {
+    constructor(readonly at: WorkbookReferenceLocation, readonly expression: string) {}
+}
+function scalarValue({ value, error }: WorkbookV3Cell): WorkbookValue {
+    if (value === null) return { type: "blank" };
+    if (error) return { type: "error", value: value as Extract<WorkbookValue, { type: "error" }>["value"] };
+    if (typeof value === "number") return { type: "number", value };
+    if (typeof value === "boolean") return { type: "boolean", value };
+    return { type: "text", value };
+}
 const key = (at: WorkbookReferenceLocation): string => `${at.sheetId}\0${at.row}\0${at.column}`;
 /** The existing scalar grammar/functions, dependency rectangles, date and locale rules
  * read through a columnar model adapter. No HTML package/cell tree is built. */
@@ -29,17 +50,13 @@ export class WorkbookFormulaBridge {
     tileChanges(id: string): ReadonlySet<number> | undefined { return this.changesByTile.get(id); }
     readonly templates = createFormulaTemplatePool();
     readonly formatter: ReturnType<typeof createWorkbookNumberFormatter>;
-    private readonly formulas = new Map<string, {
-        at: WorkbookReferenceLocation;
-        expression: string;
-        templateId: number;
-    }>();
+    private readonly formulas = new Map<string, Formula>();
+    private readonly volatile = new Set<string>();
     private dependencies = new WorkbookDependencyIndex([], () => { });
     private dirtyIndex = true;
     private topology = 0;
     get topologyRevision(): number { return this.topology; }
     private locations = new WorkbookDependencyIndex([], () => { });
-    private readonly dependencyAreas = new Map<string, WorkbookReferenceArea[]>();
     private readonly visibilityDependent = new Set<string>();
     private dirtyFilterDependencies = false;
     readonly model: WorkbookModel;
@@ -115,7 +132,7 @@ export class WorkbookFormulaBridge {
     private scalarCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): WorkbookCell | undefined {
             if (cell.value === null && cell.formula === undefined)
                 return undefined;
-            const value: WorkbookValue = cell.value === null ? { type: "blank" } : cell.error ? { type: "error", value: cell.value as "#REF!" } : typeof cell.value === "number" ? { type: "number", value: cell.value } : typeof cell.value === "boolean" ? { type: "boolean", value: cell.value } : { type: "text", value: cell.value };
+            const value = scalarValue(cell);
             const style = this.store.styles.get(cell.styleId ?? 0) as { cssClass?: string; numberFormatId?: string } | null;
             return { sheetId, row, column, value, html: "", text: cell.value === null ? "" : String(cell.value), ...(cell.formula ? { formula: { expression: cell.formula, cacheState: "stale" } } : {}), ...(style?.cssClass ? { cssClass: style.cssClass } : {}), ...(style?.numberFormatId ? { formatId: style.numberFormatId } : {}) };
     }
@@ -124,8 +141,8 @@ export class WorkbookFormulaBridge {
      * results enter the live tiles only in publishRange, after conflict checks. */
     async prepareRange(tiles: ReadonlyMap<string, ColumnarTile>, locations: readonly WorkbookReferenceLocation[],
         task: RangeTask): Promise<RangeFormulaUpdate[]> {
-        const updates: RangeFormulaUpdate[] = [];
-        if (!locations.length) return updates;
+        if (!locations.length) return [];
+        this.ensureIndex();
         const snapshot = this.model.snapshot(), chunks = snapshot.manifest.chunks.slice();
         const known = new Set(chunks.map(chunk => workbookTileId(chunk.sheetId, chunk.row >>> 8, chunk.column >>> 5)));
         for (const [id, tile] of tiles) if (!known.has(id)) {
@@ -149,25 +166,154 @@ export class WorkbookFormulaBridge {
                 return cells;
             },
         };
-        const calculated = new Map<string, import("../workbook/scalar.js").ScalarResolved>();
-        const evaluator = createWorkbookScalarKernel(model, {}, {}, { cachedCell: at => calculated.get(key(at)) });
-        const seen = new Set<string>();
+        // A sort or fill may introduce, remove or rewrite formulas before the
+        // live index is published. Overlay only the changed expressions and
+        // index newly occupied coordinates for rectangle queries.
+        const targets = new Map<string, WorkbookReferenceLocation>();
+        const overrides = new Map<string, Formula | null>(), added: WorkbookDependencyEntry[] = [];
+        const inspect = (at: WorkbookReferenceLocation, id: string): void => {
+            const expression = getCell(at.sheetId, at.row, at.column)?.formula?.expression;
+            const previous = this.formulas.get(id);
+            if (expression === previous?.expression) return;
+            if (!expression) { overrides.set(id, null); return; }
+            const ast = parseFormula(expression, at), areas: WorkbookReferenceArea[] = [];
+            workbookExpressionDependencies(model, ast, at, () => {}, area => areas.push(area));
+            overrides.set(id, { at, expression, ast, areas });
+            if (!previous) added.push({ owner: id, area: { sheetId: at.sheetId, from: at, to: at } });
+        };
+        for (const at of locations) {
+            const id = key(at);
+            if (targets.has(id)) continue;
+            targets.set(id, at);
+            if (targets.size % 128 === 0) await task.checkpoint();
+            inspect(at, id);
+        }
+        for (const [id, tile] of tiles) {
+            const sheetId = id.slice(0, id.lastIndexOf(".t"));
+            for (const offset of tile.cachedValues?.keys() ?? []) {
+                const at = { sheetId, row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
+                const owner = key(at);
+                if (!targets.has(owner)) inspect(at, owner);
+            }
+        }
+        const projection: Projection = { tiles, overrides, ...(added.length ? { additions: new WorkbookDependencyIndex(added, () => {}) } : {}) };
+        // Even a dependency outside these tiles may be downstream of a staged
+        // input. Do not mix published results with this speculative graph.
+        return this.prepareBatch(model, targets, task, new Map(), projection);
+    }
+    private formula(id: string, projection?: Projection): Formula | null | undefined {
+        if (projection?.overrides.has(id)) return projection.overrides.get(id);
+        const formula = this.formulas.get(id);
+        if (formula && projection?.tiles.size) {
+            // A removed non-target formula has no cachedValues entry to scan.
+            const { sheetId, row, column } = formula.at;
+            const tile = projection.tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5));
+            if (tile && tile.types[tileOffset(row, column)] !== CellValueType.Formula) return null;
+        }
+        return formula;
+    }
+    private *prerequisites(formula: Formula, projection?: Projection): Generator<string> {
+        for (const area of formula.areas) {
+            yield* this.locations.query(area, () => {});
+            if (projection?.additions) yield* projection.additions.query(area, () => {});
+        }
+    }
+    /** Postorder the entire uncached closure, including ancestors outside the
+     * requested coordinates. Keep one cursor per level, never a JS call stack
+     * or an expanded array of all edges of a rectangular dependency. */
+    private *ordered(roots: Iterable<string>, calculated: Map<string, ScalarResolved>, projection?: Projection,
+        reuse = false): Generator<Formula> {
+        const seen = new Set<string>(), stack: { formula: Formula; inputs: Generator<string> }[] = [];
+        const enter = (id: string): void => {
+            if (seen.has(id) || calculated.has(id)) return;
+            seen.add(id);
+            const formula = this.formula(id, projection);
+            if (!formula) return;
+            const cached = reuse && !this.volatile.has(id) ? this.calculated.get(id) : undefined;
+            if (cached?.result && cached.expression === formula.expression) {
+                calculated.set(id, scalarValue(cached.result));
+                return;
+            }
+            stack.push({ formula, inputs: this.prerequisites(formula, projection) });
+        };
+        for (const id of roots) {
+            enter(id);
+            while (stack.length) {
+                const frame = stack[stack.length - 1]!, next = frame.inputs.next();
+                if (!next.done) enter(next.value);
+                else { stack.pop(); yield frame.formula; }
+            }
+        }
+    }
+    /** A static back edge may be short-circuited (e.g. IF). Only a repeated
+     * actual read is circular. Suspend and resume the caller iteratively on
+     * such an unresolved edge, preserving the scalar kernel's depth budget. */
+    private *evaluate(model: WorkbookModel, order: Iterable<Formula>, calculated: Map<string, ScalarResolved>): Generator<Formula> {
+        const active = new Set<string>(), stack: Formula[] = [];
+        const evaluator = createWorkbookScalarKernel(model, {}, {}, { cachedCell: (at, cell) => {
+            const id = key(at), value = calculated.get(id);
+            if (value) return value;
+            if (active.has(id)) return { kind: "unavailable", reason: "circular-reference" };
+            throw new PendingFormula(at, cell.formula!.expression);
+        } });
         try {
-            for (const at of locations) {
-                const id = key(at);
-                if (seen.has(id)) continue;
-                seen.add(id);
-                if (seen.size % 128 === 0) await task.checkpoint();
-                const formula = this.formulas.get(id), expression = getCell(at.sheetId, at.row, at.column)?.formula?.expression;
-                if (!expression) { updates.push({ at }); continue; }
-                const ast = formula?.expression === expression ? this.templates.get(formula.templateId)! : parseFormula(expression, at);
-                const evaluated = evaluator.evaluateExpression(ast, at, {}, expression.length);
-                if (evaluated.kind !== "value") { updates.push({ at, expression }); continue; }
-                calculated.set(id, evaluated.value);
-                updates.push({ at, expression, result: { value: evaluated.value.type === "blank" ? 0 : evaluated.value.value,
-                    error: evaluated.value.type === "error" } });
+            for (const root of order) {
+                if (calculated.has(key(root.at))) continue;
+                stack.push(root);
+                while (stack.length) {
+                    const formula = stack[stack.length - 1]!, id = key(formula.at);
+                    active.add(id);
+                    try {
+                        const result = evaluator.evaluateExpression(formula.ast, formula.at, {}, formula.expression.length);
+                        calculated.set(id, result.kind === "value" ? result.value : {
+                            kind: "unavailable", reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}),
+                        });
+                    } catch (error) {
+                        if (!(error instanceof PendingFormula)) throw error;
+                        const { at, expression } = error;
+                        stack.push({ at, expression, ast: parseFormula(expression, at), areas: [] });
+                        continue;
+                    }
+                    active.delete(id);
+                    stack.pop();
+                    yield formula;
+                }
             }
         } finally { evaluator.dispose(); }
+    }
+    private async prepareBatch(model: WorkbookModel, targets: Map<string, WorkbookReferenceLocation>, task: RangeTask,
+        calculated: Map<string, ScalarResolved>, projection?: Projection): Promise<RangeFormulaUpdate[]> {
+        const order = this.ordered(targets.keys(), calculated, projection);
+        let count = 0;
+        for (const _formula of this.evaluate(model, order, calculated))
+            if (++count % 128 === 0) await task.checkpoint();
+        const updates: RangeFormulaUpdate[] = [];
+        for (const [id, at] of targets) {
+            const expression = this.formula(id, projection)?.expression;
+            if (!expression) { updates.push({ at }); continue; }
+            const value = calculated.get(id)!;
+            if (!("type" in value)) { updates.push({ at, expression }); continue; }
+            updates.push({ at, expression, result: { value: value.type === "blank" ? 0 : value.value, error: value.type === "error" } });
+        }
+        return updates;
+    }
+    /** An explicit recalculation starts from source even if a previous
+     * result was persisted. Share only values computed during this call. */
+    async prepareRecalculation(targets: readonly WorkbookReferenceLocation[], task: RangeTask,
+        load: (areas: WorkbookReferenceArea[]) => Promise<void>): Promise<RangeFormulaUpdate[]> {
+        this.ensureIndex();
+        const requested = new Set(targets.map(key)), ordered: WorkbookReferenceLocation[] = [];
+        const calculated = new Map<string, ScalarResolved>(), updates: RangeFormulaUpdate[] = [];
+        for (const formula of this.ordered(requested, calculated))
+            if (requested.has(key(formula.at))) ordered.push(formula.at);
+        for (let i = 0; i < ordered.length; i += 128) {
+            const batch = new Map(ordered.slice(i, i + 128).map(at => [key(at), at]));
+            const areas = [...batch.values()].map(at => ({ sheetId: at.sheetId, from: at, to: at }));
+            this.addUpstream(new Set(batch.keys()), areas, calculated);
+            await load(areas);
+            await task.checkpoint();
+            updates.push(...await this.prepareBatch(this.model, batch, task, calculated));
+        }
         return updates;
     }
     /** Keep only the scalar projections of recalculated cells. Cold tiles
@@ -198,6 +344,13 @@ export class WorkbookFormulaBridge {
         if (result.error) (tile.cachedErrors ??= new Set()).add(offset);
         else tile.cachedErrors?.delete(offset);
     }
+    private clearPublishedValue(at: WorkbookReferenceLocation): void {
+        const id = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), offset = tileOffset(at.row, at.column);
+        // A previously published formula has two projections. Clear the
+        // resident value as well, leaving untouched imported caches alone.
+        const tile = this.store.tiles.get(id);
+        if (tile && this.changesByTile.get(id)?.has(offset)) this.applyCached(tile, offset, { value: null, error: false });
+    }
     projectResults(id: string, tile: ColumnarTile): void {
         const offsets = this.changesByTile.get(id);
         if (!offsets || !tile.formulaAstIds) return;
@@ -212,7 +365,11 @@ export class WorkbookFormulaBridge {
     publishRange(updates: readonly RangeFormulaUpdate[]): void {
         for (const entry of updates) {
             this.register(entry.at, entry.expression);
-            this.cacheResult(entry);
+            if (entry.result) this.cacheResult(entry);
+            else {
+                this.calculated.delete(key(entry.at));
+                this.clearPublishedValue(entry.at);
+            }
         }
     }
     updateNumberFormats(numberFormats: WorkbookV3SharedData["numberFormats"]): void {
@@ -236,27 +393,29 @@ export class WorkbookFormulaBridge {
             this.formulas.delete(id);
         else {
             const templateId = this.templates.intern(expression, at);
-            this.formulas.set(id, { at, expression, templateId });
+            this.formulas.set(id, { at, expression, ast: this.templates.get(templateId)!, areas: [] });
         }
         this.topology++;
         this.dirtyIndex = true;
     }
     private collectDependencies(owner: string): void {
-        const formula = this.formulas.get(owner)!, areas: WorkbookReferenceArea[] = [];
+        const formula = this.formulas.get(owner)!;
+        formula.areas.length = 0;
         this.visibilityDependent.delete(owner);
-        workbookExpressionDependencies(this.model, this.templates.get(formula.templateId)!, formula.at, () => { }, area => areas.push(area), name => {
+        workbookExpressionDependencies(this.model, formula.ast, formula.at, () => { }, area => formula.areas.push(area), name => {
             // The visitor also reports calls reached through defined names.
             if (name === "SUBTOTAL" || name === "AGGREGATE")
                 this.visibilityDependent.add(owner);
+            if (/^(TODAY|NOW|RAND|RANDARRAY|RANDBETWEEN|OFFSET|INDIRECT|CELL|INFO)$/.test(name))
+                this.volatile.add(owner);
         });
-        this.dependencyAreas.set(owner, areas);
     }
     private ensureIndex(): void {
         if (!this.dirtyIndex && !this.dirtyFilterDependencies)
             return;
         if (this.dirtyIndex) {
             const points: WorkbookDependencyEntry[] = [];
-            this.dependencyAreas.clear();
+            this.volatile.clear();
             this.visibilityDependent.clear();
             for (const [owner, formula] of this.formulas) {
                 this.collectDependencies(owner);
@@ -271,10 +430,16 @@ export class WorkbookFormulaBridge {
                 this.collectDependencies(owner);
         }
         const entries: WorkbookDependencyEntry[] = [];
-        for (const [owner, areas] of this.dependencyAreas)
+        for (const [owner, { areas }] of this.formulas)
             for (const area of areas)
                 entries.push({ area, owner });
         this.dependencies = new WorkbookDependencyIndex(entries, () => { });
+        // Dependents of volatile expressions are themselves context-sensitive.
+        for (const id of this.volatile) {
+            const { at } = this.formulas.get(id)!;
+            for (const owner of this.dependencies.query({ sheetId: at.sheetId, from: at, to: at }, () => {}))
+                this.volatile.add(owner);
+        }
         this.dirtyIndex = false;
         this.dirtyFilterDependencies = false;
     }
@@ -303,19 +468,22 @@ export class WorkbookFormulaBridge {
                 targets?.push(formula.at);
             }
         }
+        this.addUpstream(selected, areas);
+        return areas;
+    }
+    private addUpstream(selected: Set<string>, areas: WorkbookReferenceArea[], calculated?: ReadonlyMap<string, ScalarResolved>): void {
         const dependencies = [...selected];
         for (let i = 0; i < dependencies.length; i++) {
             const owner = dependencies[i]!;
-            for (const area of this.dependencyAreas.get(owner) ?? []) {
+            for (const area of this.formulas.get(owner)!.areas) {
                 areas.push(area);
                 for (const child of this.locations.query(area, () => { }))
-                    if (!selected.has(child)) {
+                    if (!selected.has(child) && !calculated?.has(child)) {
                         selected.add(child);
                         dependencies.push(child);
                     }
             }
         }
-        return areas;
     }
     candidateAreas(cells: readonly {
         sheetId: string;
@@ -324,18 +492,20 @@ export class WorkbookFormulaBridge {
         cell: import("./types.js").WorkbookV3Cell;
     }[]): WorkbookReferenceArea[] {
         const areas = this.requiredAreas(cells.map(value => ({ sheetId: value.sheetId, row: value.row, column: value.column })));
+        // requiredAreas already covers all current downstream targets and
+        // their inputs. Only new expressions may introduce additional inputs.
+        // Walk those ancestors together instead of rediscovering the entire
+        // chain once for each intersecting formula.
+        const inputs: WorkbookReferenceArea[] = [];
         for (const value of cells)
             if (value.cell.formula)
-                workbookExpressionDependencies(this.model, parseFormula(value.cell.formula, value), { sheetId: value.sheetId, row: value.row, column: value.column }, () => { }, area => areas.push(area));
-        const seen = new Set<string>();
-        for (let i = 0; i < areas.length; i++)
-            for (const owner of this.locations.query(areas[i]!, () => { }))
-                if (!seen.has(owner)) {
-                    seen.add(owner);
-                    const formula = this.formulas.get(owner)!;
-                    areas.push(...this.requiredAreas([formula.at]));
-                }
-        return areas;
+                workbookExpressionDependencies(this.model, parseFormula(value.cell.formula, value), { sheetId: value.sheetId, row: value.row, column: value.column }, () => { }, area => inputs.push(area));
+        if (!inputs.length) return areas;
+        const owners = new Set<string>();
+        for (const area of inputs)
+            for (const owner of this.locations.query(area, () => {})) owners.add(owner);
+        this.addUpstream(owners, inputs);
+        return areas.concat(inputs);
     }
     dependentLocations(areas: readonly WorkbookReferenceArea[]): WorkbookReferenceLocation[] {
         this.ensureIndex();
@@ -367,48 +537,23 @@ export class WorkbookFormulaBridge {
         }
         if (affected.size === 0)
             return [];
-        const order: string[] = [], visiting = new Set<string>(), visited = new Set<string>();
-        // Iterative topological ordering avoids a JS/deep formula stack for long chains.
-        for (const root of affected) {
-            const stack: {
-                id: string;
-                leave: boolean;
-            }[] = [{ id: root, leave: false }];
-            while (stack.length) {
-                const current = stack.pop()!;
-                if (current.leave) {
-                    visiting.delete(current.id);
-                    if (!visited.has(current.id)) {
-                        visited.add(current.id);
-                        order.push(current.id);
-                    }
-                    continue;
-                }
-                if (visited.has(current.id) || visiting.has(current.id))
-                    continue;
-                visiting.add(current.id);
-                stack.push({ id: current.id, leave: true });
-                for (const area of this.dependencyAreas.get(current.id) ?? [])
-                    for (const dependency of this.locations.query(area, () => { }))
-                        if (affected.has(dependency) && !visited.has(dependency))
-                            stack.push({ id: dependency, leave: false });
+        // Invalidate the whole closure before visiting its first edge. A
+        // newly introduced cycle must not read a previous result.
+        for (const id of affected) this.calculated.delete(id);
+        const calculated = new Map<string, ScalarResolved>(), result: WorkbookReferenceLocation[] = [];
+        const order = this.ordered(affected, calculated, undefined, true);
+        for (const formula of this.evaluate(this.model, order, calculated)) {
+            const id = key(formula.at);
+            if (!affected.has(id)) continue;
+            const value = calculated.get(id)!;
+            if (!("type" in value)) {
+                this.clearPublishedValue(formula.at);
+                continue;
             }
-        }
-        const calculated = new Map<string, import("../workbook/scalar.js").ScalarResolved>(), evaluator = createWorkbookScalarKernel(this.model, {}, {}, { cachedCell: at => calculated.get(key(at)) }), result: WorkbookReferenceLocation[] = [];
-        try {
-            for (const id of order) {
-                const formula = this.formulas.get(id)!, evaluated = evaluator.cell(formula.at);
-                if (evaluated.kind !== "value")
-                    continue;
-                calculated.set(id, evaluated.value);
-                this.cacheResult({ at: formula.at, expression: formula.expression, result: {
-                    value: evaluated.value.type === "blank" ? null : evaluated.value.value, error: evaluated.value.type === "error",
-                } });
-                result.push(formula.at);
-            }
-        }
-        finally {
-            evaluator.dispose();
+            this.cacheResult({ at: formula.at, expression: formula.expression, result: {
+                value: value.type === "blank" ? null : value.value, error: value.type === "error",
+            } });
+            result.push(formula.at);
         }
         return result;
     }
