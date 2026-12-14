@@ -29,6 +29,8 @@ export interface WordMeasurePoolOptions {
   readonly sliceBudgetMs?: number;
   readonly fonts?: readonly WordWebFont[];
   readonly limits?: Partial<RenderLimits>;
+  /** An explicit print quota also admits the complete unsliced source field. */
+  readonly checkDirectorySource?: boolean;
   readonly onMeasured?: (result: WordMeasuredChunk) => void;
   readonly onProgress?: (result: WordMeasuredChunk) => void;
   readonly onSlice?: (durationMs: number) => void;
@@ -524,7 +526,7 @@ export class OffscreenMeasurePool {
       const root = this.element.getRootNode(), live = root instanceof ShadowRoot ? root.querySelectorAll("*").length : this.element.ownerDocument.querySelectorAll("*").length;
       const maxNodes = Math.min(this.limits.maxNodes, 7996 - live);
       if (maxNodes < 1) throw new DocumentError("ResourceLimitExceeded", "Floating-table context leaves no measurement node budget.");
-      const context = new OffscreenMeasurePool(this.element, this.session, this.index, { ...(this.options.revisionDisplay ? {revisionDisplay:this.options.revisionDisplay}:{}), limits: { ...this.limits, maxNodes }, ...(this.options.fonts ? { fonts: this.options.fonts } : {}), ...(this.options.onSlice ? { onSlice: this.options.onSlice } : {}) });
+      const context = new OffscreenMeasurePool(this.element, this.session, this.index, { ...(this.options.checkDirectorySource ? { checkDirectorySource: true } : {}), ...(this.options.revisionDisplay ? {revisionDisplay:this.options.revisionDisplay}:{}), limits: { ...this.limits, maxNodes }, ...(this.options.fonts ? { fonts: this.options.fonts } : {}), ...(this.options.onSlice ? { onSlice: this.options.onSlice } : {}) });
       try {
         const measured = await abortableWordRead(context.request(previous, "viewport"), job.controller.signal);
         this.results.set(previous, measured); this.floatingTableContexts.set(previous, context.floatingTableContexts.get(previous) ?? []);
@@ -534,6 +536,15 @@ export class OffscreenMeasurePool {
     const top = this.index.chunkTop(job.id), contexts = (this.floatingTableContexts.get(previous) ?? []).filter(item => item.remainingChunks > 0 && this.index.chunkTop(item.ownerChunkId) + item.topPx + item.heightPx + item.bottomDistancePx > top + .1).map(item => ({ ...item, remainingChunks: item.remainingChunks - 1 }));
     for (const item of contexts) { const owners = this.dependents.get(item.ownerChunkId) ?? new Set<string>(); owners.add(job.id); this.dependents.set(item.ownerChunkId, owners); }
     return contexts;
+  }
+  private directoryBatch(node: WordNodeView, start: number, cap?: number): ReturnType<typeof directoryUnit> {
+    const unit = directoryUnit(node, start, this.limits.maxNodes, cap);
+    // A print caller's explicit source limit applies before the first DOM
+    // projection, including a keep-next probe. A candidate's reservation
+    // instead limits the temporary DOM of each individual batch.
+    if (unit && start === 0 && this.options.checkDirectorySource && wordNodeCost(node) > this.limits.maxNodes)
+      throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
+    return unit;
   }
   private async step(job: Job): Promise<WordMeasuredChunk | undefined> {
     let start = performance.now();
@@ -634,7 +645,7 @@ export class OffscreenMeasurePool {
     const basePage = Math.floor((absolute + 0.001) / pitch), inset = Math.max(0, absolute - basePage * pitch) / pitch * area;
     let rows = 0, rowEnd = 0;
     const batch: WordNodeView[] = [node];
-    const directory = directoryUnit(node, progress.row, this.limits.maxNodes);
+    const directory = this.directoryBatch(node, progress.row);
     if (directory) {
       batch[0] = directory.block; rows = directory.rows; rowEnd = directory.end;
     } else if (descriptor.tableRows && node.nodeId === descriptor.tableRows.tableId) {
@@ -693,7 +704,7 @@ export class OffscreenMeasurePool {
     const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
     let directoryProbe = false;
     const lookahead = (): WordNodeView | undefined => {
-      const sample = next && directoryUnit(next, 0, this.limits.maxNodes, 2);
+      const sample = next && this.directoryBatch(next, 0, 2);
       directoryProbe = !!sample;
       const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
       if (probe && sourceNodes + wordNodeCost(probe) > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
