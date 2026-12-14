@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import * as codec from "../src/chunk-package/codec.js";
-import { KernelValueSchema, OpEnvelopeSchema } from "../src/chunk-package/schema.js";
+import { KernelValueSchema, OpEnvelopeSchema, StyleTokensSchema } from "../src/chunk-package/schema.js";
 import { InMemoryChunkStore } from "../src/chunk-package/memory-store.js";
 import { createWordDocument } from "../src/word.js";
 import { openDocument } from "../src/document-model.js";
@@ -10,6 +10,19 @@ import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 const op = (value: unknown): OpEnvelope => ({ opId: { actor: "a", seq: 1 }, clock: 1, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "p", key: "origins", value: value as never } });
 const snapshot = (operation: OpEnvelope): KernelChunkSnapshot => ({ formatVersion: 2, chunkId: "one", operations: [operation], versionVector: { a: 1 } });
 describe("lightweight strict chunk values", () => {
+  it("separates large persisted dictionaries from operation budgets and honors smaller host limits", () => {
+    const data = { label: "x".repeat(32 * 1024 * 1024) };
+    const tokens = { colors: {}, fonts: {}, styles: {}, numbering: {},
+      workbook: { format: "doffi-workbook-chunks" as const, version: 1 as const, data } };
+    expect(StyleTokensSchema.safeParse(tokens).success).toBe(true);
+    expect(KernelValueSchema.safeParse(data).success).toBe(false);
+    expect(() => codec.encodeStyleTokens(tokens, { maxBytes: 1024 })).toThrow(/budget/);
+    const small = { ...tokens, workbook: { ...tokens.workbook, data: { label: "标题" } } };
+    const bytes = codec.encodeStyleTokens(small);
+    expect(codec.decodeStyleTokens(bytes, { maxBytes: bytes.length })).toEqual(small);
+    expect(() => codec.decodeStyleTokens(bytes, { maxBytes: bytes.length - 1 })).toThrow(/budget/);
+    expect(() => codec.encodeStyleTokens(small, { maxValues: 4 })).toThrow(/budget/);
+  });
   it("rejects binary snapshots and oplogs missing map-set.value", () => {
     const operation = op(null);
     delete (operation.payload as { value?: unknown }).value;
