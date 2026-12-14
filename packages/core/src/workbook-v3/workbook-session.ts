@@ -102,6 +102,11 @@ interface StructuralStep {
     readonly scan?: StructuralScan;
     readonly extraCells?: () => readonly WorkbookV3CellOperationValue[];
 }
+interface RangeFormulaRead {
+    readonly revision: number;
+    readonly dependencies: readonly WorkbookV3Range[];
+    changed: boolean;
+}
 interface RangePublication {
     readonly journal: WorkbookRangeJournal;
     readonly ids: Set<string>;
@@ -171,6 +176,7 @@ export class WorkbookKernelSession {
     private disposed = false;
     private journal = new WorkbookRangeJournal((id, before) => this.readRangeBase(id, before));
     private readonly tasks = new Set<RangeTask>();
+    private readonly formulaReads = new Map<RangeTask, RangeFormulaRead>();
     private readonly ruleStats = new Map<string, { revision: number; stats: WorkbookScaleStatistics }>();
     private readonly clean = new Set<string>();
     private writing = false;
@@ -1627,6 +1633,9 @@ export class WorkbookKernelSession {
                         writeTileCell(projected, offset, readTileCell(live, offset, this.engine.strings), this.engine.strings);
                         projected.clocks.set(offset, stamp);
                     }
+                    // Unrelated formulas can acquire newer cached values without
+                    // a physical write to their own cell during preparation.
+                    this.formulas.projectResults(id, projected);
                     this.engine.tiles.set(id, projected);
                     if (!projected.clocks.size) this.clean.add(id);
                 } else if (this.engine.tiles.delete(id)) {
@@ -1681,9 +1690,9 @@ export class WorkbookKernelSession {
             this.pending.set(op.chunkId, pending);
             changed.push(op.chunkId);
         }
-        for (const at of locations) for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
+        for (const at of locations) this.invalidateCell(at);
         for (const at of this.formulas.recalculate(rebound.length ? locations.concat(rebound) : locations)) {
-            for (const active of this.tasks) active.invalidate({ sheetId: at.sheetId, from: at, to: at });
+            this.invalidateCell(at);
             changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
             this.filterState.updateRows(at.sheetId, [at.row]);
         }
@@ -1763,15 +1772,25 @@ export class WorkbookKernelSession {
         const task = new RangeTask(areas, signal, () => this.check());
         this.tasks.add(task);
         try { task.guard(); return await run(task); }
-        finally { this.tasks.delete(task); }
+        finally { this.tasks.delete(task); this.formulaReads.delete(task); }
+    }
+    private invalidateCell(at: import("../workbook/reference.js").WorkbookReferenceLocation): void {
+        if (!this.tasks.size) return;
+        const area = { sheetId: at.sheetId, from: at, to: at };
+        for (const active of this.tasks) {
+            // Writes to the actual input of a sort/replace still conflict.
+            // Its formula projection can be restaged independently.
+            active.invalidate(area);
+            const read = this.formulaReads.get(active);
+            if (read && !read.changed && read.dependencies.some(input => intersects(input, area))) read.changed = true;
+        }
     }
     private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[], task?: RangeTask): Promise<RangePublication> {
         const sourceClock = this.clock, { journal, ids } = this.journal.stage(entries), areas = entries.map(item => item.data.range);
         const guard = task ?? new RangeTask(areas, undefined, () => this.check());
         await guard.checkpoint();
-        const targets = [...this.formulas.dependentLocations(areas), ...this.formulas.formulaLocations(areas)];
-        const dependencies = this.formulas.requiredAreas(targets);
-        guard.watch(dependencies);
+        const { targets, dependencies } = this.formulas.rangeInputs(areas);
+        if (task) this.formulaReads.set(task, { revision: this.formulas.topologyRevision, dependencies, changed: false });
         await guard.checkpoint();
         const replacements = new Map<string, ColumnarTile>();
         const required = new Set<string>(targets.map(at => workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5)));
@@ -1793,8 +1812,13 @@ export class WorkbookKernelSession {
                 const tile = await this.readRangeBase(id, undefined, ops);
                 await journal.project(this.engine, id, tile);
                 replacements.set(id, tile);
-                for (const at of tile.cachedValues?.keys() ?? [])
-                    targets.push({ sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) });
+                // Only a formula moved into the affected range can be missing
+                // from the captured closure. Never republish unrelated formulas
+                // merely because they happen to share the projected tile.
+                for (const offset of tile.cachedValues?.keys() ?? []) {
+                    const at = { sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
+                    if (areas.some(area => area.sheetId === at.sheetId && containsPoint(area, at))) targets.push(at);
+                }
             }));
         }
         const formulas = await this.formulas.prepareRange(replacements, targets, guard);
@@ -1820,7 +1844,22 @@ export class WorkbookKernelSession {
                 task.guard();
                 // Another disjoint range committed during staging. Rebuild
                 // the projection on top of it without occupying the queue.
+                const read = this.formulaReads.get(task)!;
+                this.formulaReads.delete(task);
                 if (source !== this.journal) return false;
+                if (read.revision !== this.formulas.topologyRevision) {
+                    // Newly introduced dependencies were not in the original
+                    // watch set. Compare only the affected closure, even when
+                    // no replacement tile was needed in the first attempt.
+                    if (read.changed) return false;
+                    // register() keeps a formula's location object until its
+                    // expression changes. Reference equality covers rewrites.
+                    const prior = new Set(publication.formulas.map(update => update.at));
+                    const current = this.formulas.rangeInputs(entries.map(entry => entry.data.range));
+                    if (current.targets.some(at => !prior.has(at))) return false;
+                } else if (read.changed) {
+                    throw new DocumentError("RevisionConflict", "The workbook range changed during computation.");
+                }
                 const ops = plans.map((item, index) => this.rangeOperation(item, index));
                 // Assign from the end so a retimed actor sequence cannot
                 // overwrite another provisional identity in the same batch.

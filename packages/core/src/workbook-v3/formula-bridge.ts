@@ -36,6 +36,8 @@ export class WorkbookFormulaBridge {
     }>();
     private dependencies = new WorkbookDependencyIndex([], () => { });
     private dirtyIndex = true;
+    private topology = 0;
+    get topologyRevision(): number { return this.topology; }
     private locations = new WorkbookDependencyIndex([], () => { });
     private readonly dependencyAreas = new Map<string, WorkbookReferenceArea[]>();
     private readonly visibilityDependent = new Set<string>();
@@ -236,6 +238,7 @@ export class WorkbookFormulaBridge {
             const templateId = this.templates.intern(expression, at);
             this.formulas.set(id, { at, expression, templateId });
         }
+        this.topology++;
         this.dirtyIndex = true;
     }
     private collectDependencies(owner: string): void {
@@ -275,7 +278,15 @@ export class WorkbookFormulaBridge {
         this.dirtyIndex = false;
         this.dirtyFilterDependencies = false;
     }
-    requiredAreas(changes: readonly WorkbookReferenceLocation[], mode: "recalculate" | "upstream" = "recalculate"): WorkbookReferenceArea[] {
+    /** Collect the downstream closure during the same walk that determines
+     * which upstream inputs must be resident for range evaluation. */
+    rangeInputs(areas: readonly WorkbookReferenceArea[]) {
+        const targets: WorkbookReferenceLocation[] = [];
+        const dependencies = this.requiredAreas([...this.dependentLocations(areas), ...this.formulaLocations(areas)], "recalculate", targets);
+        return { targets, dependencies };
+    }
+    requiredAreas(changes: readonly WorkbookReferenceLocation[], mode: "recalculate" | "upstream" = "recalculate",
+        targets?: WorkbookReferenceLocation[]): WorkbookReferenceArea[] {
         this.ensureIndex();
         const queue = [...changes], selected = new Set<string>(), areas: WorkbookReferenceArea[] = [];
         for (let i = 0; i < queue.length; i++) {
@@ -289,6 +300,7 @@ export class WorkbookFormulaBridge {
                 const formula = this.formulas.get(owner)!;
                 areas.push({ sheetId: formula.at.sheetId, from: formula.at, to: formula.at });
                 queue.push(formula.at);
+                targets?.push(formula.at);
             }
         }
         const dependencies = [...selected];
