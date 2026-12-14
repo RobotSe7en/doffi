@@ -66,25 +66,76 @@ function* affected(entry: Entry): Generator<string> {
 }
 
 type SourceReader = (id: string, before: OpEnvelope) => Promise<ColumnarTile>;
-interface RowBlock {
-    readonly types: Uint8Array;
-    readonly numbers: Float64Array;
+interface PackedColumn {
+    readonly type: number;
+    readonly style: number;
+    readonly first: number;
+    readonly step: number;
+    readonly numbers?: Float64Array;
     readonly strings?: Uint32Array;
+    readonly types?: Uint8Array;
     readonly styles?: Uint32Array;
+}
+interface RowBlock {
+    readonly columns: PackedColumn[];
     readonly formulas?: ColumnarTile;
     readonly bytes: number;
 }
 
-/** A permutation is the only durable sort data. Cache source rows by column
- * block so a random permutation never needs all decoded DWT2 planes resident. */
+/** Store each uniform column's type/style once, with only its active value
+ * plane. Arithmetic runs (including constants) are useful for row numbers,
+ * dates and other series. Never approximate a double or lose negative zero.
+ * Mixed columns retain the original planes, and only sorted formulas keep
+ * their source tile for reference rewriting. */
 function packRows(tile: ColumnarTile, columnCount: number): RowBlock {
     const end = Math.min(32, columnCount - tile.tileCol * 32) * 256;
-    const types = tile.types.slice(0, end), numbers = tile.numbers.slice(0, end);
-    const strings = tile.stringIds.subarray(0, end).some(Boolean) ? tile.stringIds.slice(0, end) : undefined;
-    const styles = tile.styleIds.subarray(0, end).some(Boolean) ? tile.styleIds.slice(0, end) : undefined;
-    const bytes = types.byteLength + numbers.byteLength + (strings?.byteLength ?? 0) + (styles?.byteLength ?? 0);
-    return { types, numbers, ...(strings ? { strings } : {}), ...(styles ? { styles } : {}),
-        ...(tile.formulaAstIds ? { formulas: tile } : {}), bytes: bytes + (tile.formulaAstIds ? 180224 + (tile.cachedValues?.size ?? 0) * 64 : 0) };
+    const columns: PackedColumn[] = [];
+    let bytes = 0;
+    for (let start = 0; start < end; start += 256) {
+        const type = tile.types[start]!, style = tile.styleIds[start]!, first = tile.numbers[start]!;
+        const step = tile.numbers[start + 1]! - first;
+        let uniform = true, series = type === CellValueType.Number;
+        for (let i = start; i < start + 256; i++) {
+            if (tile.types[i] !== type || tile.styleIds[i] !== style) { uniform = false; break; }
+            if (series && !Object.is(tile.numbers[i], first + (i - start) * step)) series = false;
+        }
+        const base = { type, style, first, step };
+        bytes += 128;
+        if (!uniform) {
+            columns.push({ ...base, types: tile.types.slice(start, start + 256), styles: tile.styleIds.slice(start, start + 256),
+                numbers: tile.numbers.slice(start, start + 256), strings: tile.stringIds.slice(start, start + 256) });
+            bytes += 256 * 17;
+        } else if (type === CellValueType.String || type === CellValueType.Error) {
+            columns.push({ ...base, strings: tile.stringIds.slice(start, start + 256) });
+            bytes += 256 * 4;
+        } else if (series || type === CellValueType.Blank) {
+            columns.push(base);
+        } else {
+            columns.push({ ...base, numbers: tile.numbers.slice(start, start + 256) });
+            bytes += 256 * 8;
+        }
+    }
+    const formulas = tile.formulaAstIds && tile.types.subarray(0, end).includes(CellValueType.Formula) ? tile : undefined;
+    return { columns, ...(formulas ? { formulas } : {}),
+        bytes: bytes + (formulas ? 180224 + (tile.cachedValues?.size ?? 0) * 64 : 0) };
+}
+
+const cacheBudget = 112 * 1024 * 1024;
+
+/** A sort already reads its key-bearing tiles in source order. Save their
+ * immutable cell planes for the publication and subsequent viewports. */
+export class SortSources {
+    readonly blocks: Map<string, RowBlock> = new Map();
+    private bytes = 0;
+    capture(id: string, tile: ColumnarTile, endColumn: number): void {
+        if (this.bytes >= cacheBudget || this.blocks.has(id)) return;
+        const block = packRows(tile, endColumn);
+        // A live formula tile may change during a yield. Replay it at the
+        // sort's logical clock instead of retaining a mutable reference.
+        if (block.formulas) return;
+        this.bytes += block.bytes;
+        if (this.bytes <= cacheBudget) this.blocks.set(id, block);
+    }
 }
 
 export class WorkbookRangeJournal {
@@ -92,6 +143,7 @@ export class WorkbookRangeJournal {
     private readonly index = new Map<string, Entry[]>();
     private readonly toggles = new Map<string, Entry[]>();
     private readonly cache = new Map<string, RowBlock>();
+    private readonly loading = new Map<string, Promise<RowBlock>>();
     private bytes = 0;
     private version = 0;
     get generation(): number { return this.version; }
@@ -121,13 +173,25 @@ export class WorkbookRangeJournal {
         if (original && (original.data.kind === "toggle" || !sameRange(range, original.data.range))) throw new Error("Invalid range compensation.");
         return { ...plan, op, ...(data.kind === "replace" ? { replace: matcher(data.query).replace } : {}) };
     }
-    stage(entries: readonly Entry[]): { journal: WorkbookRangeJournal; ids: Set<string> } {
+    stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
         const journal = new WorkbookRangeJournal(this.source);
         for (const [id, entry] of this.entries) journal.entries.set(id, entry);
         for (const [id, layers] of this.index) journal.index.set(id, layers.slice());
         for (const [id, decisions] of this.toggles) journal.toggles.set(id, decisions.slice());
         const ids = new Set<string>();
         for (const entry of entries) for (const id of journal.append(entry)) ids.add(id);
+        if (sources && entries.length === 1 && entries[0]!.order) {
+            const { actor, seq } = entries[0]!.op.opId;
+            for (const [id, block] of sources.blocks) {
+                journal.cache.set(key(actor, seq) + "/" + id, block);
+                journal.bytes += block.bytes;
+            }
+        } else if (localToggle) {
+            // A later toggle affects visibility, never the source at the
+            // original sort clock. Out-of-order remote batches still replay.
+            for (const [id, block] of this.cache) journal.cache.set(id, block);
+            journal.bytes = this.bytes;
+        }
         return { journal, ids };
     }
     /** Finalize the provisional identity after intervening foreground writes.
@@ -138,8 +202,10 @@ export class WorkbookRangeJournal {
         this.entries.delete(old);
         entry.op = op;
         this.entries.set(key(op.opId.actor, op.opId.seq), entry);
-        this.cache.clear();
-        this.bytes = 0;
+        if (old !== key(op.opId.actor, op.opId.seq)) {
+            this.cache.clear();
+            this.bytes = 0;
+        }
     }
     append(entry: Entry): readonly string[] {
         const { op, data } = entry, identity = key(op.opId.actor, op.opId.seq);
@@ -185,13 +251,21 @@ export class WorkbookRangeJournal {
     private async rows(store: ColumnarWorkbookStore, item: Entry, id: string): Promise<RowBlock> {
         const cacheKey = key(item.op.opId.actor, item.op.opId.seq) + "/" + id, cached = this.cache.get(cacheKey);
         if (cached) { this.cache.delete(cacheKey); this.cache.set(cacheKey, cached); return cached; }
+        const pending = this.loading.get(cacheKey);
+        if (pending) return pending;
+        const work = this.loadRows(store, item, id, cacheKey);
+        this.loading.set(cacheKey, work);
+        try { return await work; }
+        finally { this.loading.delete(cacheKey); }
+    }
+    private async loadRows(store: ColumnarWorkbookStore, item: Entry, id: string, cacheKey: string): Promise<RowBlock> {
         const version = this.version, source = await this.source(id, item.op);
         await this.project(store, id, source, item.op);
         const block = packRows(source, item.data.range.to.column + 1);
         if (this.version === version && !this.cache.has(cacheKey)) {
             this.cache.set(cacheKey, block);
             this.bytes += block.bytes;
-            while (this.bytes > 112 * 1024 * 1024) {
+            while (this.bytes > cacheBudget) {
                 const oldest = this.cache.keys().next().value!;
                 this.bytes -= this.cache.get(oldest)!.bytes;
                 this.cache.delete(oldest);
@@ -201,13 +275,15 @@ export class WorkbookRangeJournal {
     }
     /** Project into an unpublished snapshot. No mutation of the source log,
      * per-cell clocks, or expansion of a whole-sheet edit into objects. */
-    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: OpEnvelope): Promise<void> {
+    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: OpEnvelope,
+        visible?: { readonly row: number; readonly rows: number }): Promise<void> {
         const entries = this.index.get(id);
         if (!entries) return;
         for (const item of entries) {
             if (!this.active(item, before)) continue;
             const { data, op, order } = item, { range } = data, sheet = store.sheet(range.sheetId);
-            const row0 = Math.max(range.from.row, tile.tileRow * 256), row1 = Math.min(range.to.row, tile.tileRow * 256 + 255);
+            const row0 = Math.max(range.from.row, tile.tileRow * 256, visible?.row ?? 0);
+            const row1 = Math.min(range.to.row, tile.tileRow * 256 + 255, visible ? visible.row + visible.rows - 1 : Infinity);
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
             const blocks = new Map<number, RowBlock>();
             if (order) {
@@ -226,17 +302,18 @@ export class WorkbookRangeJournal {
                 if (prior && !winsCell(op, prior)) continue;
                 if (order) {
                     const from = order[row - range.from.row]!, src = tileOffset(from, column), block = blocks.get(from >>> 8)!;
-                    if (block.types[src] === CellValueType.Formula) {
+                    const packed = block.columns[src >>> 8]!, offset = src & 255, type = packed.types?.[offset] ?? packed.type;
+                    if (type === CellValueType.Formula) {
                         const cell = readTileCell(block.formulas!, src, store.strings);
                         const formula = rewriteFormula(cell.formula!, { sheet: sheet.name, row: from, column },
                             { sheet: sheet.name, row, column }, { kind: "sort", sheet: sheet.name, range });
                         writeTileCell(tile, at, { ...cell, formula }, store.strings);
                         continue;
                     }
-                    tile.types[at] = block.types[src]!;
-                    tile.numbers[at] = block.numbers[src]!;
-                    tile.stringIds[at] = block.strings?.[src] ?? 0;
-                    tile.styleIds[at] = block.styles?.[src] ?? 0;
+                    tile.types[at] = type;
+                    tile.numbers[at] = packed.numbers?.[offset] ?? (type === CellValueType.Number ? packed.first + offset * packed.step : 0);
+                    tile.stringIds[at] = packed.strings?.[offset] ?? 0;
+                    tile.styleIds[at] = packed.styles?.[offset] ?? packed.style;
                     if (tile.formulaAstIds) tile.formulaAstIds[at] = 0;
                     tile.cachedValues?.delete(at);
                     tile.cachedErrors?.delete(at);

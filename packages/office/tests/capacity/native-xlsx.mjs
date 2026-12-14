@@ -3,7 +3,7 @@ import { Worker, parentPort, workerData } from "node:worker_threads";
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, createWorkbookSessionWorkerServer } from "@doffi/core";
 import { importXlsxInWorker, exportXlsxInWorker, startXlsxCodecWorker } from "../../dist/index.js";
-import { largeWorkbook } from "./large-xlsx.mjs";
+import { largeWorkbook, complexWorkbook, permutation } from "./large-xlsx.mjs";
 
 const workers = {}, rows = Number(process.argv[2] ?? 500_000);
 function endpoint(port, name) {
@@ -42,10 +42,15 @@ if (parentPort) {
   if (workerData === "edit" || workerData === "verify") createWorkbookSessionWorkerServer(target);
   else startXlsxCodecWorker(target);
   sample();
-} else {
-  mkdirSync(".cache/stage4-8",{recursive:true});
-  const path = ".cache/stage4-8/native-"+rows+".xlsx";
-  const input = existsSync(path) ? new Uint8Array(readFileSync(path)) : largeWorkbook(rows);
+} else await run();
+
+async function run() {
+  const complex = process.argv[3] === "complex";
+  const dir = complex ? ".cache/stage4-8-audit-fixes" : ".cache/stage4-8";
+  mkdirSync(dir,{recursive:true});
+  const baseline = dir + "/baseline/complex-" + rows + ".xlsx";
+  const path = complex ? existsSync(baseline) ? baseline : dir + "/complex-" + rows + ".xlsx" : dir + "/native-" + rows + ".xlsx";
+  const input = existsSync(path) ? new Uint8Array(readFileSync(path)) : complex ? complexWorkbook(rows) : largeWorkbook(rows);
   if (!existsSync(path)) writeFileSync(path,input);
   console.log({rows, inputBytes:input.byteLength});
   const create = name => endpoint(new Worker(new URL(import.meta.url), {workerData:name}),name);
@@ -72,6 +77,10 @@ if (parentPort) {
       await s.open({sheetId:"sheet-1",row:0,column:0,rows:32,columns:20});
       return s;
     };
+    if (complex) {
+      await exerciseComplex({store, open, create, times, inputBytes, host: () => ({rss, hostMaxGap: maxGap})});
+      return;
+    }
     const editor = await open(store,"edit");
     times.toFirstEditable = performance.now()-start;
     assert.equal((await editor.getCell("sheet-1",rows-1,19)).value,rows+19);
@@ -153,4 +162,99 @@ if (parentPort) {
     assert.ok(reads < 10, "localized export must not fetch all source tiles");
     for (const [key,sample] of Object.entries(workers)) assert.ok(sample.peak<350_000_000,key+" Worker memory");
   } finally { clearInterval(ticker); }
+}
+
+// node packages/office/tests/capacity/native-xlsx.mjs 500000 complex
+async function exerciseComplex({store, open, create, times, inputBytes, host}) {
+  assert.equal(rows, 500_000);
+  let reads = 0;
+  const sheetId="sheet-1", ids=permutation(rows), per=rows/1000;
+  const read=store.readChunk.bind(store);
+  store.readChunk=(...args)=>{reads++; return read(...args);};
+  const metrics={};
+  async function measure(label,fn){
+    const prior=reads, begin=performance.now();
+    try {return await fn()} finally {
+      times[label]=performance.now()-begin;
+      metrics[label]={ms:times[label],reads:reads-prior};
+      console.log(JSON.stringify({label,...metrics[label],...host(),workers}));
+    }
+  }
+  const editor=await measure("open",()=>open(store,"edit"));
+  let sorted = false;
+  const view=async row=>{
+    const v=await editor.projectViewport({sheetId,row,column:0,rows:32,columns:20});
+    assert.ok(v.frame.byteLength>0);
+    if (sorted) {
+      const data = new DataView(v.frame.buffer, v.frame.byteOffset, v.frame.byteLength);
+      for (let i=0;i<32;i++) {
+        const expected = Math.floor((row+i)/per) + 1000*((row+i)%per);
+        assert.equal(data.getFloat64(32 + 24*(20*i+1) + 8,true),expected);
+      }
+    }
+  };
+  const check=async (s,r)=>{
+    const first=Math.floor(r/per),id=first+1000*(r%per);
+    const get=async c=>(await s.getCell(sheetId,r,c));
+    assert.equal((await get(0)).value,first);
+    assert.equal((await get(1)).value,id);
+    assert.equal((await get(2)).value,"地区"+(id%32));
+    assert.equal((await get(3)).styleId,1);
+    if(r<5000) assert.equal((await get(19)).value,first+1);
+  };
+  try {
+    const range={sheetId,from:{row:0,column:0},to:{row:rows-1,column:18}};
+    let finished=false;
+    const task=measure("sort",()=>editor.sortRange(range,[{column:0},{column:1}])).finally(()=>{finished=true});
+    let spins=0, latency=[];
+    const write=performance.now();
+    await editor.setCell(sheetId,rows-1,19,{value:"并发编辑"});
+    times.input=performance.now()-write;
+    while(!finished){
+      const t=performance.now();
+      await view((spins++*12121)%(rows-32));
+      latency.push(performance.now()-t);
+      await new Promise(done=>setTimeout(done,16));
+    }
+    await task;
+    sorted = true;
+    assert.ok(spins > 0);
+    metrics.sort.foreground = {spins, slowestViewport:Math.max(...latency), input:times.input};
+    await measure("first",()=>view(0));
+    const sequence=async (label,positions)=>{
+      const samples=[];
+      await measure(label,async()=>{for (const r of positions) {
+        const t=performance.now();await view(r);samples.push(performance.now()-t);
+      }});
+      metrics[label].samples=samples;
+    };
+    await sequence("scroll",Array.from({length:64},(_,i)=>(i+1)*32));
+    await sequence("jump",Array.from({length:32},(_,i)=>ids[i]%(rows-32)));
+    await measure("coldFirst",()=>view(220000));
+    await sequence("coldScroll",Array.from({length:64},(_,i)=>220000+(i+1)*32));
+    await check(editor,0);await check(editor,per+23);
+    await measure("undo",()=>editor.undo());
+    assert.equal((await editor.getCell(sheetId,0,1)).value,ids[0]);
+    await measure("redo",()=>editor.redo());
+    await check(editor,0);
+    await measure("flush",()=>editor.flush());
+  } finally {await editor.dispose()}
+  const saved=await measure("export",()=>exportXlsxInWorker(create("save"),store));
+  const outputBytes=saved.bytes.length;
+  const next=new InMemoryWorkbookChunkStore();
+  const reopened=await measure("reopen",()=>importXlsxInWorker(create("reopen"),saved.bytes,next,{documentId:"workbook-v3"}));
+  assert.equal(reopened.cells,rows*20);assert.equal(reopened.formulas,5000);
+  const verified=await open(next,"verify");
+  try {
+    for(const r of [0,1,255,256,per+23,4999,rows-1]) await check(verified,r);
+    assert.equal((await verified.getCell(sheetId,rows-1,19)).value,"并发编辑");
+    assert.equal((await verified.getCell(sheetId,0,19)).formula,"=A1+1");
+  } finally {await verified.dispose()}
+  console.log(JSON.stringify({rows,inputBytes,outputBytes,times,metrics,reads,workers,...host()}));
+  assert.equal(Object.keys(workers).length,5);
+  assert.ok(metrics.coldFirst.reads <= 33, "one base plus at most 32 source rows");
+  assert.ok(metrics.jump.reads <= 32 * 34, "random viewport overfetch");
+  assert.ok(metrics.export.reads <= 2 * Math.ceil(rows/256) + 10, "each tile once as source and once as destination");
+  assert.ok(times.input < 50, "foreground input reached " + times.input + "ms");
+  for (const [name, sample] of Object.entries(workers)) assert.ok(sample.peak < 350_000_000, name + " Worker memory");
 }
