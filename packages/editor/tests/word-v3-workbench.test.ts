@@ -195,3 +195,37 @@ it("converts zoom and capped scroll heights precisely while reusing unchanged se
     reader.read(session, canvas as any, "edit", range); expect(css).toHaveBeenCalled();
   } finally { css.mockRestore(); chunk.mockRestore(); await session.dispose(); }
 });
+
+it("reuses 2,500 outline rows through typing and tracks cold/live review identities and chunk releases", async () => {
+  const { session } = await fixture(["typing", "first review", "second review", "cold"]);
+  const reader = new WordV3StateReader(), styles = session.getStyles();
+  const raw = Array.from({ length: 2500 }, (_, i) => ({ chunkId: "s0.c" + i % 4, nodeId: "h" + i, level: 1, title: "标题" + i }));
+  vi.spyOn(session, "readOutline").mockReturnValue(raw);
+  const projected = { ...styles, word: { ...styles.word, revisionChunks: { shared: ["s0.c1", "s0.c2"], cold: ["s0.c3"] },
+    annotationChunks: { shared: "s0.c1", cold: "s0.c3" }, annotationFragments: { shared: ["s0.c1", "s0.c2"] } } };
+  vi.spyOn(session, "getStyles").mockReturnValue(projected);
+  const get = session.getChunk.bind(session), reviews = new Map<string, ReturnType<typeof get>>();
+  vi.spyOn(session, "getChunk").mockImplementation(id => reviews.get(id) ?? get(id));
+  const read = () => reader.read(session, { element: { scrollTop: 0 }, stage: { style: {} },
+    layout: { totalHeightPx: () => 0, pageCount: () => 1, pageAtScrollY: () => 0 } } as any, "edit", undefined);
+  try {
+    const first = read();
+    expect(first.counts).toEqual({ revisions: 2, annotations: 2 });
+    await session.insertText("p0", 1, "甲"); expect(read().outline).toBe(first.outline);
+    for (const id of ["s0.c1", "s0.c2"]) {
+      await session.ensureChunksLoaded([id]);
+      reviews.set(id, { ...get(id)!, records: [{ field: "revisions", index: 0, value: { revisionId: "shared" } }],
+        annotations: [{ annotationId: "shared" } as any] });
+      const next = read();
+      expect(next.counts).toEqual({ revisions: 2, annotations: 2 });
+      expect(next.outline.find(row => row.chunkId === id)?.loaded).toBe(true);
+      await session.insertText("p0", 1, "乙"); expect(read().outline).toBe(next.outline);
+    }
+    expect(await session.releaseReadChunks(["s0.c1"])).toEqual(["s0.c1"]); reviews.delete("s0.c1");
+    const released = read();
+    expect(released.outline[1]!.loaded).toBe(false); expect(released.outline[2]!.loaded).toBe(true);
+    expect(released.counts).toEqual({ revisions: 2, annotations: 2 });
+    vi.mocked(session.readOutline).mockReturnValue([{ ...raw[0]!, title: "新标题" }, ...raw.slice(1)]);
+    expect(read().outline[0]!.title).toBe("新标题");
+  } finally { await session.dispose(); }
+});

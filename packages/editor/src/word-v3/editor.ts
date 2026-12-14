@@ -337,18 +337,31 @@ export class WordV3Editor {
           const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page")].map(page => [page, page.firstElementChild]));
           const projectedIds = await this.canvas.invalidateChunks(ids);
           this.mapReviewSelection();
+          const focus = this.selection.range?.focus;
+          const moved = !this.input.composing && this.pins.refreshFocus(focus);
+          if (moved) await this.canvas.syncViewport();
           // Repainting may reuse the page surface. Only unchanged inner trees
           // retain the input buffer and require reconciliation from the pool.
           const retainedPages = new Set([...previousContents].filter(([page, content]) => page.firstElementChild === content).map(([page]) => page));
-          reconcileWordV3Fragments(this.canvas, projectedIds, retainedPages, this.selection.range?.focus);
+          reconcileWordV3Fragments(this.canvas, projectedIds, retainedPages, this.pins.has("focus") ? focus : undefined, this.pins.focusPage);
           await this.canvas.refreshFieldsForPages(retainedPages);
           await this.activatePatchedMedia();
           this.structureDirty = true; this.decorate(); decorated = true; this.input.restore();
           const active = (this.canvas.stage.getRootNode() as ShadowRoot).activeElement;
           const restored = this.selection.range?.focus;
           if (this.editable && restored && (active === this.canvas.stage || this.canvas.stage.contains(active))) {
-            const boundary = wordV3DomBoundary(this.canvas.stage, restored);
-            if (boundary) this.pins.pin("focus", restored, wordV3DomPage(boundary.node));
+            const boundary = wordV3DomBoundary(this.canvas.stage, restored, this.pins.focusPage);
+            if (boundary && !this.input.composing) {
+              const follow = moved && this.pins.has("focus");
+              this.pins.pin("focus", restored, wordV3DomPage(boundary.node));
+              if (follow) {
+                const caret = this.canvas.stage.ownerDocument.createRange();
+                caret.setStart(boundary.node, boundary.offset); caret.collapse(true);
+                const rect = caret.getBoundingClientRect(), viewport = this.canvas.element.getBoundingClientRect();
+                const delta = rect.top < viewport.top ? rect.top - viewport.top : Math.max(0, rect.bottom - viewport.bottom);
+                if (rect.height && delta) { this.canvas.element.scrollTop += delta; await this.canvas.syncViewport(); }
+              }
+            }
           }
           this.collaboration.sendPresence("typing");
         } finally { resume(); }

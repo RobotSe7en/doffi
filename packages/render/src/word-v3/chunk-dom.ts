@@ -44,6 +44,15 @@ import type { RenderLimits } from "../contracts.js";
 const scopeFontProbes = new WeakMap<HTMLElement, FontProbeCache>();
 export function releaseWordChunkScope(scope: HTMLElement): void { scopeFontProbes.get(scope)?.clear(); scopeFontProbes.delete(scope); const document = scopedDocuments.get(scope); if (document) releaseWordFontProbe(document); scopedDocuments.delete(scope); scopedRoots.delete(scope); scopedThemes.delete(scope); }
 const admittedThemes = new WeakMap<WordStyles, string>();
+const appliedThemes = new WeakMap<HTMLStyleElement, string>();
+/** Candidate, measure pool and visible pages can all own the same sheet. */
+export function applyWordTheme(sheet: HTMLStyleElement | undefined, styles: WordStyles): void {
+  if (admittedThemes.get(styles) !== styles.themeCss) { encodeThemeCss(styles.themeCss); admittedThemes.set(styles, styles.themeCss); }
+  if (sheet && appliedThemes.get(sheet) !== styles.themeCss) {
+    sheet.textContent = styles.themeCss;
+    appliedThemes.set(sheet, styles.themeCss);
+  }
+}
 const htmlTags = new Set("div article section p h1 h2 h3 h4 h5 h6 span a b strong i em u s sub sup ins del br wbr img table thead tbody tfoot tr td th colgroup col ul ol li blockquote pre ruby rt rp label".split(" "));
 const checkedStyles = new WeakMap<ReadonlyMap<string, string>, Set<string>>();
 const styleAssets = new WeakMap<WordStyles, ReadonlyMap<string, string>>();
@@ -490,8 +499,7 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   return { model, metadata: scoped, setHtml(value) { html = value; serialized = undefined; } };
 }
 export async function createWordChunkDom(document: Document, parent: HTMLElement, view: WordChunkView, styles: WordStyles, descriptor: WordChunkDescriptor, options: WordChunkDomOptions): Promise<WordChunkDom> {
-  if (admittedThemes.get(styles) !== styles.themeCss) { encodeThemeCss(styles.themeCss); admittedThemes.set(styles, styles.themeCss); }
-  if (options.sharedThemeStyle && options.sharedThemeStyle.textContent !== styles.themeCss) options.sharedThemeStyle.textContent = styles.themeCss;
+  applyWordTheme(options.sharedThemeStyle, styles);
   if (options.fontState && options.fontState.themeCss !== styles.themeCss) { options.fontState.requests.clear(); options.fontState.themeCss = styles.themeCss; }
   // Inherited source styles belong to this unit, never to the reusable pool.
   const scope = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");

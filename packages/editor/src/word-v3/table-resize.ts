@@ -1,11 +1,12 @@
 import type { WordKernelSession, WordNodeTarget } from "@doffi/core";
-import type { VirtualizedWordCanvas, WordCanvasPin, WordDomData } from "@doffi/render";
+import type { VirtualizedWordCanvas, WordCanvasPin } from "@doffi/render";
 import type { WordV3Point } from "./selection.js";
 
 interface PinLease { readonly layout: VirtualizedWordCanvas["layout"]; readonly handles: readonly WordCanvasPin[]; readonly chunkId: string; readonly nodeId: string; readonly page: number; readonly start: number; readonly end: number }
 /** Independent leases prevent blur from releasing an active IME or drag pin. */
 export class WordV3Pins {
   private readonly leases = new Map<string, PinLease>();
+  private focusMoved = false;
   constructor(readonly canvas: VirtualizedWordCanvas) {}
   has(reason: string): boolean { return this.leases.has(reason); }
   get count(): number { return [...this.leases.values()].reduce((n, lease) => n + lease.handles.length, 0); }
@@ -24,25 +25,52 @@ export class WordV3Pins {
     if (!candidates.size) for (const element of this.canvas.stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(point.nodeId) + '"]')) if (element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId) add(element);
     if (preferred !== undefined && candidates.has(preferred)) return preferred;
     if (candidates.size) return [...candidates].sort((a, b) => a[1] - b[1])[0]![0];
-    const first = this.canvas.layout.firstPageForChunk(point.chunkId), matches = (data: WordDomData): boolean => data.attrs["data-word-source-node"] === point.nodeId && Number(data.attrs["data-word-from"]) <= point.offset && Number(data.attrs["data-word-to"]) >= point.offset || data.children.some(child => typeof child !== "string" && matches(child));
-    const fragment = this.canvas.measurePool.get(point.chunkId)?.fragments.find(item => matches(item.data));
-    if (fragment) return first + fragment.page;
-    const block = this.canvas.layout.getChunk(point.chunkId).blocks.find(item => item.blockId === point.nodeId);
-    return Math.min(this.canvas.layout.pageCount() - 1, first + (block?.startPage ?? 0));
+    return this.currentPage(point, preferred ?? 0);
+  }
+  private bodyChunk(chunkId: string): boolean {
+    const layout = this.canvas.layout;
+    return layout.hasChunk?.(chunkId) ?? layout.chunkIds.includes(chunkId);
+  }
+  private currentPage(point: WordV3Point, preferred: number): number {
+    const layout = this.canvas.layout;
+    if (!this.bodyChunk(point.chunkId)) return Math.max(0, Math.min(layout.pageCount() - 1, preferred));
+    if (typeof layout.page !== "function") return preferred;
+    return this.canvas.fragmentPage(point.chunkId, point.nodeId, preferred, point.offset);
+  }
+  get focusPage(): number | undefined { return this.leases.get("focus")?.page; }
+  /** Only a mounted focus can migrate. Never attach the offscreen endpoint
+   * of a logical selection (e.g. Select All) to a former input lease. */
+  refreshFocus(point: WordV3Point | undefined): boolean {
+    const previous = this.leases.get("focus");
+    if (!previous) return false;
+    if (!point || previous.chunkId !== point.chunkId || previous.nodeId !== point.nodeId) {
+      this.release("focus");
+      return true;
+    }
+    const page = this.currentPage(point, previous.page);
+    const moved = page !== previous.page || this.focusMoved || previous.layout !== this.canvas.layout;
+    if (moved) this.pin("focus", point, page);
+    this.focusMoved = false;
+    return moved;
   }
   pin(reason: string, point: WordV3Point, pageIndex?: number): void {
-    const previous = this.leases.get(reason), page = pageIndex ?? this.pageForPoint(point, previous?.page);
-    const start = Math.max(0, page - 2), end = Math.min(this.canvas.layout.pageCount() - 1, page + 2);
-    if (previous && previous.layout === this.canvas.layout && previous.chunkId === point.chunkId && previous.nodeId === point.nodeId && previous.page === page && previous.start === start && previous.end === end) return;
-    this.release(reason);
+    const previous = this.leases.get(reason), layout = this.canvas.layout;
+    const preferred = pageIndex ?? this.pageForPoint(point, previous?.page);
+    const page = this.currentPage(point, preferred);
+    const start = Math.max(0, page - 2), end = Math.min(layout.pageCount() - 1, page + 2);
+    const body = this.bodyChunk(point.chunkId);
+    const valid = !body || typeof layout.page !== "function" || layout.page(page).chunkSlices.some(slice => slice.chunkId === point.chunkId);
+    if (valid && previous && previous.layout === layout && previous.chunkId === point.chunkId && previous.nodeId === point.nodeId && previous.page === page && previous.start === start && previous.end === end) return;
     const handles: WordCanvasPin[] = [];
     try {
-      // Auxiliary header/text-box chunks project into a physical body page;
-      // they do not own a measured body band. Keep that mounted page leased.
-      if (this.canvas.layout.chunkIds.includes(point.chunkId)) handles.push(this.canvas.pinBlock(point.chunkId, point.nodeId, page));
-      handles.push(this.canvas.pinPageRange(start, end));
-      this.leases.set(reason, { layout: this.canvas.layout, handles, chunkId: point.chunkId, nodeId: point.nodeId, page, start, end });
+      // Auxiliary stories and zero-height source chunks own no body band.
+      if (body && valid) handles.push(this.canvas.pinBlock(point.chunkId, point.nodeId, page));
+      handles.push(handles.length && typeof layout.page === "function"
+        ? this.canvas.pinPageRange(start, end, handles[0]) : this.canvas.pinPageRange(start, end));
     } catch (error) { handles.forEach(handle => this.canvas.unpin(handle)); throw error; }
+    this.leases.set(reason, { layout, handles, chunkId: point.chunkId, nodeId: point.nodeId, page, start, end });
+    if (reason === "focus") this.focusMoved = page !== preferred;
+    for (const handle of previous?.handles ?? []) this.canvas.unpin(handle);
   }
   release(reason: string): void { for (const pin of this.leases.get(reason)?.handles ?? []) this.canvas.unpin(pin); this.leases.delete(reason); }
   dispose(): void { for (const reason of [...this.leases.keys()]) this.release(reason); }
