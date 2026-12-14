@@ -1,3 +1,4 @@
+import { nativeXmlParser } from "./native-xml.js";
 import { VML, VML_EXCEL } from "../xlsx/vml-notes.js";
 import { createOpaqueId, DocumentError, workbookCommentThreads } from "@doffi/core";
 import type { WorkbookV3CommentThread as Thread, WorkbookV3SharedData, DocumentReadLimits } from "@doffi/core";
@@ -94,7 +95,7 @@ function mergeNoteShapes(old: XmlNode | undefined, threads: readonly Thread[], p
 
 function threadedXml(t:Thread, source:ReadonlyMap<string,XmlNode>):string {
     return [t.root,...t.replies].map(m=>{
-        const old=source.get(m.id), mentions=!m.edited && old && child(old,"mentions",TC);
+        const old=source.get(m.id.toUpperCase()), mentions=!m.edited && old && child(old,"mentions",TC);
         const done=m===t.root ? t.status==="resolved" : m.resolved;
         return '<threadedComment ref="'+address(t.range!.from)+'" id="'+esc(m.id)+'" personId="'+esc(m.personId!)+'"'+
             (m.date?' dT="'+esc(m.date)+'"':"")+(m.parentId?' parentId="'+esc(m.parentId)+'"':"")+(done?' done="1"':"")+
@@ -117,6 +118,32 @@ function legacyXml(threads:readonly Thread[],old:ReadonlyMap<string,XmlNode>):st
     });
     return '<comments xmlns="'+S+'" xmlns:xr="'+XR+'" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="xr"><authors>'+
         [...authors.keys()].map(author=>'<author>'+escapeXml(xstring(author))+'</author>').join("")+'</authors><commentList>'+comments.join("")+'</commentList></comments>';
+}
+
+// The worksheet sequence after legacyDrawing. Extension lists can also
+// occur inside cells and rules, where they must remain byte-for-byte intact.
+const afterNoteDrawing = new Set(["legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"]);
+function bindNoteDrawing(source: string, limits: DocumentReadLimits, relationship?: string): string {
+    const parser = nativeXmlParser(source, limits);
+    let depth = 0, nodes = 0, start = -1, end = -1;
+    parser.on("opentag", tag => {
+        if (++depth > limits.maxDepth || ++nodes > limits.maxNodes)
+            throw new DocumentError("ResourceLimitExceeded", "Worksheet drawing XML exceeds its node budget.");
+        if (depth !== 2 || tag.uri !== S || start >= 0) return;
+        if (relationship ? afterNoteDrawing.has(tag.local) : tag.local === "legacyDrawing")
+            start = source.lastIndexOf("<", parser.position - 1);
+    });
+    parser.on("closetag", tag => {
+        if (depth === 2 && !relationship && tag.uri === S && tag.local === "legacyDrawing")
+            end = parser.position;
+        if (depth === 1 && relationship && start < 0)
+            start = source.lastIndexOf("</", parser.position - 1);
+        depth--;
+    });
+    parser.write(source).close();
+    if (start < 0 || (!relationship && end <= start)) return fail("Unable to bind worksheet note drawing.");
+    const drawing = relationship ? '<legacyDrawing xmlns="'+S+'" xmlns:r="'+R+'" r:id="'+esc(relationship)+'"/>' : "";
+    return source.slice(0, start) + drawing + source.slice(relationship ? start : end);
 }
 
 export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:WorkbookV3SharedData,limits:DocumentReadLimits):void {
@@ -180,7 +207,8 @@ export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:Workbo
         if (tc) {
             for (const t of modern) for (const m of [t.root,...t.replies]) {
                 if (!m.personId) return fail("Missing threaded comment author.");
-                if (!people.has(m.personId)) people.set(m.personId,'<person displayName="'+esc(xstring(m.author))+'" id="'+esc(m.personId)+'" userId="'+esc(m.personId)+'" providerId="None"/>');
+                const personKey = m.personId.toUpperCase();
+                if (!people.has(personKey)) people.set(personKey,'<person displayName="'+esc(xstring(m.author))+'" id="'+esc(m.personId)+'" userId="'+esc(m.personId)+'" providerId="None"/>');
             }
             save(tc.path,'<ThreadedComments xmlns="'+TC+'">'+modern.map(t=>threadedXml(t,messages)).join("")+'</ThreadedComments>');
         }
@@ -190,11 +218,7 @@ export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:Workbo
         }
         if (!!oldVml!==!!vml) {
             const source=decodeUtf8(files.get(owner)!);
-            const suffix=/<(?:[\w.-]+:)?(?:legacyDrawingHF|picture|oleObjects|controls|webPublishItems|tableParts|extLst)\b|<\/(?:[\w.-]+:)?worksheet\s*>/;
-            const output=vml ? source.replace(suffix,m=>'<legacyDrawing xmlns="'+S+'" xmlns:r="'+R+'" r:id="'+vml.id+'"/>'+m) :
-                source.replace(/<(?:[\w.-]+:)?legacyDrawing\b[^>]*(?:\/>|>\s*<\/(?:[\w.-]+:)?legacyDrawing\s*>)/,"");
-            if (source===output) fail("Unable to bind worksheet note drawing.");
-            files.set(owner,encodeUtf8(output));
+            files.set(owner, encodeUtf8(bindNoteDrawing(source, limits, vml?.id)));
         }
     }
     const hasModern=shared.sheets.some(sheet=>sheet.commentThreads?.some(t=>t.format==="modern"));

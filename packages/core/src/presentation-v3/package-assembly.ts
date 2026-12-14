@@ -8,7 +8,8 @@ import type { DeepReadonly, DocumentPackage } from "../runtime.js";
 import { slideChunkAssetReferences, slideNodeHtml } from "./slide-projection.js";
 import type { PresentationCasReference, PresentationSourceNode, PresentationStyles, SlideChunkView } from "./types.js";
 /** Whole-document assembly is an explicit native-output boundary only. */
-export function assemblePresentationPackage(documentId: string, styles: PresentationStyles, views: readonly SlideChunkView[], assets: ReadonlyMap<string, Uint8Array> = new Map()): DocumentPackage {
+export function assemblePresentationPackage(documentId: string, styles: PresentationStyles, views: readonly SlideChunkView[], assets: ReadonlyMap<string, Uint8Array> = new Map(),
+    detachedPreview?: NonNullable<DeepReadonly<PresentationMetadata>["nativePreview"]>[number][]): DocumentPackage {
     const ordered = views.filter(v => !v.descriptor.deleted).sort((a, b) => a.descriptor.position < b.descriptor.position ? -1 : a.descriptor.position > b.descriptor.position ? 1 : a.chunkId < b.chunkId ? -1 : 1);
     if (!ordered.length)
         throw new DocumentError("InvalidOperation", "A presentation must retain a live slide.");
@@ -54,7 +55,14 @@ export function assemblePresentationPackage(documentId: string, styles: Presenta
     for (const [index, path] of paths.entries())
         files.set(path, encode((parts[index] ?? (index === 0 ? styles.themeCss : "")) + (index === 0 ? ordered.map(view=>view.chartCss??"").join("") : "")));
     files.set("content.html", encode(html));
-    files.set("metadata.json", encode(JSON.stringify(metadata)));
+    // Native output replays these fragments separately. Keep them available
+    // for EMF asset discovery above, then serialize the export metadata once.
+    if (detachedPreview) {
+        for (const item of metadata.presentation.nativePreview ?? []) detachedPreview.push(item);
+    }
+    files.set("metadata.json", encode(JSON.stringify(detachedPreview
+        ? { ...metadata, presentation: { ...metadata.presentation, nativePreview: [] } }
+        : metadata)));
     files.set("annotations.json", encode(JSON.stringify(annotations)));
     files.set("manifest.json", encode(JSON.stringify({ format: "doffi", formatVersion: 1, kind: "presentation", documentId, revision: 0, entrypoint: "content.html", styles: paths, metadata: "metadata.json", annotations: "annotations.json", assets: [...required].map(path => ({ path, sha256: refs[path]!.sha256, mimeType: refs[path]!.mimeType })) })));
     return files;

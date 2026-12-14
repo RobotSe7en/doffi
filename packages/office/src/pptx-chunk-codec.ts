@@ -51,7 +51,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
     for (const original of plan.snapshots) {
         if (!media.size) { await target.commitChunkSnapshot(original.chunkId, encodeChunkSnapshot(original), Math.max(0, ...original.operations.map(op => op.clock), original.textCheckpoint?.clock ?? 0)); continue; }
         const kernel = createDocumentKernel({ actorId: `presentation-import:${original.chunkId}`, actorKind: "system" });
-        kernel.loadChunk(original);
+        kernel.loadDecodedChunk(original);
         const nodes = new Set(kernel.projectChunk(original.chunkId).nodes.map(n => n.nodeId));
         for (const [owner, ref] of media)
             if (nodes.has(owner))
@@ -70,10 +70,12 @@ export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStream
     const target = presentationStore(store), { manifest } = await readChunkPackage(target), stored = await target.readStyles(), sourceStyles = readPresentationStyles(stored.tokens, stored.themeCss), views: SlideChunkView[] = [];
     for (const descriptor of sourceStyles.presentation.slides) {
         const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "presentation-native-export", allowDirectCommit: true });
-        kernel.loadChunk(snapshot);
+        kernel.loadDecodedChunk(snapshot);
         views.push(projectSlideChunk(kernel.projectChunk(descriptor.chunkId), sourceStyles));
     }
-    const styles = { ...sourceStyles, presentation: { ...sourceStyles.presentation, assets: { ...sourceStyles.presentation.assets, ...Object.fromEntries(views.flatMap(slideChunkAssetReferences).map(ref => [ref.path, ref])) } } }, files = new Map(assemblePresentationPackage(manifest.documentId, styles, views)), declared = JSON.parse(decodeUtf8(files.get("manifest.json")!)) as {
+    type Fragment = Parameters<typeof replayPptxNativeResiduals>[2][number];
+    const fragments: Fragment[] = [];
+    const styles = { ...sourceStyles, presentation: { ...sourceStyles.presentation, assets: { ...sourceStyles.presentation.assets, ...Object.fromEntries(views.flatMap(slideChunkAssetReferences).map(ref => [ref.path, ref])) } } }, files = new Map(assemblePresentationPackage(manifest.documentId, styles, views, undefined, fragments)), declared = JSON.parse(decodeUtf8(files.get("manifest.json")!)) as {
         assets: {
             path: string;
         }[];
@@ -89,16 +91,13 @@ export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStream
         }
         files.set(path, bytes);
     }
-    const metadata = JSON.parse(decodeUtf8(files.get("metadata.json")!)), fragments = [...metadata.presentation.nativePreview ?? []];
     const residuals = [...sourceStyles.presentation.nativeResiduals ?? [], ...views.filter(v => !v.descriptor.deleted).flatMap(v => (v.records.nativeResiduals ?? []) as unknown as PresentationNativeResidual[])];
     for (const ref of residuals) {
         const data = await store.readRange(ref.sha256, 0, ref.byteLength);
         if (data.length !== ref.byteLength)
             throw new DocumentError("AssetUnavailable", "A native presentation fragment range is incomplete.");
-        fragments.push({ feature: ref.feature, ownerId: ref.ownerId, part: ref.part, xml: decodeUtf8(data) });
+        fragments.push({ feature: ref.feature as Exclude<Fragment["feature"], "emf-image">, ownerId: ref.ownerId, part: ref.part, xml: decodeUtf8(data) });
     }
-    metadata.presentation.nativePreview = [];
-    files.set("metadata.json", encodeUtf8(JSON.stringify(metadata)));
     const original = openDocument(files, { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
     const output = exportPptx(original, options);
     const bytes = attachPptxMedia(replayPptxNativeResiduals(output.bytes, original, fragments, options), original, options);

@@ -94,3 +94,58 @@ it("keeps the host in charge of proposals and protects a thread from stale edits
     expect(book.threads()[1]!.root.text).toBe("human");
     await agent.dispose();await s.dispose();
 });
+
+it.each([
+    ["cell", "</c>", "<extLst/>"],
+    ["foreign cell", "</c>", '<extLst><ext uri="custom"><x:legacyDrawing xmlns:x="urn:custom"/></ext></extLst>'],
+    ["visual rule", "</cfRule>", "<extLst/>"],
+])("binds and removes only worksheet note drawings around a nested %s extension", async (_, end, extension) => {
+    const parts = unzipSync(fixture("10-modern-threads")), path = "xl/worksheets/sheet1.xml";
+    const rule = '<conditionalFormatting sqref="B2:B3"><cfRule type="dataBar" priority="1"><dataBar><cfvo type="min"/><cfvo type="max"/><color rgb="FF336699"/></dataBar></cfRule></conditionalFormatting>';
+    // Use the same sheetViews representation emitted by structural edits.
+    const views = '<sheetViews xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheetView workbookViewId="0"></sheetView></sheetViews>';
+    const source = strFromU8(parts[path]!).replace(/<sheetViews>.*?<\/sheetViews>/, views).replace("</sheetData>", "</sheetData>" + (end === "</cfRule>" ? rule : ""))
+        .replace(end, extension + end).replace("</worksheet>", "<extLst/></worksheet>");
+    parts[path] = strToU8(source);
+    const initial = await open(zipSync(parts));
+    const bytes = await initial.save(true);
+    await initial.session.dispose();
+    const written = strFromU8(unzipSync(bytes)[path]!);
+    expect(written).toContain(extension + end);
+    expect(written).toMatch(/<pageSetup [^>]+\/><legacyDrawing [^>]+\/><extLst\/><\/worksheet>$/);
+    const next = await open(bytes);
+    expect(next.threads()).toHaveLength(2);
+    for (const {id,version} of next.threads())
+        await next.session.editComment(next.sheetId, {kind:"delete",id,version});
+    const cleared = await next.save();
+    await next.session.dispose();
+    expect(strFromU8(unzipSync(cleared)[path]!)).toBe(source);
+    const last = await open(cleared);
+    expect(last.threads()).toEqual([]);
+    await last.session.dispose();
+});
+
+it("retains mentions and an existing person for mixed-case v3 message and author IDs", async () => {
+    const parts = unzipSync(fixture("10-modern-threads"));
+    const messages = "xl/threadedComments/threadedComment1.xml", persons = "xl/persons/person.xml";
+    for (const path of [messages, persons]) {
+        const source = strFromU8(parts[path]!).replaceAll("{11111111-", "{aBcD1111-").replaceAll("{33333333-", "{FEdC3333-");
+        parts[path] = strToU8(source.replace("</text>", '</text><mentions><mention mentionpersonId="{22222222-2222-4222-8222-222222222222}" mentionId="{66666666-6666-4666-8666-666666666666}" startIndex="1" length="2"/></mentions>'));
+    }
+    const book = await open(zipSync(parts));
+    await book.session.dispose();
+    const {tokens,themeCss} = await book.store.readStyles();
+    const workbook = tokens.workbook!.data as unknown as import("@doffi/core").WorkbookV3SharedData;
+    const root = workbook.sheets[0]!.commentThreads![0]!.root;
+    Object.assign(root, {id:root.id.toLowerCase(), personId:root.personId!.toLowerCase()});
+    await book.store.writeStyles(tokens, themeCss);
+    const {bytes} = await exportChunkedPackageToXlsx(book.store, {repairThreadPlaceholders:true});
+    const output = unzipSync(bytes);
+    expect(strFromU8(output[messages]!)).toContain('mentionId="{66666666-6666-4666-8666-666666666666}"');
+    const people = strFromU8(output[persons]!);
+    expect(people.match(/<person /g)).toHaveLength(2);
+    expect(people).toContain('userId="opaque-owner"');
+    const next = await open(bytes);
+    expect(next.threads()[0]!.replies).toHaveLength(1);
+    await next.session.dispose();
+});

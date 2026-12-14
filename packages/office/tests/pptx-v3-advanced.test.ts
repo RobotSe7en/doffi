@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import {
+  assemblePresentationPackage,
   createPresentation,
   createPresentationChunkPlan,
   createPresentationKernelSession,
@@ -537,4 +538,21 @@ it("uses unique master and layout numbers plus native notes-body placeholders on
   } finally {
     await s.dispose();
   }
+});
+
+it("detaches only live previews at native assembly without mutating the editable source", async () => {
+  const {session, chunkId} = await create();
+  try {
+    const view = session.getSlide(chunkId)!;
+    const fragment = {feature:"transition", ownerId:view.descriptor.slideId, part:"ppt/slides/slide1.xml", xml:"<p:transition/>"};
+    const live = {...view, records:{...view.records, nativePreview:[fragment]}};
+    const removed = {...live, descriptor:{...view.descriptor, deleted:true}};
+    const extracted: NonNullable<Parameters<typeof assemblePresentationPackage>[4]> = [];
+    const styles = session.getStyles();
+    const native = assemblePresentationPackage("advanced", styles, [live,removed], undefined, extracted);
+    expect(extracted).toEqual([fragment]);
+    expect(JSON.parse(strFromU8(native.get("metadata.json")!)).presentation.nativePreview).toEqual([]);
+    const editable = assemblePresentationPackage("advanced", styles, [live]);
+    expect(JSON.parse(strFromU8(editable.get("metadata.json")!)).presentation.nativePreview).toEqual([fragment]);
+  } finally { await session.dispose(); }
 });
