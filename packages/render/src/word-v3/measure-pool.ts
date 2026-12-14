@@ -1,6 +1,7 @@
+import { appendDirectoryFragment, columnDirectory, directoryEdges, directoryUnit, wordNodeCost } from "./directory-unit.js";
 import { noteDirectory } from "./note-directory.js";
 import { wordPageSetup } from "../word-grid.js";
-import { projectWordRevisionView, type WordRevisionDisplay, DocumentError, encodeThemeCss, isDocumentTextBoundary } from "@doffi/core";
+import { projectWordRevisionView, type WordRevisionDisplay, DocumentError, isDocumentTextBoundary } from "@doffi/core";
 import type { WordChunkDescriptor, WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
@@ -10,7 +11,7 @@ import { renderLimits } from "../contracts.js";
 import { viewNodeRole } from "../view-nodes.js";
 import type { RenderedPage, RenderLimits, FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
-import { createWordChunkDom, restoreWordReflowUnit, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData, validateWordChunkRecord, WordLanguageProjectionCache } from "./chunk-dom.js";
+import { applyWordTheme, createWordChunkDom, restoreWordReflowUnit, wordTableRowSlice, wordChunkNumberingStarts, releaseWordChunkScope, wordDomData, validateWordChunkRecord, WordLanguageProjectionCache } from "./chunk-dom.js";
 import type { WordDomData, WordChunkFontState, WordReflowUnit } from "./chunk-dom.js";
 import { WordTaskScheduler } from "./task-scheduler.js";
 import { captureWordTocLabels, patchWordTocLabels } from "./toc-labels.js";
@@ -28,6 +29,8 @@ export interface WordMeasurePoolOptions {
   readonly sliceBudgetMs?: number;
   readonly fonts?: readonly WordWebFont[];
   readonly limits?: Partial<RenderLimits>;
+  /** An explicit print quota also admits the complete unsliced source field. */
+  readonly checkDirectorySource?: boolean;
   readonly onMeasured?: (result: WordMeasuredChunk) => void;
   readonly onProgress?: (result: WordMeasuredChunk) => void;
   readonly onSlice?: (durationMs: number) => void;
@@ -139,15 +142,6 @@ function lineNumberBands(element: HTMLElement, top: number, bottom: number): rea
     }
   }
   return bands.sort((a, b) => a.top - b.top).map(band => ({ top: band.top - top, bottom: band.bottom - top }));
-}
-// Embedded fields and opaque native fallbacks can contain thousands of source
-// nodes behind one CRDT item. Count that complete subtree before creating DOM.
-function wordSourceCost(node: WordSourceNode): number { return 1 + (node.kind === "element" ? node.children.reduce((total, child) => total + wordSourceCost(child), 0) : 0); }
-function wordNodeCost(node: WordNodeView): number {
-  const opaque = node.properties.opaque as unknown as WordSourceNode | undefined;
-  if (opaque) return wordSourceCost(opaque);
-  return 1 + (node.runs?.reduce((n, r) => n + 1 + r.path.length + (r.embed ? wordSourceCost(r.embed.source) : 1), 0) ?? 0)
-    + node.children.reduce((n, c) => n + wordNodeCost(c), 0);
 }
 function plainWordSource(node: WordNodeView): boolean {
   return !(node.runs ?? []).some(run => {
@@ -267,7 +261,7 @@ export class OffscreenMeasurePool {
     const root = host.getRootNode(), existing = root instanceof ShadowRoot ? root.querySelector<HTMLStyleElement>("style[data-sdk-source-styles]") : undefined;
     this.ownsTheme = !existing;
     this.theme = existing ?? host.ownerDocument.createElement("style");
-    if (!existing) { encodeThemeCss(session.getStyles().themeCss); this.theme.dataset.sdkSourceStyles = ""; this.theme.textContent = session.getStyles().themeCss; host.append(this.theme); }
+    if (!existing) { applyWordTheme(this.theme, session.getStyles()); this.theme.dataset.sdkSourceStyles = ""; host.append(this.theme); }
   }
   private dropReflow(id: string): void {
     const entry = this.reflowUnits.get(id);
@@ -532,7 +526,7 @@ export class OffscreenMeasurePool {
       const root = this.element.getRootNode(), live = root instanceof ShadowRoot ? root.querySelectorAll("*").length : this.element.ownerDocument.querySelectorAll("*").length;
       const maxNodes = Math.min(this.limits.maxNodes, 7996 - live);
       if (maxNodes < 1) throw new DocumentError("ResourceLimitExceeded", "Floating-table context leaves no measurement node budget.");
-      const context = new OffscreenMeasurePool(this.element, this.session, this.index, { ...(this.options.revisionDisplay ? {revisionDisplay:this.options.revisionDisplay}:{}), limits: { ...this.limits, maxNodes }, ...(this.options.fonts ? { fonts: this.options.fonts } : {}), ...(this.options.onSlice ? { onSlice: this.options.onSlice } : {}) });
+      const context = new OffscreenMeasurePool(this.element, this.session, this.index, { ...(this.options.checkDirectorySource ? { checkDirectorySource: true } : {}), ...(this.options.revisionDisplay ? {revisionDisplay:this.options.revisionDisplay}:{}), limits: { ...this.limits, maxNodes }, ...(this.options.fonts ? { fonts: this.options.fonts } : {}), ...(this.options.onSlice ? { onSlice: this.options.onSlice } : {}) });
       try {
         const measured = await abortableWordRead(context.request(previous, "viewport"), job.controller.signal);
         this.results.set(previous, measured); this.floatingTableContexts.set(previous, context.floatingTableContexts.get(previous) ?? []);
@@ -542,6 +536,15 @@ export class OffscreenMeasurePool {
     const top = this.index.chunkTop(job.id), contexts = (this.floatingTableContexts.get(previous) ?? []).filter(item => item.remainingChunks > 0 && this.index.chunkTop(item.ownerChunkId) + item.topPx + item.heightPx + item.bottomDistancePx > top + .1).map(item => ({ ...item, remainingChunks: item.remainingChunks - 1 }));
     for (const item of contexts) { const owners = this.dependents.get(item.ownerChunkId) ?? new Set<string>(); owners.add(job.id); this.dependents.set(item.ownerChunkId, owners); }
     return contexts;
+  }
+  private directoryBatch(node: WordNodeView, start: number, cap?: number): ReturnType<typeof directoryUnit> {
+    const unit = directoryUnit(node, start, this.limits.maxNodes, cap);
+    // A print caller's explicit source limit applies before the first DOM
+    // projection, including a keep-next probe. A candidate's reservation
+    // instead limits the temporary DOM of each individual batch.
+    if (unit && start === 0 && this.options.checkDirectorySource && wordNodeCost(node) > this.limits.maxNodes)
+      throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
+    return unit;
   }
   private async step(job: Job): Promise<WordMeasuredChunk | undefined> {
     let start = performance.now();
@@ -559,7 +562,7 @@ export class OffscreenMeasurePool {
     const currentStyles = this.session.getStyles();
     if (this.languageStyles && !samePlainStyles(this.languageStyles, currentStyles, true)) this.languageCache.clear();
     this.languageStyles = currentStyles;
-    if (this.theme.textContent !== currentStyles.themeCss) { encodeThemeCss(currentStyles.themeCss); this.theme.textContent = currentStyles.themeCss; }
+    applyWordTheme(this.theme, currentStyles);
     let progress = this.progress.get(job.id);
     if (!progress) {
       if (!this.options.reuseReflowUnits && this.options.reuseUnchangedSuffix) {
@@ -642,7 +645,10 @@ export class OffscreenMeasurePool {
     const basePage = Math.floor((absolute + 0.001) / pitch), inset = Math.max(0, absolute - basePage * pitch) / pitch * area;
     let rows = 0, rowEnd = 0;
     const batch: WordNodeView[] = [node];
-    if (descriptor.tableRows && node.nodeId === descriptor.tableRows.tableId) {
+    const directory = this.directoryBatch(node, progress.row);
+    if (directory) {
+      batch[0] = directory.block; rows = directory.rows; rowEnd = directory.end;
+    } else if (descriptor.tableRows && node.nodeId === descriptor.tableRows.tableId) {
       rows = descriptor.tableRows.to - descriptor.tableRows.from;
       // Bound both rows and cells/nodes before instantiating the data slice.
       const sourceRows: WordNodeView[] = [];
@@ -696,8 +702,11 @@ export class OffscreenMeasurePool {
     const blockIds = (n: WordNodeView): void => { ids.add(n.nodeId); for (const child of n.children) blockIds(child); for (const run of n.runs ?? []) { for (const path of run.path) sourceIds(path); if (run.embed) sourceIds(run.embed.source); } };
     for (const block of batch) blockIds(block);
     const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
+    let directoryProbe = false;
     const lookahead = (): WordNodeView | undefined => {
-      const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : next;
+      const sample = next && this.directoryBatch(next, 0, 2);
+      directoryProbe = !!sample;
+      const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
       if (probe && sourceNodes + wordNodeCost(probe) > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
       return probe;
     };
@@ -713,7 +722,7 @@ export class OffscreenMeasurePool {
     };
     includeDrawings(view.records, ids);
     const loadedStories: WordChunkView[] = [], loadedIds = new Set<string>();
-    for (;;) {
+    while (storyIds.size) {
       const pending = styles.word.chunks.filter(d => d.chunkId !== job.id && !loadedIds.has(d.chunkId) && d.storyIds.some(id => storyIds.has(id)));
       if (!pending.length) break;
       const loaded = await abortableWordRead(this.session.ensureChunksLoaded(pending.map(d => d.chunkId)), job.controller.signal);
@@ -775,7 +784,7 @@ export class OffscreenMeasurePool {
         ...latestDescriptor, sectionIndex, numberingStart: progress.numbering.get(node.nodeId) ?? descriptor.numberingStart,
       }, {
         ...(captureReflow ? { captureReflow } : {}), blocks: [...tableCarriers, ...batch],
-        ...(rows ? { rowOffset: descriptor.tableRows!.from + progress.row, totalRows: descriptor.tableRows!.total } : {}),
+        ...(rows && !directory ? { rowOffset: descriptor.tableRows!.from + progress.row, totalRows: descriptor.tableRows!.total } : {}),
         lookahead, sharedThemeStyle: this.theme, fontState: this.fontState, storyViews,
         languageCache: this.languageCache, cacheLanguageBlock: plainParagraph,
         flowWidthPx: this.index.draft ? width : section.columns?.widths ? Math.max(...section.columns.widths.map(wordPx))
@@ -814,7 +823,11 @@ export class OffscreenMeasurePool {
       }
       if (flowInset > 0.01) { const spacer = flow.ownerDocument.createElement("div"); spacer.style.height = flowInset + "px"; spacer.className = "sdk-page-gap"; flow.prepend(spacer); }
       const currentElement = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(node.nodeId) + '"]');
-      const previous = progress.nodes[progress.cursor - 1];
+      const columnField = columns > 1 && node.runs?.length === 1 && node.runs[0]!.embed
+        ? currentElement?.querySelector<HTMLElement>(".sdk-field-lines") : undefined;
+      const directoryStyle = currentElement && (directory || columnField) ? currentElement.style.cssText : "";
+      if (directory && currentElement) currentElement.style.cssText += directoryEdges(progress.row === 0, rowEnd === rows);
+      const previous = directory && progress.row ? undefined : progress.nodes[progress.cursor - 1];
       if (currentElement && previous && (previous.attributes["data-word-style"] ?? previous.tagName) === (node.attributes["data-word-style"] ?? node.tagName)
         && dom.document.defaultView!.getComputedStyle(currentElement).getPropertyValue("--word-contextual-spacing").trim() === "1") { currentElement.style.marginTop = "0"; originalBlocks.delete(currentElement); }
       const constraints = { reserved: (i: number) => dom!.notes.reserved(i), minimumPage: (n: Node) => dom!.notes.minimumPage(n) };
@@ -839,7 +852,7 @@ export class OffscreenMeasurePool {
         columnBottom = flowBlocks.length ? Math.max(...flowBlocks.map(element => element.getBoundingClientRect().bottom)) - unprojectedOrigin.top - ((paginator.count - 1) * columns + (paginator.endColumn ?? 0)) * area : 0;
         paginator.project?.();
         pages = Array.from({ length: paginator.count }, (_, i) => ({ pageId: "word-v3-local-" + i, index: i, sectionId: dom!.metadata.sections[0]!.sectionId, number: basePage + i + 1, label: String(basePage + i + 1), rect: { x: -setup.margins.left, y: i * pitch * .75 - setup.margins.top, width: setup.width, height: setup.height }, setup, blank: paginator.blanks.has(i) }));
-        if (rows && inset > 0.5 && paginator.count > 1) {
+        if (rows && !directory && inset > 0.5 && paginator.count > 1) {
           // Finish a partial physical page before starting a batch with a
           // repeated header. A tall single row keeps the legacy split path.
           const tableRows = [...flow.querySelectorAll<HTMLTableRowElement>("tr")].filter(r => viewNodeRole(r) !== "remove");
@@ -863,6 +876,8 @@ export class OffscreenMeasurePool {
       }
       await checkpoint();
       const origin = flow.getBoundingClientRect();
+      const projectedDirectory = columnField && currentElement && columnField.querySelector("[data-word-toc-target]")
+        ? columnDirectory(currentElement, columnField, origin, pitch) : undefined;
       const flowBlocks = [...batch.map(block => flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]')), ...(finalEndnotes.length ? endnoteRegions : [])]
         .filter((element): element is HTMLElement => !!element && element.style.position !== "absolute" && element.closest<HTMLElement>(".sdk-word-floating-table")?.style.position !== "absolute");
       const measuredPageCount = Math.max(paginator.count, pages.length);
@@ -873,10 +888,11 @@ export class OffscreenMeasurePool {
       for (const block of batch) {
         const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
         const box = item?.getBoundingClientRect(), top = box ? box.top - origin.top : inset;
-        const blockStart = Math.max(0, Math.floor((top + 0.1) / pitch));
-        const blockEnd = box ? Math.max(blockStart, Math.floor((box.bottom - origin.top - 0.1) / pitch)) : measuredPageCount - 1;
-        const relTop = basePage * pitch + top - progress.initialInset;
-        const height = rows ? consumed : box?.height ?? 0;
+        const projected = item === currentElement ? projectedDirectory : undefined;
+        const blockStart = projected?.first ?? Math.max(0, Math.floor((top + 0.1) / pitch));
+        const blockEnd = projected?.last ?? (box ? Math.max(blockStart, Math.floor((box.bottom - origin.top - 0.1) / pitch)) : measuredPageCount - 1);
+        const relTop = basePage * pitch + (projected?.startTop ?? top) - progress.initialInset;
+        const height = rows || projected ? consumed : box?.height ?? 0;
         if (!rows || progress.row === 0) progress.blocks.push({ blockId: block.nodeId, startPage: basePage + blockStart, endPage: basePage + blockEnd, relTopPx: relTop, heightPx: height, splitOffsets: [] });
         else {
           const old = progress.blocks[progress.blocks.length - 1]!;
@@ -913,6 +929,16 @@ export class OffscreenMeasurePool {
             if (data) progress.fragments.push({ page: basePage + page, blockId: floatingTable.dataset.nodeId!, layer: front ? "front" : "body", topPx: front ? rect.top - pageTop + wordPx(setup.margins.top) : Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left + (front ? wordPx(setup.margins.left) : 0), widthPx: rect.width, data: stripFragmentOffset(data, dom.document) });
             continue;
           }
+          if (projectedDirectory && child === currentElement) {
+            const part = projectedDirectory.fragment(page);
+            if (part) {
+              const block = progress.blocks[progress.blocks.length - batch.length]!;
+              appendDirectoryFragment(progress.fragments, directory, { ...part, page: basePage + page, blockId: node.nodeId,
+                ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}) },
+                block.startPage, rowEnd === rows && page === projectedDirectory.last, directoryStyle, true);
+            }
+            continue;
+          }
           const rect = child.getBoundingClientRect();
           if (rect.height > 0 && (rect.bottom <= pageTop + .1 || rect.top >= pageTop + area - .1)) continue;
           const data = originalBlocks.has(child) && rect.height > 0 && rect.top >= pageTop - .1 && rect.bottom <= pageTop + area + .1 &&
@@ -920,7 +946,11 @@ export class OffscreenMeasurePool {
             ? originalBlocks.get(child) : fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
           if (data) {
             const normalized = columns > 1 ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + ";left:0;top:0" } } : data;
-            progress.fragments.push({ page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, heightPx: Math.min(area, Math.max(0, rect.bottom - pageTop)) - Math.max(0, rect.top - pageTop), ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}), data: normalized, ...(rows ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) });
+            const fragment: WordPageFragment = { page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, heightPx: Math.min(area, Math.max(0, rect.bottom - pageTop)) - Math.max(0, rect.top - pageTop), ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}), data: normalized, ...(rows && !directory ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) };
+            if (directory && child === currentElement) {
+              const block = progress.blocks[progress.blocks.length - 1]!;
+              appendDirectoryFragment(progress.fragments, directory, fragment, block.startPage, rowEnd === rows && fragment.page === block.endPage, columns > 1 ? directoryStyle + ";left:0;top:0" : directoryStyle);
+            } else progress.fragments.push(fragment);
           }
         }
       }
@@ -934,10 +964,10 @@ export class OffscreenMeasurePool {
         }
       }
       for (const id of this.options.captureTocLabels ?? []) if (flow.querySelector('.sdk-field-lines[data-node-id="' + CSS.escape(id) + '"]')) {
-        const proof = captureWordTocLabels(flow, id);
+        const proof = directory || directoryProbe ? undefined : captureWordTocLabels(flow, id);
         if (proof) this.tocLabels.set(id, { chunkId: job.id, proof }); else this.tocLabels.delete(id);
       }
-      if (rows) {
+      if (rows && !directory) {
         const measuredRows = [...flow.querySelectorAll<HTMLTableRowElement>("tr")].filter(row => viewNodeRole(row) !== "remove");
         const height = measuredRows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
         if (height > 0 && measuredRows.length) progress.rowHeightPx = height / measuredRows.length;

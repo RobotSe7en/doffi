@@ -1,5 +1,6 @@
 import { WordFormattingMarks } from "./formatting-marks.js";
-import { DocumentError, encodeThemeCss } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { applyWordTheme, type WordDomData } from "./chunk-dom.js";
 import type { WordRevisionDisplay, WordChunkView, WordKernelSession } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
@@ -27,7 +28,11 @@ export interface VirtualizedWordCanvasOptions {
   readonly background?: boolean;
 }
 interface Mounted { page: WordPaintedPage; slices: readonly WordChunkSlice[]; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
-interface Pin { readonly chunkId?: string; readonly nodeId?: string; readonly pageIndex?: number; readonly start?: number; readonly end?: number }
+interface Pin {
+  readonly chunkId?: string; readonly nodeId?: string; readonly pageIndex?: number;
+  readonly start?: number; readonly end?: number; readonly owner?: Pin;
+  resolved?: { version: number; measured: WordMeasuredChunk | undefined; page: number };
+}
 /** The scroll extent is data. Only page fragments inside the bidirectional
  * window (plus explicit pins) become live DOM. The measurement pool is a sibling
  * of the stage and is emptied after every bounded unit. */
@@ -42,6 +47,7 @@ export class VirtualizedWordCanvas {
   readonly overscan: number;
   private readonly root: ShadowRoot;
   private readonly themeStyle: HTMLStyleElement;
+  private appliedThemeCss: string;
   private styleWord: unknown;
   private readonly formattingMarks: WordFormattingMarks;
   get showFormattingMarks(): boolean { return this.formattingMarks.visible; }
@@ -136,7 +142,7 @@ export class VirtualizedWordCanvas {
     this.element.style.cssText = "height:100%;overflow:auto;position:relative;background:#e8ebef;overflow-anchor:none";
     this.root = this.element.attachShadow({ mode: "open" });
     const sheet = document.createElement("style"); sheet.textContent = WORD_V3_CSS;
-    const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; encodeThemeCss(session.getStyles().themeCss); theme.textContent = session.getStyles().themeCss;
+    const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; applyWordTheme(theme, session.getStyles()); this.appliedThemeCss = session.getStyles().themeCss;
     this.stage = document.createElement("div"); this.stage.className = "word-v3-stage";
     this.root.append(sheet, theme, this.stage); host.append(this.element);
     this.styleWord = session.getStyles().word.metadata.word;
@@ -251,10 +257,35 @@ export class VirtualizedWordCanvas {
     } finally { this.changingLayout = false; }
   }
   private onScroll = (): void => { this.sweepScrollDelta = 0; this.schedule(); };
+  private visibleInputPin(top: number): Pin | undefined {
+    if (this.mode !== "pages" || this.layoutHeld || this.measuringAll || this.navigationChunks.size) return;
+    for (const { owner } of this.pins.values()) {
+      if (!owner?.chunkId) continue;
+      const page = owner.resolved?.page ?? owner.pageIndex!;
+      if (page >= this.layout.pageAtScrollY(top) && page <= this.layout.pageAtScrollY(top + this.element.clientHeight / this.magnification)) return owner;
+    }
+    return;
+  }
+  private inputTop(pin: Pin): number | undefined {
+    const id = pin.chunkId!, metrics = this.layout.getChunk(id);
+    const block = metrics.blocks.find(item => item.blockId === pin.nodeId);
+    if (!block || metrics.estimated || metrics.startInsetPx === undefined) return;
+    // Until a shifted chunk remeasures, its old first-page inset is still
+    // baked into the mounted fragments. Follow the same block across both
+    // the initial page shift and the later fractional inset correction.
+    return this.layout.scrollTopForPage(this.layout.firstPageForChunk(id)) + metrics.startInsetPx + block.relTopPx;
+  }
   private measured(result: WordMeasuredChunk): void {
     if (this.disposed) return;
     const top = this.element.scrollTop / this.scale + this.sweepScrollDelta;
-    const delta = this.layout.updateChunkMetrics(result.chunkId, result.metrics, top).scrollDeltaPx;
+    // A partial fragment can already be visible beyond its chunk's estimated
+    // end. Anchoring to the next estimated chunk would scroll the caret by the
+    // entire newly measured suffix. Use the actual visible block instead.
+    const input = this.visibleInputPin(top);
+    const previous = input && this.inputTop(input);
+    const update = this.layout.updateChunkMetrics(result.chunkId, result.metrics, input?.chunkId === result.chunkId ? undefined : top);
+    const current = previous !== undefined && input ? this.inputTop(input) : undefined;
+    const delta = previous !== undefined && current !== undefined ? current - previous : update.scrollDeltaPx;
     // The explicit ordered sweep publishes one settled viewport. Repainting
     // every changing global prefix needlessly rebuilds identical tail DOM.
     // Scroll events still request an interactive window during the sweep.
@@ -302,26 +333,64 @@ export class VirtualizedWordCanvas {
     const start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
     return { startPage: Math.max(0, start - this.overscan), endPage: Math.min(this.layout.pageCount() - 1, end + this.overscan), mountedPages: [...this.mounted.keys()].sort((a, b) => a - b) };
   }
+  /** A page ordinal can outlive its paragraph while measurements settle.
+   * Prefer the old fragment when both sides of a split own the same caret. */
+  fragmentPage(chunkId: string, nodeId: string, preferred: number, offset?: number): number {
+    const valid = (page: number): boolean => Number.isSafeInteger(page) && page >= 0 && page < this.layout.pageCount()
+      && this.layout.page(page).chunkSlices.some(slice => slice.chunkId === chunkId);
+    const first = this.layout.firstPageForChunk(chunkId), measured = this.measurePool.get(chunkId);
+    const block = this.layout.getChunk(chunkId).blocks.find(item => item.blockId === nodeId);
+    if (measured && !measured.metrics.estimated) {
+      const matches = (data: WordDomData): boolean =>
+        (offset === undefined && data.attrs["data-node-id"] === nodeId) ||
+        (data.attrs["data-word-source-node"] === nodeId && (offset === undefined ||
+          Number(data.attrs["data-word-from"]) <= offset && Number(data.attrs["data-word-to"]) >= offset)) ||
+        data.children.some(child => typeof child !== "string" && matches(child));
+      const owns = (f: WordPageFragment): boolean => {
+        if (f.blockId === nodeId && (offset === undefined || block && block.startPage === block.endPage)) return true;
+        return (!block || f.blockId === nodeId) && matches(f.data);
+      };
+      if (measured.fragments.some(f => first + f.page === preferred && owns(f)) && valid(preferred)) return preferred;
+      const fragment = measured.fragments.find(owns);
+      if (fragment && valid(first + fragment.page)) return first + fragment.page;
+    }
+    if (valid(preferred)) return preferred;
+    return this.layout.pageForChunkOffset(chunkId, block?.startPage ?? 0);
+  }
+  private pinnedPage(pin: Pin): number {
+    if (this.layoutHeld) return pin.pageIndex!;
+    const version = this.layout.version, measured = this.measurePool.get(pin.chunkId!);
+    if (pin.resolved?.version !== version || pin.resolved.measured !== measured) {
+      pin.resolved = { version, measured, page: this.fragmentPage(pin.chunkId!, pin.nodeId!, pin.pageIndex!) };
+    }
+    return pin.resolved.page;
+  }
   private protectedPage(index: number, mounted: Mounted): boolean {
     for (const pin of this.pins.values()) {
-      if (pin.chunkId && (pin.pageIndex === undefined || pin.pageIndex === index) && mounted.page.element.querySelector('[data-word-chunk-id="' + CSS.escape(pin.chunkId) + '"] [data-node-id="' + CSS.escape(pin.nodeId!) + '"]')) return true;
-      if (pin.start !== undefined && index >= pin.start && index <= pin.end!) return true;
+      if (pin.chunkId && (pin.pageIndex === undefined || this.pinnedPage(pin) === index) && mounted.page.element.querySelector('[data-word-chunk-id="' + CSS.escape(pin.chunkId) + '"] [data-node-id="' + CSS.escape(pin.nodeId!) + '"]')) return true;
+      // The editor's buffer keeps neighbors mounted, not frozen. An explicit
+      // host range, an auxiliary story or a live IME retains its original DOM.
+      if (pin.start !== undefined && (!pin.owner || this.layoutHeld) && index >= pin.start && index <= pin.end!) return true;
     }
     return false;
+  }
+  private addPinnedPages(pages: Set<number>): void {
+    for (const pin of this.pins.values()) {
+      if (pin.chunkId) {
+        if (pin.pageIndex !== undefined) { pages.add(this.pinnedPage(pin)); continue; }
+        const metrics = this.layout.getChunk(pin.chunkId), block = metrics.blocks.find(b => b.blockId === pin.nodeId), first = this.layout.firstPageForChunk(pin.chunkId);
+        for (let i = first + (block?.startPage ?? 0); i <= first + (block?.endPage ?? Math.max(0, metrics.pageCount - 1)); i++) pages.add(i);
+      } else if (!pin.owner || this.pinnedPage(pin.owner) === pin.owner.pageIndex) {
+        for (let i = pin.start!; i <= pin.end!; i++) pages.add(i);
+      }
+    }
   }
   private wanted(checkMounted = true): Set<number> {
     const window = this.window(), wanted = new Set<number>();
     const first = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale) : window.startPage;
     const last = this.measureReservations ? this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification) : window.endPage;
     for (let i = first; i <= last; i++) wanted.add(i);
-    for (const pin of this.pins.values()) {
-      if (pin.chunkId) {
-        if (pin.pageIndex !== undefined) { wanted.add(pin.pageIndex); continue; }
-        const metrics = this.layout.getChunk(pin.chunkId), block = metrics.blocks.find(b => b.blockId === pin.nodeId), first = this.layout.firstPageForChunk(pin.chunkId);
-        const from = first + (block?.startPage ?? 0), to = first + (block?.endPage ?? Math.max(0, metrics.pageCount - 1));
-        for (let i = from; i <= to; i++) wanted.add(i);
-      } else for (let i = pin.start!; i <= pin.end!; i++) wanted.add(i);
-    }
+    this.addPinnedPages(wanted);
     if (checkMounted) for (const [index, mounted] of this.mounted) if (this.protectedPage(index, mounted)) wanted.add(index);
     return wanted;
   }
@@ -340,13 +409,7 @@ export class VirtualizedWordCanvas {
   private requiredPages(): Set<number> {
     const required = new Set<number>(), start = this.layout.pageAtScrollY(this.element.scrollTop / this.scale), end = this.layout.pageAtScrollY(this.element.scrollTop / this.scale + this.element.clientHeight / this.magnification);
     for (let i = start; i <= end; i++) required.add(i);
-    for (const pin of this.pins.values()) {
-      if (pin.chunkId) {
-        if (pin.pageIndex !== undefined) { required.add(pin.pageIndex); continue; }
-        const metrics = this.layout.getChunk(pin.chunkId), block = metrics.blocks.find(b => b.blockId === pin.nodeId), first = this.layout.firstPageForChunk(pin.chunkId);
-        for (let i = first + (block?.startPage ?? 0); i <= first + (block?.endPage ?? metrics.pageCount - 1); i++) required.add(i);
-      } else for (let i = pin.start!; i <= pin.end!; i++) required.add(i);
-    }
+    this.addPinnedPages(required);
     for (const [index, mounted] of this.mounted) if (this.protectedPage(index, mounted)) required.add(index);
     return required;
   }
@@ -518,9 +581,10 @@ export class VirtualizedWordCanvas {
     if (pageIndex !== undefined && (!Number.isSafeInteger(pageIndex) || pageIndex < 0 || pageIndex >= this.layout.pageCount() || !this.layout.page(pageIndex).chunkSlices.some(slice => slice.chunkId === chunkId))) throw new DocumentError("InvalidOperation", "Invalid pinned block fragment page.");
     const handle = { id: ++this.pinSequence }; this.pins.set(handle, { chunkId, nodeId, ...(pageIndex === undefined ? {} : { pageIndex }) }); this.schedule(); return handle;
   }
-  pinPageRange(startPage: number, endPage: number): WordCanvasPin {
+  pinPageRange(startPage: number, endPage: number, fragment?: WordCanvasPin): WordCanvasPin {
     if (!Number.isInteger(startPage) || !Number.isInteger(endPage) || startPage < 0 || endPage < startPage || endPage >= this.layout.pageCount()) throw new DocumentError("InvalidOperation", "Invalid pinned page range.");
-    const handle = { id: ++this.pinSequence }; this.pins.set(handle, { start: startPage, end: endPage }); this.schedule(); return handle;
+    const owner = fragment && this.pins.get(fragment);
+    const handle = { id: ++this.pinSequence }; this.pins.set(handle, { start: startPage, end: endPage, ...(owner?.pageIndex !== undefined ? { owner } : {}) }); this.schedule(); return handle;
   }
   unpin(handle: WordCanvasPin): void { this.pins.delete(handle); this.schedule(); }
   /** A candidate shares the same real DOM budget as the live viewport. Only
@@ -575,11 +639,15 @@ export class VirtualizedWordCanvas {
       Object.keys(previous).some(key => !local(key) && !(key in word)) ||
       Object.entries(word).some(([key, value]) => !local(key) && value !== previous[key]));
     this.styleWord = word;
-    if (this.themeStyle.textContent !== styles.themeCss || globalMetadataChanged) {
-      encodeThemeCss(styles.themeCss); this.themeStyle.textContent = styles.themeCss;
+    applyWordTheme(this.themeStyle, styles);
+    // Another pool may already have written the sheet before invalidation.
+    if (this.appliedThemeCss !== styles.themeCss || globalMetadataChanged) {
+      this.appliedThemeCss = styles.themeCss;
       this.measurePool.clearStyleCaches(); chunkIds = [...new Set([...chunkIds, ...this.measurePool.measuredChunkIds])];
     }
     const active = new Set([...this.mounted.values()].flatMap(m => [...m.page.element.querySelectorAll<HTMLElement>("[data-word-chunk-id]")].map(e => e.dataset.wordChunkId!)));
+    // A migrating lease can temporarily have neither its old nor new DOM.
+    for (const pin of this.pins.values()) if (pin.chunkId) active.add(pin.chunkId);
     const adopted = chunkIds.filter(id => this.adoptedSources.has(id) && this.adoptedSources.get(id) === this.session.getChunk(id) && this.measurePool.get(id)?.metrics.estimated === false);
     for (const id of chunkIds) this.adoptedSources.delete(id);
     const affected = [...adopted, ...this.measurePool.invalidate(chunkIds.filter(id => !adopted.includes(id)))];
@@ -590,6 +658,9 @@ export class VirtualizedWordCanvas {
     this.measurePool.retainWindow(new Set([...affected, ...this.navigationChunks]));
     try { await Promise.all(affected.filter(id => active.has(id)).map(id => this.measurePool.request(id, "viewport"))); }
     finally { for (const id of affected) { const count = (this.invalidatingChunks.get(id) ?? 1) - 1; if (count) this.invalidatingChunks.set(id, count); else this.invalidatingChunks.delete(id); } }
+    // An older paint can still be awaiting fields or stories. Its deferred
+    // rerender is too late for the editor's synchronous DOM reconciliation.
+    if (this.rendering) await this.waitForPaint();
     await this.syncViewport();
     return [...new Set([...chunkIds, ...affected])];
   }

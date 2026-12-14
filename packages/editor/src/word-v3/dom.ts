@@ -6,6 +6,11 @@ import type { VirtualizedWordCanvas } from "@doffi/render";
 function key(node: Node): string | undefined {
   if (node.nodeType !== 1) return undefined;
   const e = node as HTMLElement;
+  // Page notes share a measurement anchor with a body block. Matching the
+  // body against its notes wrapper would strand a protected story subtree.
+  if (e.dataset.wordBlockId && e.firstElementChild?.classList.contains("sdk-page-notes")) {
+    return "notes:" + e.dataset.wordBlockId + ":" + e.firstElementChild.getAttribute("data-note-placement");
+  }
   return e.dataset.nodeId ? "node:" + e.dataset.nodeId : e.dataset.wordBlockId ? "block:" + (e.dataset.wordLayer ?? "body") + ":" + e.dataset.wordBlockId : e.dataset.wordSourceNode ? "run:" + e.dataset.wordSourceNode + ":" + e.dataset.wordFrom : undefined;
 }
 function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): void {
@@ -37,10 +42,11 @@ function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): vo
 }
 /** Consume the exact clipped/typographic renderer projection, including the
  * shared huge-table row placeholders. No second layout or HTML parser runs. */
-export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordV3Point): void {
+export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordV3Point, focusPage?: number): void {
   const changed = new Set(chunkIds), protectedNodes = new Set<Node>();
   for (const source of focus ? canvas.stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(focus.nodeId) + '"]') : []) {
     if (source.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== focus!.chunkId) continue;
+    if (focusPage !== undefined && Number(source.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex) !== focusPage) continue;
     const block = source.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li");
     if (!block) continue;
     // Preserve the focused paragraph and every element on its mounted chain.
