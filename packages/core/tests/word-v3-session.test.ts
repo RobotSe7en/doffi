@@ -6,7 +6,9 @@ import { openDocument } from "../src/document-model.js";
 import { encode, decodeText } from "../src/document/package.js";
 import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../src/word-v3/index.js";
 import { InMemoryChunkStore, InMemorySyncRelay } from "../src/chunk-package/memory-store.js";
-import { encodeChunkSnapshot } from "../src/chunk-package/codec.js";
+import { readWordStyles } from "../src/word-v3/storage.js";
+import { dailyWord } from "./word-v3-parity-fixture.js";
+import { decodeChunkManifest, encodeChunkSnapshot } from "../src/chunk-package/codec.js";
 import { AssetCacheManager } from "../src/chunk-package/asset-cache.js";
 import * as digest from "../src/document/assets.js";
 import { createKernelWorkerServer } from "../src/worker/kernel-worker-server.js";
@@ -581,4 +583,162 @@ it("Wave 0 projects only the requested paragraph, including split permanent runs
     expect(read.mock.calls.map(([id]) => id)).toEqual(["s0.c19"]);
     expect(session.loadedChunkIds).toEqual(["s0.c19"]);
   } finally { await session.dispose(); }
+});
+
+describe("incremental Word saves", () => {
+  const persisted = async (target: InMemoryChunkStore) => {
+    const { tokens, themeCss } = await target.readStyles();
+    return readWordStyles(tokens, themeCss);
+  };
+  it("writes nothing for a clean session and snapshots just the edited body chunk without shared writes", async () => {
+    const { session, store: target } = await dailyWord();
+    try {
+      await session.ensureChunksLoaded(["s0.c1", "s0.c2"]);
+      const exportChunk = vi.spyOn(session.client, "exportChunkSnapshot"), commit = vi.spyOn(target, "commitChunkSnapshot");
+      const styles = vi.spyOn(target, "writeStyles"), manifest = vi.spyOn(target, "writeManifest");
+      const initial = session.getStyles(), outline = session.readOutline();
+      await session.flush();
+      expect(exportChunk).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      await session.insertText("p1", 1, "A");
+      await session.replaceText("p1", 1, 2, "B");
+      await session.flush();
+      await session.flush();
+      expect(exportChunk.mock.calls).toEqual([["s0.c1"]]);
+      expect(commit.mock.calls.map(([id]) => id)).toEqual(["s0.c1"]);
+      expect(styles).not.toHaveBeenCalled();
+      expect(manifest).not.toHaveBeenCalled();
+      expect(session.getStyles()).toBe(initial);
+      expect(session.readOutline()).toBe(outline);
+      expect((await target.readChunk("s0.c1")).opLog).toBeUndefined();
+      const read = createWordKernelSession({ actorId: "read", store: target, clientOptions: { inlineFallback: true } });
+      try {
+        await read.open({ initialChunkIds: ["s0.c1"] });
+        expect(read.getChunk("s0.c1")!.nodes.get("p1")!.text).toBe("sBecond");
+      } finally { await read.dispose(); }
+    } finally { await session.dispose(); }
+  });
+
+  it("keeps clean definition and annotation owners while replacing another chunk's directories", async () => {
+    const { session, store: target } = await dailyWord();
+    try {
+      await session.setWordOptions({ theme: { fontSchemeName: "Office", majorLatin: "Aptos Display", minorLatin: "Aptos" } });
+      await session.setParagraphStyle("p0", "Heading1");
+      const note = await session.addAnnotation(await session.createTextAnchor("p0", 0, 1), "kept");
+      await session.flush();
+      const prior = await persisted(target), commit = vi.spyOn(target, "commitChunkSnapshot");
+      const added = await session.splitParagraph("p2", 2);
+      await session.setListNumbering("p2", "doffi-bullet");
+      await session.flush();
+      const saved = await persisted(target);
+      expect(commit.mock.calls.map(([id]) => id)).toEqual(["s0.c2"]);
+      expect(saved.word.metadata.word!.theme!.minorLatin).toBe("Aptos");
+      expect(saved.word.metadata.word!.styles).toEqual(prior.word.metadata.word!.styles);
+      expect(saved.word.metadata.word!.numbering.some(rule => rule.numberingId === "doffi-bullet")).toBe(true);
+      expect(saved.word.nodeChunks).toMatchObject({ p0: "s0.c0", p1: "s0.c1", p2: "s0.c2", [added]: "s0.c2" });
+      expect(saved.word.annotationChunks[note]).toBe("s0.c0");
+      expect(saved.word.annotationFragments![note]).toEqual(["s0.c0"]);
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]!.title).toBe("ab𠀀 CD. next word");
+    } finally { await session.dispose(); }
+  });
+
+  it("retires and restores inline IDs for text-only deletion and undo of objects and source runs", async () => {
+    const { session, store: target } = await dailyWord('<p data-node-id="p0"><span data-node-id="inline">A</span></p>');
+    try {
+      await session.insertPageBreak("p0", 1);
+      const id = paragraph(session).runs!.find(run => run.embed)!.embed!.source.attributes["data-node-id"]!;
+      await session.flush();
+      expect((await persisted(target)).word.nodeChunks[id]).toBe("s0.c0");
+      await session.deleteText("p0", 1, 2);
+      await session.flush();
+      expect((await persisted(target)).word.nodeChunks[id]).toBeUndefined();
+      await session.deleteText("p0", 0, 1);
+      await session.flush();
+      expect((await persisted(target)).word.nodeChunks.inline).toBeUndefined();
+      await session.undo();
+      await session.flush();
+      expect((await persisted(target)).word.nodeChunks.inline).toBe("s0.c0");
+      await session.undo();
+      await session.flush();
+      expect((await persisted(target)).word.nodeChunks[id]).toBe("s0.c0");
+    } finally { await session.dispose(); }
+  });
+
+  it("refreshes a clean heading's full title from an edit confined to its continuation", async () => {
+    const { session, store: target } = await dailyWord('<p data-node-id="p0">前</p><p data-node-id="p1">后</p>');
+    try {
+      await session.setParagraphStyle("p0", "Heading1");
+      await session.mergeParagraphs("p0", "p1");
+      await session.flush();
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]!.title).toBe("前后");
+      const commits = vi.spyOn(target, "commitChunkSnapshot");
+      await session.insertText("p0", 2, "续");
+      await session.flush();
+      expect(commits.mock.calls.map(([id]) => id)).toEqual(["s0.c1"]);
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]!.title).toBe("前后续");
+      expect(session.readOutline()[0]!.title).toBe("前后续");
+    } finally { await session.dispose(); }
+  });
+
+  it("commits a cold remote log on hydration without resaving unrelated resident chunks", async () => {
+    const relay = new InMemorySyncRelay(), source = plan(3, 1), target = await store(source);
+    const sender = createWordKernelSession({ actorId: "sender", store: await store(source), transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+    const receiver = createWordKernelSession({ actorId: "receiver", store: target, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+    try {
+      await sender.open();
+      await receiver.open();
+      const commits = vi.spyOn(target, "commitChunkSnapshot");
+      await sender.setParagraphStyle("p2", "Heading1");
+      await sender.insertText("p2", 0, "远");
+      await receiver.idle();
+      expect(receiver.getChunk("s0.c2")).toBeUndefined();
+      expect((await target.readChunk("s0.c2")).opLog).toBeDefined();
+      await receiver.flush();
+      expect(commits.mock.calls.map(([id]) => id)).not.toContain("s0.c2");
+      commits.mockClear();
+      await receiver.ensureChunksLoaded(["s0.c2"]);
+      await receiver.flush();
+      expect(commits.mock.calls.map(([id]) => id)).toEqual(["s0.c2"]);
+      expect((await target.readChunk("s0.c2")).opLog).toBeUndefined();
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]!.title).toBe("远中文ABC𠀀-2");
+    } finally { await sender.dispose(); await receiver.dispose(); }
+  });
+
+  it("retries each failed store boundary without redoing completed writes", async () => {
+    const { session, store: target } = await dailyWord();
+    try {
+      await session.setParagraphStyle("p0", "Heading1");
+      const commit = vi.spyOn(target, "commitChunkSnapshot").mockRejectedValueOnce(new Error("snapshot"));
+      const styles = vi.spyOn(target, "writeStyles").mockRejectedValueOnce(new Error("styles"));
+      const manifest = vi.spyOn(target, "writeManifest").mockRejectedValueOnce(new Error("manifest"));
+      for (const stage of ["snapshot", "styles", "manifest"]) await expect(session.flush()).rejects.toThrow(stage);
+      await session.flush();
+      await session.flush();
+      expect(commit).toHaveBeenCalledTimes(2);
+      expect(styles).toHaveBeenCalledTimes(2);
+      expect(manifest).toHaveBeenCalledTimes(2);
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]!.nodeId).toBe("p0");
+      expect((await persisted(target)).word.metadata.word!.styles.some(style => style.styleId === "Heading1")).toBe(true);
+    } finally { await session.dispose(); }
+  });
+});
+
+it("persists a direct Agent run's routing even for a text-only edit and reverts it from a cold reopen", async () => {
+  const target = await store(plan(2, 1)), clientOptions = { inlineFallback: true };
+  const agent = createWordKernelSession({ store: target, clientOptions, actorId: "writer", actorKind: "agent",
+    agentRunId: "direct", collaborationMode: "direct_commit", allowDirectCommit: true });
+  try {
+    await agent.open();
+    await agent.insertText("p1", 0, "改");
+    await agent.flush();
+  } finally { await agent.dispose(); }
+  const reviewer = createWordKernelSession({ store: target, clientOptions, actorId: "reader", allowDirectCommit: true });
+  try {
+    await reviewer.open();
+    expect(reviewer.getStyles().word.collaboration?.agentRunChunks?.direct).toEqual(["s0.c1"]);
+    expect(reviewer.getChunk("s0.c1")).toBeUndefined();
+    await reviewer.revertAgentRun("direct");
+    expect(reviewer.getChunk("s0.c1")!.nodes.get("p1")!.text).toBe("中文ABC𠀀-1");
+    await reviewer.flush();
+  } finally { await reviewer.dispose(); }
 });

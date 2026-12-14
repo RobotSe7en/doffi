@@ -20,6 +20,11 @@ interface Located { run: Run; offset: number }
 const emptyChildren: Run[] = [];
 const ORDER_BLOCK_SIZE = 32;
 function visibleWeight(run: Run | undefined): number { return run && !run.deletions.size ? run.length : 0; }
+function runIndex(runs: readonly Run[], seq: number): number {
+  let lo = 0, hi = runs.length;
+  while (lo < hi) { const mid = lo + (hi - lo >> 1); if (runs[mid]!.start.seq < seq) lo = mid + 1; else hi = mid; }
+  return lo;
+}
 function endId(run: Run): ItemId { return { actor: run.start.actor, seq: run.start.seq + run.length - 1 }; }
 function invalid(message: string): never { throw new DocumentError("InvalidOperation", message); }
 function unionSpans(input: readonly ItemSpan[]): ItemSpan[] {
@@ -52,8 +57,9 @@ export class FugueText {
   private changed = 0;
   private cachedOrder: Run[] | undefined;
   private blockWeights: number[] = [];
-  private blockOffsets: number[] = [];
-  private offsetsDirty = true;
+  private blockCount = 0;
+  private fenwick = new Float64Array(2);
+  private fenwickDirty = true;
   private identityAliases: readonly { readonly source: ItemId; readonly target: ItemId; readonly length: number }[] = [];
 
   get length(): number { return this.visibleLength; }
@@ -81,9 +87,8 @@ export class FugueText {
   has(id: ItemId): boolean { return this.find(id) !== undefined; }
   private register(run: Run): void {
     let runs = this.actors.get(run.start.actor); if (!runs) { runs = []; this.actors.set(run.start.actor, runs); }
-    let lo = 0, hi = runs.length;
-    while (lo < hi) { const mid = lo + (hi - lo >> 1); if (runs[mid]!.start.seq < run.start.seq) lo = mid + 1; else hi = mid; }
-    if (lo === runs.length) runs.push(run); else runs.splice(lo, 0, run);
+    if (!runs.length || runs[runs.length - 1]!.start.seq < run.start.seq) runs.push(run);
+    else runs.splice(runIndex(runs, run.start.seq), 0, run);
   }
   private split(run: Run, at: number): Run {
     if (at === 0) return run;
@@ -124,39 +129,72 @@ export class FugueText {
       const block = Math.floor(i / ORDER_BLOCK_SIZE);
       this.blockWeights[block] = (this.blockWeights[block] ?? 0) + (run.deletions.size ? 0 : run.length);
     }
-    this.offsetsDirty = true; this.cachedOrder = result; return result;
+    this.blockCount = this.blockWeights.length;
+    this.fenwickDirty = true; this.cachedOrder = result; return result;
   }
   private order(): Run[] { return this.physicalOrder(); }
-  /** Edits change one run and at most one boundary run per following block.
-   * Keep cumulative work proportional to blocks rather than all following runs. */
+  /** The tree includes zero padding up to a power of two. Appending a block
+   * can reuse its existing prefix, and doubling needs only one new root. */
+  private fenwickAdd(block: number, delta: number): void {
+    if (this.fenwickDirty) return;
+    if (this.blockCount >= this.fenwick.length) {
+      const capacity = this.fenwick.length - 1, next = new Float64Array(capacity * 2 + 1);
+      next.set(this.fenwick);
+      next[capacity * 2] = this.fenwick[capacity]!;
+      this.fenwick = next;
+    }
+    for (let i = block + 1; i < this.fenwick.length; i += i & -i) this.fenwick[i]! += delta;
+  }
   private adjustWeight(run: Run, delta: number): void {
     if (!this.cachedOrder || !delta) return;
-    this.blockWeights[Math.floor(run.orderIndex / ORDER_BLOCK_SIZE)]! += delta; this.offsetsDirty = true;
+    const block = Math.floor(run.orderIndex / ORDER_BLOCK_SIZE);
+    this.blockWeights[block]! += delta;
+    this.fenwickAdd(block, delta);
   }
-  private offsets(): readonly number[] {
-    if (this.offsetsDirty) {
-      this.blockOffsets.length = this.blockWeights.length + 1; this.blockOffsets[0] = 0;
-      for (let block = 0; block < this.blockWeights.length; block++) this.blockOffsets[block + 1] = this.blockOffsets[block]! + this.blockWeights[block]!;
-      this.offsetsDirty = false;
+  /** Middle splices already shift block boundaries. Fold the new weights
+   * into their parents once, only when a visible position is requested. */
+  private ensureFenwick(): void {
+    if (!this.fenwickDirty) return;
+    let capacity = 1;
+    while (capacity < this.blockCount) capacity *= 2;
+    if (this.fenwick.length !== capacity + 1) this.fenwick = new Float64Array(capacity + 1);
+    else this.fenwick.fill(0);
+    for (let i = 1; i <= capacity; i++) {
+      this.fenwick[i]! += this.blockWeights[i - 1] ?? 0;
+      const parent = i + (i & -i);
+      if (parent <= capacity) this.fenwick[parent]! += this.fenwick[i]!;
     }
-    return this.blockOffsets;
+    this.fenwickDirty = false;
   }
   private prefixAt(index: number): number {
-    const order = this.order(), block = Math.floor(index / ORDER_BLOCK_SIZE); let offset = this.offsets()[block]!;
+    const order = this.order(), block = Math.floor(index / ORDER_BLOCK_SIZE);
+    this.ensureFenwick();
+    let offset = 0;
+    for (let i = block; i > 0; i -= i & -i) offset += this.fenwick[i]!;
     for (let at = block * ORDER_BLOCK_SIZE; at < index; at++) { const run = order[at]!; if (!run.deletions.size) offset += run.length; }
     return offset;
   }
   private spliceOrder(index: number, remove: number, insert?: Run): void {
     const order = this.cachedOrder; if (!order) return;
-    const firstBlock = Math.floor(index / ORDER_BLOCK_SIZE), count = Math.ceil((order.length + (insert ? 1 : -remove)) / ORDER_BLOCK_SIZE), limit = Math.max(count, this.blockWeights.length);
+    const firstBlock = Math.floor(index / ORDER_BLOCK_SIZE), count = Math.ceil((order.length + (insert ? 1 : -remove)) / ORDER_BLOCK_SIZE), limit = Math.max(count, this.blockCount);
+    this.blockCount = count;
     let previous = visibleWeight(insert ?? order[index]);
+    if (index + remove === order.length) {
+      const delta = insert ? previous : -previous;
+      this.blockWeights[firstBlock] = (this.blockWeights[firstBlock] ?? 0) + delta;
+      this.blockWeights.length = count;
+      this.fenwickAdd(firstBlock, delta);
+      if (insert) { insert.orderIndex = index; order.push(insert); }
+      else order.pop();
+      return;
+    }
     const edge = insert ? 1 : 0, direction = insert ? 1 : -1;
     for (let block = firstBlock; block < limit; block++) {
       const boundary = visibleWeight(order[(block + 1) * ORDER_BLOCK_SIZE - edge]);
       this.blockWeights[block] = (this.blockWeights[block] ?? 0) + (previous - boundary) * direction;
       previous = boundary;
     }
-    this.blockWeights.length = count; this.offsetsDirty = true;
+    this.blockWeights.length = count; this.fenwickDirty = true;
     if (insert) order.splice(index, remove, insert); else order.splice(index, remove);
     for (let i = index; i < order.length; i++) order[i]!.orderIndex = i;
   }
@@ -165,10 +203,17 @@ export class FugueText {
     while (run.left.length) run = run.left[0]!; return run.orderIndex;
   }
   private visibleAt(index: number): { run: Run; offset: number } {
-    const order = this.order(), offsets = this.offsets(); let lo = 0, hi = this.blockWeights.length;
-    while (lo < hi) { const mid = lo + (hi - lo >> 1); if (offsets[mid + 1]! <= index) lo = mid + 1; else hi = mid; }
-    let offset = index - offsets[lo]!;
-    for (let at = lo * ORDER_BLOCK_SIZE; at < order.length; at++) {
+    const order = this.order();
+    this.ensureFenwick();
+    let block = 0, offset = index;
+    for (let step = 1 << (31 - Math.clz32(this.blockCount)); step; step >>>= 1) {
+      const next = block + step;
+      if (next <= this.blockCount && this.fenwick[next]! <= offset) {
+        block = next;
+        offset -= this.fenwick[next]!;
+      }
+    }
+    for (let at = block * ORDER_BLOCK_SIZE; at < order.length; at++) {
       const run = order[at]!; if (run.deletions.size) continue;
       if (offset < run.length) return { run, offset }; offset -= run.length;
     }
@@ -248,16 +293,21 @@ export class FugueText {
     const parent = side === "left" ? this.head(p.right!) : p.left === null ? this.root : this.tail(p.left);
     if (parent[side] === emptyChildren) parent[side] = [];
     const siblings = parent[side];
-    let at = 0;
-    while (at < siblings.length) {
-      const sibling = siblings[at]!;
-      const order = side === "right" ? -this.compare(p.right, sibling.rightOrigin) : 0;
-      if (order < 0 || order === 0 && compareItemIds(op.opId, sibling.start) < 0) break;
-      at++;
+    const before = (sibling: Run): boolean =>
+      ((side === "right" ? -this.compare(p.right, sibling.rightOrigin) : 0) || compareItemIds(op.opId, sibling.start)) < 0;
+    let at = siblings.length;
+    if (at && before(siblings[at - 1]!)) {
+      let lo = 0, hi = at - 1;
+      while (lo < hi) {
+        const mid = lo + (hi - lo >> 1);
+        if (before(siblings[mid]!)) hi = mid; else lo = mid + 1;
+      }
+      at = lo;
     }
     const run: Run = { start: op.opId, text: p.text, length, orderIndex: -1, parent, side, rightOrigin: p.right, leftOrigin: p.left, left: [], right: [], deletions: new Map(deletions.map(id => [itemKey(id), id])), compacted: p.text.length !== length };
     const index = !this.cachedOrder ? 0 : at < siblings.length ? this.subtreeEdge(siblings[at]!, false) : side === "left" ? parent.orderIndex : siblings.length ? this.subtreeEdge(siblings[siblings.length - 1]!, true) : parent === this.root ? 0 : parent.orderIndex + 1;
-    siblings.splice(at, 0, run); this.register(run); this.visibleLength += deletions.length ? 0 : length; this.changed++; this.spliceOrder(index, 0, run);
+    if (at === siblings.length) siblings.push(run); else siblings.splice(at, 0, run);
+    this.register(run); this.visibleLength += deletions.length ? 0 : length; this.changed++; this.spliceOrder(index, 0, run);
     this.mergeAround(run);
     // Wake only operations that reference this range, rather than scanning the pending log.
     const wake = new Set<string>();
@@ -317,7 +367,11 @@ export class FugueText {
       parent.text += run.text; parent.length += run.length; parent.right = run.right;
       this.adjustWeight(parent, run.deletions.size ? 0 : run.length);
       for (const child of parent.right) child.parent = parent;
-      const runs = this.actors.get(run.start.actor)!; runs.splice(runs.indexOf(run), 1); this.spliceOrder(run.orderIndex, 1); return this.mergeAround(parent);
+      const runs = this.actors.get(run.start.actor)!;
+      if (runs[runs.length - 1] === run) runs.pop();
+      else runs.splice(runIndex(runs, run.start.seq), 1);
+      this.spliceOrder(run.orderIndex, 1);
+      return this.mergeAround(parent);
     }
     if (run.right.length === 1) {
       const child = run.right[0]!;
