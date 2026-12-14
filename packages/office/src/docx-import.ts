@@ -28,6 +28,7 @@ import { createAssetDescriptor, wordScriptRole, DocumentError, openDocument } fr
 import type {
   ContentDocumentManifest,
   ContentDocumentMetadata,
+  ContentDocumentModel,
   DocumentPackage,
   DocumentSection,
   PageSetup,
@@ -519,7 +520,7 @@ class Importer {
     }
     return result;
   }
-  import(): { files: DocumentPackage; preserved: DocxImportReport["preserved"] } {
+  import(): { model: ContentDocumentModel; report: DocxImportReport } {
     const source = this.opc.read(this.main);
     this.native?.bind(source, this.root.attrs);
     if (source.uri !== W || source.name !== "document")
@@ -678,14 +679,13 @@ class Importer {
         serialize(this.root) +
         "</body></html>",
     );
-    const model = openDocument(this.files, { limits: this.opc.limits });
-    return {
-      files: model.serialize(),
-      preserved: (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
-        ({ nativeId, nodeId, kind, label }) =>
-          Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
-      ),
-    };
+    const model = openDocument(this.files, { kind: "document", limits: this.opc.limits });
+    this.files.clear();
+    const preserved = (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
+      ({ nativeId, nodeId, kind, label }) =>
+        Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
+    );
+    return { model, report: Object.freeze({ documentId: manifest.documentId, preserved: Object.freeze(preserved) }) };
   }
   private put(path: string, value: string): void {
     this.files.set(path, encodeUtf8(value));
@@ -2352,10 +2352,11 @@ class Importer {
   }
 }
 
-function importDocxInternal(
+/** Internal native boundary. Chunk consumers can use this validated model directly. */
+export function importDocxModel(
   bytes: Uint8Array,
   options: DocxImportOptions,
-): { files: DocumentPackage; preserved: DocxImportReport["preserved"] } {
+): { model: ContentDocumentModel; report: DocxImportReport } {
   if (!options || typeof options.documentId !== "string" || !options.documentId)
     throw new DocumentError(
       "InvalidDocument",
@@ -2398,7 +2399,7 @@ function importDocxInternal(
 
 /** Import authorized DOCX bytes to the one persistent HTML document source. */
 export function importDocx(bytes: Uint8Array, options: DocxImportOptions): DocumentPackage {
-  return importDocxInternal(bytes, options).files;
+  return importDocxModel(bytes, options).model.serialize();
 }
 
 export interface DocxImportReport {
@@ -2419,9 +2420,6 @@ export function importDocxWithReport(
   bytes: Uint8Array,
   options: DocxImportOptions,
 ): DocxImportResult {
-  const { files, preserved } = importDocxInternal(bytes, options);
-  return Object.freeze({
-    files,
-    report: Object.freeze({ documentId: options.documentId, preserved: Object.freeze(preserved) }),
-  });
+  const { model, report } = importDocxModel(bytes, options);
+  return Object.freeze({ files: model.serialize(), report });
 }

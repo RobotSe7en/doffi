@@ -1,5 +1,5 @@
 import { DocumentError, openDocument } from "@doffi/core";
-import type { ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
+import type { ContentDocumentModel, ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
 import { openOpc } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
@@ -80,7 +80,7 @@ class Importer {
     if (theme && context.opc.relationships(theme.part).size) unsupported(theme, "A preview-only handout theme cannot have package relationships.");
     return { master, ...(theme ? { theme } : {}) };
   }
-  import(): DocumentPackage {
+  import(): ContentDocumentModel {
     const { context } = this, { opc, metadata } = context;
     const source = context.part(this.main, "presentationml.presentation.main", "presentation", P);
     if (value(source, "firstSlideNum") !== undefined) {
@@ -224,12 +224,20 @@ class Importer {
     context.files.set("manifest.json", encode(JSON.stringify(manifest))); context.files.set("content.html", encode(html));
     context.files.set("metadata.json", encode(JSON.stringify(documentMetadata))); context.files.set("annotations.json", encode(JSON.stringify(context.annotations)));
     context.files.set("styles.css", encode("p{margin:0}" + context.css.join("\n")));
-    return openDocument(context.files, this.options).serialize();
+    // Keep the host's expected-kind check. The manifest above is a presentation.
+    const model = openDocument(context.files, this.options) as ContentDocumentModel;
+    context.files.clear();
+    return model;
   }
 }
 
 /** Map authorized PPTX bytes into the one persistent HTML/CSS source. */
 export function importPptx(bytes: Uint8Array, options: PptxImportOptions): DocumentPackage {
+  return importPptxModel(bytes, options).serialize();
+}
+
+/** Internal validated source shared with native chunk import and reopen. */
+export function importPptxModel(bytes: Uint8Array, options: PptxImportOptions): ContentDocumentModel {
   if (!options || typeof options.documentId !== "string" || !options.documentId) throw new DocumentError("InvalidDocument", "PPTX import requires a document identity supplied by its host.");
   if (options.mode !== undefined && options.mode !== "strict" && options.mode !== "compatible") throw new DocumentError("InvalidOperation", "Unknown PPTX import mode.");
   const opc = openOpc(bytes, options), main = new Context(opc).related("", "officeDocument", false);

@@ -66,7 +66,7 @@ let sampling = false,
   peak = 0,
   count = 0,
   phase = "start";
-const peaks = {};
+const peaks = {}, rendererPeaks = {};
 async function sample() {
   if (sampling) return;
   sampling = true;
@@ -76,14 +76,20 @@ async function sample() {
     const ids = processInfo.map((p) => p.id).filter((id) => id > 0);
     const { stdout } = await promisify(execFile)("ps", [
       "-o",
-      "rss=",
+      "pid=,rss=",
       "-p",
       ids.join(","),
     ]);
-    const rss = stdout
-      .trim()
-      .split(/\s+/)
-      .reduce((total, n) => total + Number(n) * 1024, 0);
+    // Dedicated Workers share renderer processes with the document. Report
+    // process RSS (including Worker heaps), not a fictitious per-thread RSS.
+    const rendererIds = new Set(processInfo.filter(p => p.type === "renderer").map(p => p.id));
+    let rss = 0, renderers = 0;
+    for (const row of stdout.trim().split("\n")) {
+      const [pid, kib] = row.trim().split(/\s+/).map(Number);
+      rss += kib * 1024;
+      if (rendererIds.has(pid)) renderers += kib * 1024;
+    }
+    rendererPeaks[label] = Math.max(rendererPeaks[label] ?? 0, renderers);
     peak = Math.max(peak, rss);
     peaks[label] = Math.max(peaks[label] ?? 0, rss);
     count++;
@@ -97,6 +103,7 @@ const timer = setInterval(
 );
 async function checkpoint(label) {
   phase = label;
+  await page.evaluate(name => window.nativeMarks.push([name, performance.now()]), label);
   const { usedSize, backingStorageSize } = await renderer.send(
     "Runtime.getHeapUsage",
   );
@@ -208,6 +215,47 @@ async function strictReopen(bytes) {
   }
 }
 try {
+  await page.addInitScript(() => {
+    window.nativeTasks = [];
+    window.nativeMarks = [];
+    window.nativeCodecs = [];
+    const observe = entries => window.nativeTasks.push(...entries.getEntries().map(t => [t.startTime, t.duration]));
+    new PerformanceObserver(observe).observe({ type: "longtask" });
+    // Record host storage time from Worker request receipt to the host reply.
+    window.Worker = class extends Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", ({ data }) => {
+          if (this.codec && data.kind === "store") this.pending.set(data.id, [data.method, performance.now()]);
+        });
+      }
+      postMessage(data, ...args) {
+        if (["doffi/docx/1", "doffi/pptx/1"].includes(data?.protocol)) {
+          if (data.kind === "import" || data.kind === "export") {
+            this.pending = new Map();
+            this.codec = { protocol: data.protocol, kind: data.kind, start: performance.now(), methods: {} };
+            window.nativeCodecs.push(this.codec);
+          } else if (data.kind === "reply") {
+            const [method, start] = this.pending.get(data.id);
+            this.pending.delete(data.id);
+            const duration = performance.now() - start;
+            const stats = this.codec.methods[method] ??= { count: 0, totalMs: 0, longestMs: 0 };
+            stats.count++;
+            stats.totalMs += duration;
+            stats.longestMs = Math.max(stats.longestMs, duration);
+          }
+        }
+        return super.postMessage(data, ...args);
+      }
+      terminate() {
+        if (this.codec) {
+          this.codec.elapsedMs = performance.now() - this.codec.start;
+          this.codec.pending = this.pending.size;
+        }
+        return super.terminate();
+      }
+    };
+  });
   await page.goto(server.resolvedUrls.local[0]);
   await checkpoint("open");
   const start = stamp();
@@ -245,6 +293,21 @@ try {
   await checkpoint("strict");
   await strictReopen(bytes);
   await checkpoint("done");
+  report.longTasks = await page.evaluate(() => Object.fromEntries(
+    window.nativeMarks.map(([name, start], i) => [name, window.nativeTasks
+      .filter(([t]) => t >= start && t < (window.nativeMarks[i + 1]?.[1] ?? Infinity))
+      .map(([, duration]) => duration)]),
+  ));
+  report.longestMs = Math.max(0, ...Object.values(report.longTasks).flat());
+  report.codecs = await page.evaluate(() => window.nativeCodecs);
+  assert.deepEqual(report.codecs.map(c => c.kind), ["import", "export"]);
+  for (const codec of report.codecs) {
+    assert.equal(codec.protocol, isWord ? "doffi/docx/1" : "doffi/pptx/1");
+    assert.equal(codec.pending, 0);
+    assert.ok(codec.elapsedMs > 0);
+  }
+  assert.ok(report.codecs[0].methods.commitChunkSnapshot.count > 0);
+  assert.ok(report.codecs[1].methods.readChunk.count > 0);
   assert.ok(peak > 0 && count > 0);
   assert.deepEqual(errors, []);
 } catch (error) {
@@ -258,6 +321,7 @@ try {
       browser: browser.version(),
       rssSumPeak: peak,
       rssPeakByPhase: peaks,
+      rendererRssPeakByPhase: rendererPeaks,
       rssSamples: count,
       nodeProcessHighWaterMarkBytes: process.resourceUsage().maxRSS * 1024,
     }),

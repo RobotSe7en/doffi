@@ -12,13 +12,17 @@ import { wordNodeHtml, wordSourceHtml, wordNativeText, wordNativeOffset } from "
 import type { WordChunkView, WordNodeView, WordSourceNode, WordSourceElement, WordStyles } from "./types.js";
 /** Resolve forward paragraph fragments only at the explicit whole-document boundary. */
 function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[] {
+  if (!views.some(view => {
+    for (const node of view.nodes.values()) if (node.properties.continuationNext || node.properties.continuationOf) return true;
+    return false;
+  })) return views;
   const all = new Map(views.flatMap(view => [...view.nodes].map(([id, node]) => [id, { chunkId: view.chunkId, node }] as const))), heads = new Map<string, {
     nodeId: string;
     offset: number;
   }>(), composed = new Map<string, WordNodeView>();
   for (const view of views)
     for (const node of view.nodes.values())
-      if (node.textRange && !node.properties.continuationOf) {
+      if (node.textRange && node.properties.continuationNext && !node.properties.continuationOf) {
         const parts: WordNodeView[] = [node], visited = new Set([node.nodeId]);
         let current = node;
         while (current.properties.continuationNext) {
@@ -41,7 +45,10 @@ function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[
         });
         composed.set(node.nodeId, { ...node, text: parts.map(p => p.text ?? "").join(""), runs });
       }
-  const rewrite = (node: WordNodeView): WordNodeView => ({ ...composed.get(node.nodeId) ?? node, children: node.children.filter(child => !child.properties.continuationOf).map(rewrite) });
+  const rewrite = (node: WordNodeView): WordNodeView => {
+    const current = composed.get(node.nodeId) ?? node;
+    return node.children.length ? { ...current, children: node.children.filter(child => !child.properties.continuationOf).map(rewrite) } : current;
+  };
   return views.map(view => {
     const blocks = view.blocks.filter(node => !node.properties.continuationOf).map(rewrite), nodes = new Map<string, WordNodeView>(), add = (node: WordNodeView): void => {
       nodes.set(node.nodeId, node);
@@ -62,12 +69,58 @@ function joinWordViews(views: readonly WordChunkView[]): readonly WordChunkView[
     return { ...view, blocks, nodes, annotations: view.annotations.map(annotation => ({ ...annotation, ...(annotation.range ? { range: range(annotation.range) } : {}), ...(annotation.ranges ? { ranges: annotation.ranges.map(range) } : {}) })) };
   });
 }
-/** The complete HTML package exists only at the native export boundary. */
-export function assembleWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[], assets: ReadonlyMap<string, Uint8Array>): DocumentPackage {
+/** Keep the public in-memory entry point for editing callers. Native codecs
+ * provide one projection at a time and release the kernel before the next read. */
+export function assembleWordPackage(documentId: string, styles: WordStyles, views: AsyncIterable<WordChunkView>, assets: ReadonlyMap<string, Uint8Array>): Promise<DocumentPackage>;
+export function assembleWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[], assets: ReadonlyMap<string, Uint8Array>): DocumentPackage;
+export function assembleWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[] | AsyncIterable<WordChunkView>, assets: ReadonlyMap<string, Uint8Array>): DocumentPackage | Promise<DocumentPackage> {
+  if (Symbol.asyncIterator in views) return assembleStream(documentId, styles, views, assets);
+  return finishWordPackage(documentId, styles, views, assets, new Map(), new Set());
+}
+
+async function assembleStream(documentId: string, styles: WordStyles, source: AsyncIterable<WordChunkView>, assets: ReadonlyMap<string, Uint8Array>): Promise<DocumentPackage> {
+  const views: WordChunkView[] = [], rendered = new Map<WordNodeView, string>(), live = new Set<string>();
+  for await (const view of source) {
+    const nodes = new Map<string, WordNodeView>();
+    const collect = (node: WordNodeView, direct = false): WordNodeView => {
+      // The native serializer needs neither origins, clocks, mark profiles nor
+      // the original embeds after projection. Keep only fields read at finish.
+      const properties: Record<string, import("../kernel/types.js").KernelValue> = {};
+      for (const key of ["sourceIdentity", "opaque", "continuationOf", "continuationNext", "grid", "lookMask", "rowBandSize", "columnBandSize"])
+        if (node.properties[key] !== undefined) properties[key] = node.properties[key]!;
+      let part: WordNodeView = { ...node, properties, children: node.children.map(child => collect(child)) };
+      // Only direct blocks are rendered by resolve(). Nested paragraphs are
+      // emitted recursively by wordNodeHtml and must retain their runs. Postpone links,
+      // generated identities, comments, stories and cross-chunk continuations
+      // until the complete set of live IDs and definition records is known.
+      if (direct && node.runs && !node.children.length && !view.annotations.length && !properties.continuationOf && !properties.continuationNext &&
+          !properties.opaque && node.attributes["data-word-link"] === undefined &&
+          node.runs.every(run => !run.embed && !run.sourceHyperlinkNodeId && run.marks.hyperlink === undefined &&
+            run.sourceMarks?.hyperlink === undefined && run.path.every(path => Object.keys(path.attributes).every(key => key === "data-node-id" || key === "class" || key === "style")))) {
+        const allocated = new Set<string>();
+        const html = wordNodeHtml(part, undefined, allocated);
+        if (!allocated.size) {
+          for (const run of node.runs)
+            for (const path of run.path) if (path.attributes["data-node-id"]) live.add(path.attributes["data-node-id"]);
+          part = { nodeId: node.nodeId, kind: node.kind, tagName: node.tagName, attributes: node.attributes, properties, children: [] };
+          rendered.set(part, html);
+        }
+      }
+      nodes.set(node.nodeId, part);
+      return part;
+    };
+    const blocks = view.blocks.map(node => collect(node, true));
+    for (const node of view.nodes.values()) if (node.kind === "story" && !nodes.has(node.nodeId)) collect(node);
+    views.push({ chunkId: view.chunkId, blocks, nodes, records: view.records, annotations: view.annotations, headings: [], suggestions: [] });
+  }
+  return finishWordPackage(documentId, styles, views, assets, rendered, live);
+}
+
+function finishWordPackage(documentId: string, styles: WordStyles, views: readonly WordChunkView[], assets: ReadonlyMap<string, Uint8Array>, rendered: Map<WordNodeView, string>, live: Set<string>): DocumentPackage {
   styles = overlayWordDefinitions(styles, styles, views);
   views = joinWordViews(views);
   const logicalNodes = new Map(views.flatMap(view => [...view.nodes]));
-  const chunks = new Map(views.map(view => [view.chunkId, view])), live = new Set<string>();
+  const chunks = new Map(views.map(view => [view.chunkId, view]));
   const nodeIds = (node: WordNodeView): void => {
     if (node.properties.sourceIdentity !== false)
       live.add(node.nodeId);
@@ -122,9 +175,21 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
     const view = chunks.get(id);
     if (!view)
       throw new DocumentError("InvalidDocument", "A native export requires each referenced Word chunk.");
-    return nodeId && view.nodes.has(nodeId) ? wordNodeHtml(serializeNode(view.nodes.get(nodeId)!), resolve, reservedIds, link, alias) : view.blocks.map(node => wordNodeHtml(serializeNode(node), resolve, reservedIds, link, alias)).join("");
+    const render = (node: WordNodeView): string => rendered.get(node) ?? wordNodeHtml(serializeNode(node), resolve, reservedIds, link, alias);
+    return nodeId && view.nodes.has(nodeId) ? render(view.nodes.get(nodeId)!) : view.blocks.map(render).join("");
   }).join("");
-  const metadata = JSON.parse(JSON.stringify(styles.word.metadata)) as WordDocumentMetadata;
+  // Copy mutable containers, retaining immutable style, numbering and native
+  // records. Reviews replace fragment entries and comment replies by value.
+  const shared = styles.word.metadata, metadata = { ...shared, sections: [...shared.sections] } as WordDocumentMetadata;
+  if (shared.word) {
+    const original = shared.word;
+    metadata.word = { ...original } as WordMetadata;
+    const target = metadata.word as unknown as Record<string, unknown[]>;
+    for (const [key, value] of Object.entries(original))
+      if (Array.isArray(value)) target[key] = [...value];
+    if (original.nativeContent)
+      metadata.word.nativeContent = { ...original.nativeContent, fragments: [...original.nativeContent.fragments] } as NonNullable<WordMetadata["nativeContent"]>;
+  }
   const annotations: Annotation[] = [], styleDefinitions: string[] = [];
   if (metadata.word) {
     const word = metadata.word as unknown as Record<string, unknown[]>;
@@ -230,7 +295,7 @@ export function assembleWordPackage(documentId: string, styles: WordStyles, view
     for (const annotation of annotations) if (annotation.replies?.length) {
       const existing = metadata.word.comments.find(comment => comment.annotationId === annotation.annotationId), prior = new Set(existing?.replies.map(reply => reply.replyId));
       const replies = [...existing?.replies ?? [], ...annotation.replies.filter(reply => !prior.has(reply.replyId)).map(reply => ({ replyId: reply.replyId }))];
-      if (existing) existing.replies = replies;
+      if (existing) metadata.word.comments[metadata.word.comments.indexOf(existing)] = { ...existing, replies };
       else metadata.word.comments.push({ annotationId: annotation.annotationId, replies });
     }
   }
