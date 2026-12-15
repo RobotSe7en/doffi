@@ -16,6 +16,11 @@ export type { PptxExportOptions, PptxExportReport, PptxExportResult, PptxAnnotat
 /** Compile the current validated HTML/CSS package into native editable OOXML.
  * Original Office bytes, browser DOM, network and file system are never read. */
 export function exportPptx(document: ContentDocumentModel, options: PptxExportOptions = {}): PptxExportResult {
+    const { files, report } = exportPptxParts(document, options);
+    return Object.freeze({ bytes: writeOpcZip(files, options), report });
+}
+
+export function exportPptxParts(document: ContentDocumentModel, options: PptxExportOptions): { files: Map<string, Uint8Array>; report: PptxExportResult["report"] } {
     if (options.commentFormat !== undefined && !["preserve", "modern", "classic"].includes(options.commentFormat))
         throw new DocumentError("InvalidOperation", "Unknown native PPTX comment format.");
     const model = captureContentModel(document, "presentation", options.limits);
@@ -26,8 +31,7 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
     const retained = snapshot.metadata.presentation?.nativePreview;
     if (retained?.length)
         throw new DocumentError("UnsupportedFeature", "Native PPTX export would lose preserved preview-only definitions.", retained.map(({ part, feature }) => ({ code: "UnsupportedFeature", path: [part, feature], message: "This native fragment is retained in the document package." })));
-    const sourceFiles = snapshot.manifest.assets.length > 0 ? model.serialize() : new Map<string, Uint8Array>();
-    const ctx = new PresentationExportContext(model, limits, options, sourceFiles), text = new PresentationTextWriter(ctx), charts = new PresentationChartWriter(ctx, text), drawings = new PresentationDrawingWriter(ctx, text, (object, node, surface) => charts.write(object, node, surface)), comments = new PresentationCommentWriter(ctx, text);
+    const ctx = new PresentationExportContext(model, limits, options), text = new PresentationTextWriter(ctx), charts = new PresentationChartWriter(ctx, text), drawings = new PresentationDrawingWriter(ctx, text, (object, node, surface) => charts.write(object, node, surface)), comments = new PresentationCommentWriter(ctx, text);
     const content = new Map(ctx.surfaces.map(surface => { const fill = background(ctx, surface); ctx.checkGenerated(fill); return [surface.part, fill + drawings.tree(surface)] as const; }));
     comments.write();
     ctx.checkGenerated("");
@@ -173,5 +177,5 @@ export function exportPptx(document: ContentDocumentModel, options: PptxExportOp
     for (const [path, bytes] of ctx.opc.parts.files)
         if (path.endsWith(".xml") || path.endsWith(".rels"))
             validateXml(bytes, path, limits, ctx.xmlBudget);
-    return Object.freeze({ bytes: writeOpcZip(ctx.opc.parts.files, options), report: Object.freeze({ documentId: ctx.snapshot.manifest.documentId, revision: ctx.snapshot.manifest.revision, exportedAnnotationIds: Object.freeze(ctx.exportedAnnotationIds), unexportedAnnotations: Object.freeze(ctx.unexportedAnnotations.map(item => Object.freeze(item))), annotationLosses: Object.freeze(ctx.annotationLosses.map(item => Object.freeze(item))) }) });
+    return Object.freeze({ files: ctx.opc.parts.files, report: Object.freeze({ documentId: ctx.snapshot.manifest.documentId, revision: ctx.snapshot.manifest.revision, exportedAnnotationIds: Object.freeze(ctx.exportedAnnotationIds), unexportedAnnotations: Object.freeze(ctx.unexportedAnnotations.map(item => Object.freeze(item))), annotationLosses: Object.freeze(ctx.annotationLosses.map(item => Object.freeze(item))) }) });
 }

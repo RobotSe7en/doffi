@@ -109,8 +109,9 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   const blocksPerChunk = options.blocksPerChunk ?? DEFAULT_WORD_BLOCKS_PER_CHUNK, rowLimit = options.tableRowsPerChunk ?? blocksPerChunk;
   if (![blocksPerChunk, rowLimit].every(value => Number.isSafeInteger(value) && value > 0))
     throw new DocumentError("InvalidOperation", "Word chunk capacities must be positive integers.");
-  const metadata = snapshot.metadata as DeepReadonly<WordDocumentMetadata>, tree = contentSource(model)?.html.cloneTree?.() ?? parse(snapshot.html), nodes = new Map<string, Tree.Element>();
-  if (stream) contentSource(model)?.html.releaseTree?.();
+  const metadata = snapshot.metadata as DeepReadonly<WordDocumentMetadata>;
+  const borrowed = stream ? contentSource(model)?.html.readTree?.() : undefined;
+  const tree = borrowed ?? contentSource(model)?.html.cloneTree?.() ?? parse(snapshot.html), nodes = new Map<string, Tree.Element>();
   const sourceOrder = new WeakMap<Tree.Node, number>(), subtreeEnds = new Map<string, number>(); let nextSourceOrder = 0;
   const visit = (node: Tree.Node): void => {
     sourceOrder.set(node, nextSourceOrder++);
@@ -641,7 +642,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   nodeChunks.clear();
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   function* generateSnapshots(): Generator<KernelChunkSnapshot> {
-    // The private clone is no longer needed for global lookups. Retain the
+    // The index is no longer needed for global lookups. Retain the
     // empty-chunk ancestry and exact native point markers used by makeSnapshot.
     const keep = new Set<string | undefined>(nativeCommentPoints.values());
     for (const descriptor of descriptors) if (!work.get(descriptor.chunkId)!.length) keep.add(descriptor.ownerNodeId);
@@ -650,9 +651,8 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       const result = makeSnapshot(descriptor);
       records.delete(descriptor.chunkId);
       anchorIndex.delete(descriptor.chunkId);
-      // Nested stories are rooted independently in work; preserve their ancestry
-      // links while releasing completed paragraph and table descendants.
-      for (const root of work.get(descriptor.chunkId)!) {
+      // Only a private clone can be pruned. Streamed core trees are borrowed.
+      if (!borrowed) for (const root of work.get(descriptor.chunkId)!) {
         const owner = storyRoots.get(id(root) ?? "");
         if (!owner || owner === descriptor.chunkId) root.childNodes.length = 0;
       }

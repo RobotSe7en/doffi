@@ -1,7 +1,7 @@
-import { NativeRangeIndex, nativeRangeControl } from "./docx-native-ranges.js";
+import { NativeRangeIndex, nativeRangeControl, visitNativeRanges } from "./docx-native-ranges.js";
 import { wordCompatibilityKey, wordCompatibilityNames } from "./ooxml/word-compatibility.js";
 import { wordTypographySettings } from "./ooxml/word-typography.js";
-import { createAssetDescriptor, DocumentError } from "@doffi/core";
+import { createTreeAssetDescriptor, DocumentError } from "@doffi/core";
 import type { ContentDocumentManifest, WordMetadata } from "@doffi/core";
 import { encodeUtf8 } from "./ooxml/codecs.js";
 import type { OpcPackage } from "./ooxml/package.js";
@@ -102,7 +102,47 @@ const generatedRelationships = new Set([
   "chart",
   "hyperlink",
 ]);
+const supported = new Set([
+  W,
+  R,
+  WP,
+  "http://schemas.openxmlformats.org/drawingml/2006/main",
+  "http://schemas.openxmlformats.org/drawingml/2006/picture",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
+  "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
+]);
+const unknownAlternative = (node: XmlNode): boolean =>
+  node.uri === MC &&
+  node.name === "AlternateContent" &&
+  node.content.some(
+    (child) =>
+      typeof child !== "string" &&
+      child.uri === MC &&
+      child.name === "Choice" &&
+      (child.attrs.get(" Requires") ?? "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .some((prefix) => !supported.has(child.namespaces[prefix] ?? "")),
+  );
+
+export class RestartWordImport extends Error {}
+
+interface RecoveryRule {
+  key: string;
+  group: number;
+  collect(node: XmlNode, parent: XmlNode | undefined, result: UnsupportedXmlSource[]): void;
+}
+
 export class DocxNativeImport {
+  private readonly learnedRules = new Map<string, RecoveryRule>();
+  private readonly order = new Map<Pending, number>();
+  private readonly markerAttributes = new Map<Pending, Record<string, string>>();
+  private nextGroup = 1;
+  private blockStart = 0;
+  private localNodes: XmlNode[] | undefined;
+  private readonly retained = new WeakSet<XmlNode>();
+  private readonly bodyOrdinals = new Map<string, number>();
+  private writes: (() => void)[] | undefined;
   private readonly pending: Pending[] = [];
   private readonly bindings = new Map<XmlNode, string>();
   private readonly placeholders = new Map<XmlNode, Pending>();
@@ -125,6 +165,7 @@ export class DocxNativeImport {
   constructor(
     readonly original: OpcPackage,
     readonly main: string,
+    readonly local = true,
   ) {}
   initialize(): OpcPackage {
     const view: OpcPackage = {
@@ -142,8 +183,15 @@ export class DocxNativeImport {
     };
     return view;
   }
+  private body(node: XmlNode): boolean {
+    return this.local && node.part === this.main && node.uri === W && node.name === "body";
+  }
   private index(root: XmlNode): void {
-    if (!this.sourcePositions.has(root)) this.sourcePositions.set(root, this.sourcePosition++);
+    if (this.localNodes) this.localNodes.push(root);
+    if (!this.local || /(?:Start|End)$/.test(root.name)) {
+      if (!this.sourcePositions.has(root)) this.sourcePositions.set(root, this.sourcePosition++);
+    }
+    if (this.body(root) || !root.content.length) return;
     const counts = new Map<string, number>();
     for (const item of root.content)
       if (typeof item !== "string") {
@@ -156,16 +204,17 @@ export class DocxNativeImport {
       }
   }
   bind(source: XmlNode, attrs: Record<string, string>): void {
-    this.bindings.set(source, attrs["data-node-id"]!);
+    this.record(this.bindings, source, attrs["data-node-id"]!);
     const placeholder = this.placeholders.get(source);
     if (placeholder) {
+      this.markerAttributes.set(placeholder, attrs);
       attrs["data-word-native-object"] = placeholder.id;
       attrs.title = placeholder.label;
     }
   }
   identity(source: XmlNode, nodeId: string, sourceId: string): void {
     const kind = source.uri === WP ? "frame" : "object";
-    this.identities.set(nodeId + "\n" + kind, { nodeId, sourcePart: source.part, sourceId, kind });
+    this.record(this.identities, nodeId + "\n" + kind, { nodeId, sourcePart: source.part, sourceId, kind });
   }
   rangeMarker(source: XmlNode, attrs: Record<string, string>): boolean {
     if (!this.rangeIndex.preserves(source)) return false;
@@ -179,19 +228,30 @@ export class DocxNativeImport {
       id: "native-" + ++this.serial,
     };
     this.pending.push(item);
+    this.markerAttributes.set(item, attrs);
     attrs["data-word-native-object"] = item.id;
     attrs["data-word-native-boundary"] = "true";
-    this.bindings.set(source, attrs["data-node-id"]!);
+    this.record(this.bindings, source, attrs["data-node-id"]!);
     return true;
   }
   preservedMove(source: XmlNode): boolean {
     return this.preservedMoves.has(source);
   }
   beginAttempt(): void {
+    this.writes = undefined;
+    this.localNodes = undefined;
+    this.blockStart = 0;
+    this.bodyOrdinals.clear();
     for (let at = this.pending.length - 1; at >= 0; at--)
       if (this.pending[at]!.rangeBoundary) this.pending.splice(at, 1);
     this.rangeIndex.begin(this.pending.filter((p) => p.kind !== "property").map((p) => p.original));
     this.preservedMoves = new WeakSet();
+    for (const root of this.roots.values()) this.scanMoves(root);
+    this.bindings.clear();
+    this.identities.clear();
+    this.markerAttributes.clear();
+  }
+  private scanMoves(root: XmlNode): void {
     // Reconstruct source traversal across placeholders before finding move content.
     const active = new Map<string, XmlNode[]>();
     const scan = (source: XmlNode): void => {
@@ -212,14 +272,9 @@ export class DocxNativeImport {
         active.get(node.name)?.some((start) => this.rangeIndex.preserves(start))
       )
         this.preservedMoves.add(node);
-      for (const item of node.content) if (typeof item !== "string") scan(item);
+      if (!this.body(node)) for (const item of node.content) if (typeof item !== "string") scan(item);
     };
-    for (const root of this.roots.values()) {
-      active.clear();
-      scan(root);
-    }
-    this.bindings.clear();
-    this.identities.clear();
+    scan(root);
   }
   originalPlaceholder(node: XmlNode): XmlNode | undefined {
     return this.placeholders.get(node)?.original;
@@ -227,150 +282,178 @@ export class DocxNativeImport {
   isPlaceholder(node: XmlNode): boolean {
     return this.placeholders.has(node);
   }
-  recover(error: unknown): boolean {
+  private record<K, V>(map: Map<K, V>, key: K, value: V): void {
+    if (this.writes) {
+      const previous = map.get(key);
+      this.writes.push(() => previous === undefined ? map.delete(key) : map.set(key, previous));
+    }
+    map.set(key, value);
+  }
+
+  checkpoint(): () => void {
+    const start = this.pending.length, serial = this.serial;
+    const writes: (() => void)[] = this.writes = [];
+    return () => {
+      for (let i = writes.length - 1; i >= 0; --i) writes[i]!();
+      this.writes = undefined;
+      // Recovery only runs after rollback. Mapping can append range boundaries only.
+      for (const marker of this.pending.splice(start)) this.markerAttributes.delete(marker);
+      this.serial = serial;
+    };
+  }
+
+  startBlock(body: XmlNode, item: XmlNode): void {
+    this.blockStart = this.pending.length;
+    this.localNodes = [];
+    const key = item.uri + " " + item.name;
+    const ordinal = this.bodyOrdinals.get(key) ?? 0;
+    this.bodyOrdinals.set(key, ordinal + 1);
+    this.ordinals.set(item, ordinal);
+    this.parents.set(item, body);
+    this.index(item);
+    for (const rule of this.learnedRules.values()) {
+      if (this.detached.has(item)) break;
+      this.apply(rule, [item], undefined);
+    }
+    this.checkRanges(item, this.blockStart);
+  }
+
+  endBlock(): void {
+    this.writes = undefined;
+    const retain = (node: XmlNode | undefined) => {
+      for (; node && !this.retained.has(node); node = this.parents.get(node)) this.retained.add(node);
+    };
+    for (let i = this.blockStart; i < this.pending.length; i++) {
+      const pending = this.pending[i]!;
+      retain(pending.owner);
+      if (pending.kind !== "property")
+        visitNativeRanges(pending.original, node => { if (nativeRangeControl(node)) retain(node); });
+    }
+    // Attribute capture in finish needs original sibling ordinals, including
+    // those of unbound ancestors. Drop all other block-local index entries.
+    for (let i = this.localNodes!.length - 1; i >= 0; --i) {
+      const node = this.localNodes![i]!;
+      if (node.uri === W && node.attrs.size) {
+        for (const key of node.attrs.keys()) {
+          if (key.startsWith(W + " ")) {
+            if (this.bindings.has(node)) this.retained.add(node);
+          } else if (!key.startsWith(R + " ") && !key.startsWith("http://www.w3.org/2000/xmlns/ ") &&
+              !key.startsWith("http://www.w3.org/XML/1998/namespace ")) {
+            retain(node);
+            break;
+          }
+        }
+      }
+      if (!this.retained.has(node)) {
+        this.parents.delete(node);
+        this.ordinals.delete(node);
+      }
+    }
+    this.localNodes = undefined;
+  }
+
+  private checkRanges(item: XmlNode, start: number): void {
+    const keys = new Set<string>();
+    for (let i = start; i < this.pending.length; i++) {
+      const pending = this.pending[i]!;
+      if (pending.kind === "property" || pending.rangeBoundary) continue;
+      visitNativeRanges(pending.original, node => {
+        const key = this.rangeIndex.preserve(node);
+        if (key) keys.add(key);
+      });
+    }
+    if (!keys.size) return;
+    const pairs = new Map<string, Set<string>>();
+    const scan = (source: XmlNode): void => {
+      const node = this.placeholders.get(source)?.original ?? source;
+      const control = nativeRangeControl(node);
+      if (control) {
+        const key = this.rangeIndex.key(node)!;
+        const sides = pairs.get(key) ?? new Set<string>();
+        sides.add(control.side);
+        pairs.set(key, sides);
+      }
+      for (const child of node.content) if (typeof child !== "string") scan(child);
+    };
+    scan(item);
+    for (const key of keys) if (pairs.get(key)?.size !== 2) throw new RestartWordImport("range");
+    this.scanMoves(item);
+  }
+
+  recoverBlock(item: XmlNode, error: unknown): boolean {
     const info = unsupportedSource(error);
     if (!info) return false;
-    const targetParent = this.parents.get(info.node),
-      alternate = info.node.uri === MC && info.node.name === "AlternateContent";
-    if (info.elementType || alternate) {
-      const supported = new Set([
-        W,
-        R,
-        WP,
-        "http://schemas.openxmlformats.org/drawingml/2006/main",
-        "http://schemas.openxmlformats.org/drawingml/2006/picture",
-        "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
-        "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup",
-      ]);
-      const unknownAlternative = (node: XmlNode): boolean =>
-        node.uri === MC &&
-        node.name === "AlternateContent" &&
-        node.content.some(
-          (child) =>
-            typeof child !== "string" &&
-            child.uri === MC &&
-            child.name === "Choice" &&
-            (child.attrs.get(" Requires") ?? "")
-              .split(/\s+/)
-              .filter(Boolean)
-              .some((prefix) => !supported.has(child.namespaces[prefix] ?? "")),
-        );
-      if (info.elementType || unknownAlternative(info.node)) {
-        const key = [
-            "element",
-            info.node.uri,
-            info.node.name,
-            targetParent?.uri ?? "",
-            targetParent?.name ?? "",
-          ].join("\n"),
-          seen = this.batched.get(key) ?? new WeakSet<XmlNode>();
-        this.batched.set(key, seen);
-        const targets: XmlNode[] = [];
-        const scan = (node: XmlNode): void => {
-          const parent = this.parents.get(node);
-          if (
-            node.uri === info.node.uri &&
-            node.name === info.node.name &&
-            parent?.uri === targetParent?.uri &&
-            parent?.name === targetParent?.name &&
-            (!alternate || unknownAlternative(node))
-          )
-            targets.push(node);
-          for (const child of node.content) if (typeof child !== "string") scan(child);
-        };
-        for (const root of this.roots.values())
-          if (!seen.has(root)) {
-            seen.add(root);
-            scan(root);
-          }
-        if (targets.length) {
-          for (const node of targets)
-            if (!this.isDetached(node) && !this.recoverSource({ node }, error)) return false;
-          return true;
-        }
-      }
-    }
-    if (info.attribute) {
-      const key = [
-          "attribute",
-          info.node.uri,
-          info.node.name,
-          targetParent?.uri ?? "",
-          targetParent?.name ?? "",
-          info.attribute,
-        ].join("\n"),
-        seen = this.batched.get(key) ?? new WeakSet<XmlNode>(),
-        targets: XmlNode[] = [];
-      this.batched.set(key, seen);
-      const scan = (node: XmlNode): void => {
-        const parent = this.parents.get(node);
-        if (
-          node.uri === info.node.uri &&
-          node.name === info.node.name &&
-          parent?.uri === targetParent?.uri &&
-          parent?.name === targetParent?.name &&
-          node.attrs.has(info.attribute!)
-        )
-          targets.push(node);
-        for (const child of node.content) if (typeof child !== "string") scan(child);
-      };
-      for (const root of this.roots.values())
-        if (!seen.has(root)) {
-          seen.add(root);
-          scan(root);
-        }
-      if (targets.length) {
-        for (const node of targets)
-          if (!this.isDetached(node) && !this.recoverSource({ ...info, node }, error)) return false;
-        return true;
-      }
-    }
-    const collection = info.collection,
-      parent = collection ? this.parents.get(collection.owner) : undefined;
-    if (collection && collection.owner.uri === W && propertyRoots.has(collection.owner.name)) {
-      const key = [
-          collection.owner.uri,
-          collection.owner.name,
-          parent?.uri ?? "",
-          parent?.name ?? "",
-          collection.uri,
-          ...collection.names,
-          ...(collection.extra?.flatMap((group) => [group.uri, ...group.names]) ?? []),
-        ].join("\n"),
-        seen = this.batched.get(key) ?? new WeakSet<XmlNode>();
-      this.batched.set(key, seen);
-      const targets: XmlNode[] = [];
-      const scan = (node: XmlNode): void => {
-        const owner = this.parents.get(node);
-        if (
-          node.uri === collection.owner.uri &&
-          node.name === collection.owner.name &&
-          owner?.uri === parent?.uri &&
-          owner?.name === parent?.name
-        )
-          for (const child of node.content)
-            if (
-              typeof child !== "string" &&
-              (child.uri !== collection.uri || !collection.names.includes(child.name)) &&
-              !collection.extra?.some(
-                (group) => child.uri === group.uri && group.names.includes(child.name),
-              )
-            )
-              targets.push(child);
-        for (const child of node.content) if (typeof child !== "string") scan(child);
-      };
-      for (const root of this.roots.values())
-        if (!seen.has(root)) {
-          seen.add(root);
-          scan(root);
-        }
-      if (targets.length) {
-        for (const node of targets)
-          if (!this.isDetached(node) && !this.recoverSource({ node }, error)) return false;
-        return true;
-      }
+    const suppressed = this.suppressed.size;
+    const rule = info.node.part === this.main ? this.rule(info) : undefined;
+    const batch = rule && this.apply(rule, [item], error);
+    if (!batch) {
+      if (!this.recoverSource(info, error)) return false;
+      if (this.suppressed.size !== suppressed) throw new RestartWordImport("part");
+      this.order.set(this.pending.at(-1)!, ++this.nextGroup);
+    } else this.learnedRules.set(rule.key, rule);
+    this.checkRanges(item, this.blockStart);
+    return true;
+  }
+
+  recover(error: unknown): boolean {
+    // Retries here are exclusively metadata preflight or the legacy fallback.
+    if (this.local && this.bodyOrdinals.size) return false;
+    const info = unsupportedSource(error);
+    if (!info) return false;
+    const rule = this.rule(info);
+    if (rule) {
+      const seen = this.batched.get(rule.key) ?? new WeakSet<XmlNode>();
+      this.batched.set(rule.key, seen);
+      const roots = [...this.roots.values()].filter(root => !seen.has(root));
+      for (const root of roots) seen.add(root);
+      if (this.apply(rule, roots, error)) return true;
     }
     return this.recoverSource(info, error);
+  }
+
+  private apply(rule: RecoveryRule, roots: XmlNode[], error: unknown): boolean {
+    const targets: UnsupportedXmlSource[] = [];
+    const scan = (node: XmlNode): void => {
+      rule.collect(node, this.parents.get(node), targets);
+      if (!this.body(node)) for (const child of node.content) if (typeof child !== "string") scan(child);
+    };
+    for (const root of roots) scan(root);
+    if (!targets.length) return false;
+    for (const target of targets) {
+      if (this.isDetached(target.node)) continue;
+      if (!this.recoverSource(target, error)) return false;
+      if (this.localNodes) this.order.set(this.pending.at(-1)!, rule.group);
+    }
+    return true;
+  }
+
+  private rule(info: UnsupportedXmlSource): RecoveryRule | undefined {
+    const owner = info.collection?.owner ?? info.node;
+    if (info.collection && (owner.uri !== W || !propertyRoots.has(owner.name))) return;
+    const collection = info.collection && {
+      uri: info.collection.uri, names: info.collection.names, extra: info.collection.extra,
+    };
+    const { uri, name } = owner, parent = this.parents.get(owner);
+    const parentUri = parent?.uri, parentName = parent?.name, attribute = info.attribute;
+    const alternate = uri === MC && name === "AlternateContent";
+    if (!attribute && !collection && !info.elementType && !unknownAlternative(info.node)) return;
+    const key = [uri, name, parentUri, parentName, attribute, collection?.uri, ...(collection?.names ?? []),
+      ...(collection?.extra?.flatMap(group => [group.uri, ...group.names]) ?? [])].join("\n");
+    return {
+      // Whole-body compatibility expansion used to precede any paragraph errors.
+      key, group: alternate && parentName === "body" ? 1 : ++this.nextGroup,
+      collect(node, owner, result) {
+        if (node.uri !== uri || node.name !== name || owner?.uri !== parentUri || owner?.name !== parentName) return;
+        if (collection) {
+          for (const child of node.content)
+            if (typeof child !== "string" && (child.uri !== collection.uri || !collection.names.includes(child.name)) &&
+                !collection.extra?.some(group => child.uri === group.uri && group.names.includes(child.name)))
+              result.push({ node: child });
+        } else if (attribute) {
+          if (node.attrs.has(attribute)) result.push({ node, attribute });
+        } else if (!alternate || unknownAlternative(node)) result.push({ node });
+      },
+    };
   }
   private isDetached(node: XmlNode): boolean {
     for (let current: XmlNode | undefined = node; current; current = this.parents.get(current))
@@ -552,7 +635,7 @@ export class DocxNativeImport {
       parent.uri === W &&
       !["body", "tc", "sdtContent", "hdr", "ftr", "comment"].includes(parent.name);
     // A larger indivisible object absorbs properties already recovered inside it.
-    for (let index = this.pending.length - 1; index >= 0; index--) {
+    for (let index = this.pending.length - 1; index >= (this.localNodes ? this.blockStart : 0); index--) {
       const previous = this.pending[index]!;
       let inside = false;
       for (let current = previous.owner; current; current = this.parents.get(current))
@@ -600,6 +683,18 @@ export class DocxNativeImport {
     manifest: ContentDocumentManifest,
     word: WordMetadata,
   ): void {
+    if (this.order.size) {
+      // Batch order is observable in native IDs. Keep equivalent rules together,
+      // then emit range markers in their final source order.
+      const rank = (item: Pending) => item.rangeBoundary ? Infinity : this.order.get(item) ?? 0;
+      this.pending.sort((a, b) => rank(a) - rank(b));
+      this.serial = 0;
+      for (const item of this.pending) {
+        item.id = "native-" + ++this.serial;
+        const attrs = this.markerAttributes.get(item);
+        if (attrs) attrs["data-word-native-object"] = item.id;
+      }
+    }
     // Settings outside the editable model still belong to the native package.
     // Capture them directly once, rather than requiring one recovery pass per
     // harmless producer preference or compatibility flag.
@@ -784,7 +879,7 @@ export class DocxNativeImport {
         (manifest.assets.length + 1) +
         (/(?:\/|\+)xml(?:;|$)/i.test(mime) ? ".xml" : ".bin");
       files.set(path, bytes);
-      manifest.assets.push(createAssetDescriptor(path, mime, bytes));
+      manifest.assets.push(createTreeAssetDescriptor(path, mime, bytes));
       return path;
     };
     const relationships = (sourcePart: string): void => {
@@ -1094,7 +1189,7 @@ export class DocxNativeImport {
         }),
       );
       files.set(fragmentAssetPath, bytes);
-      manifest.assets.push(createAssetDescriptor(fragmentAssetPath, "application/json", bytes));
+      manifest.assets.push(createTreeAssetDescriptor(fragmentAssetPath, "application/json", bytes));
     }
     for (const rel of this.original.relationships(this.main).values()) {
       const short = rel.type.slice(rel.type.lastIndexOf("/") + 1);

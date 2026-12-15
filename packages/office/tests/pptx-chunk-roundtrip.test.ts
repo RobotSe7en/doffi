@@ -212,14 +212,14 @@ it("exports with one model open, no implicit reimport and no second round of med
     const target = empty(), source = new Uint8Array(readFileSync(new URL("07-images.pptx", directory)));
     await importPptxToChunkedPackage(source, target, { documentId: "pptx-v3" });
     const importer = await import("../src/pptx-import.js"), core = await import("@doffi/core"), digest = await import("../../core/dist/document/assets.js");
-    const imported = vi.spyOn(importer, "importPptx"), opened = vi.spyOn(core, "openDocument"), sha = vi.spyOn(digest, "assetDigest");
+    const imported = vi.spyOn(importer, "importPptxFromOpc"), opened = vi.spyOn(core, "openContentModelFromCas"), sha = vi.spyOn(digest, "assetDigest");
     try {
         const output = await exportChunkedPackageToPptx(target);
         expect(imported).not.toHaveBeenCalled(); expect(opened).toHaveBeenCalledTimes(1);
-        const defaultDigests = sha.mock.calls.length;
+        expect(sha).not.toHaveBeenCalled();
         imported.mockClear(); opened.mockClear(); sha.mockClear();
         const checked = await exportChunkedPackageToPptx(target, { verifyReopen: true });
-        expect(imported).toHaveBeenCalledTimes(1); expect(opened).toHaveBeenCalledTimes(3); expect(sha.mock.calls.length).toBeGreaterThan(defaultDigests);
+        expect(imported).toHaveBeenCalledTimes(1); expect(opened).toHaveBeenCalledTimes(1); expect(sha).toHaveBeenCalledTimes(imported.mock.results[0]!.value.snapshot().manifest.assets.length);
         const reopened = openDocument(importPptx(output.bytes, { documentId: "reopened" }), { kind: "presentation" });
         expect(reopened.snapshot().metadata.presentation!.slides.length).toBeGreaterThan(0); expect(checked.bytes.length).toBeGreaterThan(0);
     } finally { vi.restoreAllMocks(); }

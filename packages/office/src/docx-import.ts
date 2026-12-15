@@ -24,7 +24,7 @@ import { readWordControl } from "./docx-control.js";
 import { readNoteOptions } from "./docx-note-options.js";
 import { M, readWordMath } from "./docx-math.js";
 import { importWordDrawing, WPS, WPG } from "./docx-drawing-import.js";
-import { createAssetDescriptor, wordScriptRole, DocumentError, openDocument } from "@doffi/core";
+import { createTreeAssetDescriptor, wordScriptRole, DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
 import type {
   ContentDocumentManifest,
   ContentDocumentMetadata,
@@ -37,7 +37,7 @@ import type {
 } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
 import { encodeUtf8 } from "./ooxml/codecs.js";
-import { openOpc } from "./ooxml/package.js";
+import { openOpc, openOpcFiles } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
 import {
   DocxStyles,
@@ -64,11 +64,12 @@ import {
   on,
   text,
   unsupported,
+  unsupportedSource,
   unsupportedType,
 } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 
-import { DocxNativeImport } from "./docx-native-import.js";
+import { DocxNativeImport, RestartWordImport } from "./docx-native-import.js";
 
 export interface DocxImportOptions extends DocumentZipOptions {
   readonly unsupportedContent?: "preserve" | "reject";
@@ -139,6 +140,9 @@ const emptyWord = (): WordMetadata => ({
   revisions: [],
   tables: [],
 });
+
+const blockArrays = ["stories", "hyperlinks", "bookmarks", "fields", "tabs", "revisions", "tables",
+  "controls", "equations", "notes", "noteReferences", "drawings", "conditionalFormats", "moves"] as const;
 
 class Importer {
   private serial = 0;
@@ -301,7 +305,7 @@ class Importer {
     let cssClass = this.tableContextClasses.get(block);
     if (!cssClass) {
       cssClass = "wt-c" + ++this.tableContextSerial;
-      this.tableContextClasses.set(block, cssClass);
+      this.write(this.tableContextClasses, block, cssClass);
       this.styles.addIndependentRule(("." + cssClass).repeat(5), css);
     }
     info.styleContexts ??= [];
@@ -447,6 +451,7 @@ class Importer {
       const comment = this.comments.get(id);
       if (!comment)
         throw new DocumentError("InvalidDocument", "A comment range refers to a missing comment.");
+      this.trackComment(comment);
       const previous = comment.ranges[comment.ranges.length - 1];
       const extend = previous?.nodeId === this.id(node) && previous.to === from;
       // Six bytes per UTF-16 unit bounds JSON escaping and UTF-8. The fixed
@@ -484,9 +489,88 @@ class Importer {
     this.word.stories.push({ storyId, kind, rootNodeId: this.id(root) });
     return root;
   }
-  private compat(node: XmlNode): XmlNode[] {
+  private undo: (() => void)[] | undefined;
+  private changedComments: Set<CommentState> | undefined;
+
+  private write<T>(map: Map<string, T>, key: string, value: T): void {
+    if (this.undo) {
+      const previous = map.get(key);
+      this.undo.push(() => previous === undefined ? map.delete(key) : map.set(key, previous));
+    }
+    map.set(key, value);
+  }
+
+  private trackComment(comment: CommentState): void {
+    if (!this.undo || this.changedComments?.has(comment)) return;
+    (this.changedComments ??= new Set()).add(comment);
+    const { point, ranges } = comment, length = ranges.length;
+    const last = ranges.at(-1), tail = last && { to: last.to, quote: last.quote };
+    this.undo.push(() => {
+      ranges.length = length;
+      if (last && tail) Object.assign(last, tail);
+      if (point === undefined) delete comment.point;
+      else comment.point = point;
+    });
+  }
+
+  /** Save lengths and open ranges only. Maps journal writes, so a long document
+   * never copies its accumulated assets, styles or closed definitions per block. */
+  private checkpoint(): () => void {
+    const { serial, generatedNodes, generatedBytes, commentRangeCount, commentRangeBytes,
+      fieldResultCount, fieldResultBytes, tableContextSerial, pendingNoteCustomMark,
+      activeTable, currentRun, paragraphRunClasses, tableAvailable } = this;
+    const lengths = blockArrays.map(key => this.word[key]?.length);
+    const auxiliary = this.auxiliary.length, assets = this.assets.length,
+      sections = this.sections.length, connections = this.drawingConnections.length;
+    const reference = this.word.noteReferences?.at(-1), mark = reference?.customMark;
+    const fields = this.fieldStack.map(({ definition, result }) => ({
+      definition, result, instruction: definition.instruction, end: definition.endNodeId,
+      results: definition.resultNodeIds?.length, nested: definition.instructionFields?.length,
+    }));
+    const comments = new Set(this.activeComments), starts = new Map(this.bookmarkStarts);
+    const moves = this.moves.snapshot(), styles = this.styles.checkpoint(), native = this.native!.checkpoint();
+    const undo: (() => void)[] = this.undo = [];
+    this.changedComments = undefined;
+    return () => {
+      Object.assign(this, { serial, generatedNodes, generatedBytes, commentRangeCount, commentRangeBytes,
+        fieldResultCount, fieldResultBytes, tableContextSerial, pendingNoteCustomMark,
+        activeTable, currentRun, paragraphRunClasses, tableAvailable });
+      blockArrays.forEach((key, i) => {
+        const length = lengths[i];
+        if (length === undefined) delete this.word[key];
+        else this.word[key]!.length = length;
+      });
+      this.auxiliary.length = auxiliary;
+      this.assets.length = assets;
+      this.sections.length = sections;
+      this.drawingConnections.length = connections;
+      if (reference) {
+        if (mark === undefined) delete reference.customMark;
+        else reference.customMark = mark;
+      }
+      this.fieldStack = fields.map(({ definition, result, instruction, end, results, nested }) => {
+        definition.instruction = instruction;
+        if (end === undefined) delete definition.endNodeId;
+        else definition.endNodeId = end;
+        if (results === undefined) delete definition.resultNodeIds;
+        else definition.resultNodeIds!.length = results;
+        if (nested === undefined) delete definition.instructionFields;
+        else definition.instructionFields!.length = nested;
+        return { definition, result };
+      });
+      this.activeComments = comments;
+      this.bookmarkStarts = starts;
+      this.moves.restore(moves);
+      for (let i = undo.length - 1; i >= 0; --i) undo[i]!();
+      this.undo = undefined;
+      styles();
+      native();
+    };
+  }
+
+  private compat(node: XmlNode, items = node.content, inspectSections = false): XmlNode[] {
     const result: XmlNode[] = [];
-    for (const item of node.content) {
+    for (const item of items) {
       if (typeof item === "string") {
         if (item.trim()) fail(node, "Unexpected OOXML text.");
         continue;
@@ -502,11 +586,13 @@ class Importer {
               .filter(Boolean)
               .some((prefix) => !supported.has(choice.namespaces[prefix] ?? "")),
           )
-        )
+        ) {
+          if (inspectSections) continue;
           unsupported(
             item,
             "The native compatibility choices are preserved together with their cached fallback.",
           );
+        }
         const branch =
           elements(item, "Choice", MC).find((choice) =>
             (attr(choice, "Requires", "") ?? "")
@@ -514,13 +600,14 @@ class Importer {
               .filter(Boolean)
               .every((prefix) => supported.has(choice.namespaces[prefix] ?? "")),
           ) ?? child(item, "Fallback", MC);
+        if (!branch && inspectSections) continue;
         if (!branch) unsupported(item, "No supported compatibility alternative is available.");
-        result.push(...this.compat(branch));
+        result.push(...this.compat(branch, branch.content, inspectSections));
       } else result.push(item);
     }
     return result;
   }
-  import(): { model: ContentDocumentModel; report: DocxImportReport } {
+  import(directTree: boolean): { model: ContentDocumentModel; report: DocxImportReport } {
     const source = this.opc.read(this.main);
     this.native?.bind(source, this.root.attrs);
     if (source.uri !== W || source.name !== "document")
@@ -561,42 +648,94 @@ class Importer {
       const item = this.section(properties, section);
       this.sections.push(item);
     };
-    const bodyItems = this.compat(body),
-      sectionProperties: (XmlNode | undefined)[] = [];
+    const local = this.native?.local;
+    const items = local ? body.content : this.compat(body);
+    const propertiesOf = (item: XmlNode) => item.uri !== W ? undefined :
+      item.name === "sectPr" ? item : item.name === "p" ? child(child(item, "pPr"), "sectPr") : undefined;
+    // Look ahead only for section widths and referenced stories. A top-level
+    // alternate that requires preservation belongs to its own block retry.
+    const sectionSources: XmlNode[] = [];
+    const nextSection = new Map<XmlNode, XmlNode>();
+    const alternatives = new Map<XmlNode, XmlNode[]>();
     let upcoming: XmlNode | undefined;
-    for (let index = bodyItems.length - 1; index >= 0; index--) {
-      const item = bodyItems[index]!;
-      const properties =
-        item.name === "sectPr"
-          ? item
-          : item.name === "p"
-            ? child(child(item, "pPr"), "sectPr")
-            : undefined;
-      if (properties) upcoming = properties;
-      sectionProperties[index] = upcoming;
+    const inspect = (item: XmlNode) => {
+      const properties = propertiesOf(item);
+      if (properties) {
+        upcoming = properties;
+        sectionSources.push(properties);
+      }
+      if (upcoming) nextSection.set(item, upcoming);
+    };
+    for (let i = items.length - 1; i >= 0; --i) {
+      const item = items[i]!;
+      if (typeof item === "string") continue;
+      if (local && item.uri === MC && item.name === "AlternateContent") {
+        const parts = this.compat(body, [item], true);
+        if (upcoming) nextSection.set(item, upcoming);
+        for (let j = parts.length - 1; j >= 0; --j) inspect(parts[j]!);
+        if (parts.length) alternatives.set(item, parts);
+      } else inspect(item);
     }
-    for (const [index, item] of bodyItems.entries()) {
-      this.tableAvailable = wordSectionTableWidth(
-        sectionProperties[index],
-        this.sections.at(-1)?.pageSetup,
-      );
+    if (local && sectionSources.length) {
+      // Recover the small stories before starting the body. Discard provisional
+      // IDs so the real section still allocates them at the original source offset.
+      const rollback = this.checkpoint();
+      for (const properties of sectionSources.reverse()) {
+        this.storyReferences(properties);
+        this.storyReferences(child(child(properties, "sectPrChange"), "sectPr"));
+      }
+      rollback();
+    }
+    const map = (item: XmlNode, properties: XmlNode | undefined) => {
+      this.tableAvailable = wordSectionTableWidth(properties, this.sections.at(-1)?.pageSetup);
       if (item.uri === W && item.name === "sectPr") {
         if (settings) fail(item, "A body has repeated section properties.");
         settings = item;
-        continue;
+        addSection(settings);
+        return;
       }
       if (settings) fail(item, "Body content follows final section properties.");
-      const blocks = this.blocks([item]);
-      section.children.push(...blocks);
-      const properties =
-        item.uri === W && item.name === "p" ? child(child(item, "pPr"), "sectPr") : undefined;
-      if (properties) {
-        addSection(properties);
+      section.children.push(...this.blocks([item]));
+      const own = propertiesOf(item);
+      if (own) {
+        addSection(own);
         section = this.make("section");
         mainStory.children.push(section);
       }
+    };
+    for (let index = 0; index < items.length; index++) {
+      const item = items[index]!;
+      if (typeof item === "string") {
+        if (item.trim()) fail(body, "Unexpected OOXML text.");
+        continue;
+      }
+      if (!local) { map(item, nextSection.get(item)); continue; }
+      this.native!.startBlock(body, item);
+      const before = section, length = before.children.length, stories = mainStory.children.length;
+      const previousSettings: XmlNode | undefined = settings;
+      for (;;) {
+        const current = items[index] as XmlNode, rollback = this.checkpoint();
+        try {
+          const parts = alternatives.get(current) ?? this.compat(body, [current]);
+          for (const part of parts) map(part, nextSection.get(part) ?? nextSection.get(item));
+          break;
+        } catch (error) {
+          if (!unsupportedSource(error)) throw error;
+          rollback();
+          section = before;
+          section.children.length = length;
+          mainStory.children.length = stories;
+          settings = previousSettings;
+          alternatives.delete(item);
+          if (!this.native!.recoverBlock(current, error)) throw error;
+        }
+      }
+      this.undo = undefined;
+      this.changedComments = undefined;
+      this.styles.commit();
+      this.native!.endBlock();
     }
-    addSection(settings);
+    if (!settings) addSection(undefined);
     if (
       this.fieldStack.length ||
       this.activeComments.size ||
@@ -604,7 +743,12 @@ class Importer {
       this.moves.pending
     )
       fail(source, "A field, comment range or bookmark is not closed.");
-    this.resolveDrawingConnections();
+    try {
+      this.resolveDrawingConnections();
+    } catch (error) {
+      if (local && unsupportedSource(error)) throw new RestartWordImport("connector");
+      throw error;
+    }
     this.root.children.push(mainStory, ...this.auxiliary);
     const annotations = wordCommentAnnotations(this.comments, this.word, this.documentId);
     const metadata: ContentDocumentMetadata = {
@@ -667,6 +811,18 @@ class Importer {
       this.styles.stylesheet();
     mainStory.attrs.class = "word-main";
 
+    const model = directTree
+      ? openContentModelFromTree({ manifest, root: this.root, metadata, annotations, styles: [css], assets: this.files },
+          { kind: "document", limits: this.opc.limits })
+      : this.packageModel(manifest, metadata, annotations, css);
+    this.files.clear();
+    const preserved = (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
+      ({ nativeId, nodeId, kind, label }) =>
+        Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
+    );
+    return { model, report: Object.freeze({ documentId: manifest.documentId, preserved: Object.freeze(preserved) }) };
+  }
+  private packageModel(manifest: ContentDocumentManifest, metadata: ContentDocumentMetadata, annotations: unknown, css: string): ContentDocumentModel {
     this.put("manifest.json", JSON.stringify(manifest));
     this.put("metadata.json", JSON.stringify(metadata));
     this.put("annotations.json", JSON.stringify(annotations));
@@ -679,16 +835,10 @@ class Importer {
         serialize(this.root) +
         "</body></html>",
     );
-    const model = openDocument(this.files, { kind: "document", limits: this.opc.limits });
-    this.files.clear();
-    const preserved = (model.snapshot().metadata.word?.nativeContent?.fragments ?? []).map(
-      ({ nativeId, nodeId, kind, label }) =>
-        Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }),
-    );
-    return { model, report: Object.freeze({ documentId: manifest.documentId, preserved: Object.freeze(preserved) }) };
+    return openDocument(this.files, { kind: "document", limits: this.opc.limits });
   }
   private put(path: string, value: string): void {
-    this.files.set(path, encodeUtf8(value));
+    this.write(this.files, path, encodeUtf8(value));
   }
   private registerImage(part: string, source: XmlNode): string {
     let path = this.assetSources.get(part);
@@ -704,9 +854,9 @@ class Importer {
     path = "assets/image-" + (this.assets.length + 1) + "." + extensions[mime];
     const bytes = this.opc.files.get(part);
     if (!bytes) fail(source, "An embedded image resource is missing.");
-    this.files.set(path, new Uint8Array(bytes));
-    this.assets.push(createAssetDescriptor(path, mime, bytes));
-    this.assetSources.set(part, path);
+    this.write(this.files, path, bytes);
+    this.assets.push(createTreeAssetDescriptor(path, mime, bytes));
+    this.write(this.assetSources, part, path);
     return path;
   }
   private blocks(
@@ -929,7 +1079,7 @@ class Importer {
           covered.add(id!);
         } else if (kind === "commentRangeEnd") {
           if (!active.delete(id!)) fail(node, "A native comment range end has no start.");
-        } else comment.point = this.id(object);
+        } else { this.trackComment(comment); comment.point = this.id(object); }
       }
       const children =
         node.uri === MC && node.name === "AlternateContent"
@@ -1346,6 +1496,7 @@ class Importer {
         if (!state) fail(source, "A comment reference is invalid.");
         const marker = this.make("span");
         parent.children.push(marker);
+        this.trackComment(state);
         state.point = this.id(marker);
         break;
       }
@@ -1478,22 +1629,7 @@ class Importer {
         if (value !== undefined) setup.margins[side] = number(value, margins) / 20;
       }
     }
-    const headers = { ...previous?.headers };
-    const footers = { ...previous?.footers };
-    for (const [name, kind, refs] of [
-      ["headerReference", "header", headers],
-      ["footerReference", "footer", footers],
-    ] as const) {
-      for (const ref of elements(source, name)) {
-        const type = attr(ref, "type") ?? "default";
-        if (!["default", "first", "even"].includes(type))
-          fail(ref, "A header or footer reference has an invalid type.");
-        const relation = this.opc.relationships(this.main).get(attr(ref, "id", R) ?? "");
-        if (!relation || relation.external || !relation.type.endsWith("/" + kind))
-          fail(ref, "A header or footer relationship is invalid.");
-        refs[type as "default" | "first" | "even"] = this.readStory(relation.target, kind);
-      }
-    }
+    const { headers, footers } = this.storyReferences(source, previous);
     const breakType = attr(child(source, "type"), "val") ?? "nextPage";
     if (!["continuous", "nextPage", "nextColumn", "evenPage", "oddPage"].includes(breakType))
       unsupported(source!, "A section break type is not supported.");
@@ -1638,6 +1774,26 @@ class Importer {
     }
     return definition;
   }
+  private storyReferences(source: XmlNode | undefined, previous?: DocumentSection) {
+    const headers = { ...previous?.headers };
+    const footers = { ...previous?.footers };
+    for (const [name, kind, refs] of [
+      ["headerReference", "header", headers],
+      ["footerReference", "footer", footers],
+    ] as const) {
+      for (const ref of elements(source, name)) {
+        const type = attr(ref, "type") ?? "default";
+        if (!["default", "first", "even"].includes(type))
+          fail(ref, "A header or footer reference has an invalid type.");
+        const relation = this.opc.relationships(this.main).get(attr(ref, "id", R) ?? "");
+        if (!relation || relation.external || !relation.type.endsWith("/" + kind))
+          fail(ref, "A header or footer relationship is invalid.");
+        refs[type as "default" | "first" | "even"] = this.readStory(relation.target, kind);
+      }
+    }
+    return { headers, footers };
+  }
+
   private readStory(part: string, kind: "header" | "footer"): string {
     const cached = this.loadedStories.get(part);
     if (cached) return cached;
@@ -1645,7 +1801,7 @@ class Importer {
     if (source.uri !== W || source.name !== (kind === "header" ? "hdr" : "ftr"))
       fail(source, "An auxiliary story has the wrong root.");
     const storyId = kind + "-" + this.loadedStories.size;
-    this.loadedStories.set(part, storyId);
+    this.write(this.loadedStories, part, storyId);
     const root = this.story(kind, storyId);
     root.attrs.class = "word-main";
     this.native?.bind(source, root.attrs);
@@ -1898,9 +2054,9 @@ class Importer {
         path = "assets/chart-" + (this.assets.length + 1) + "." + ext;
         const bytes = this.opc.files.get(part);
         if (!bytes) fail(source, "A chart resource is missing.");
-        this.files.set(path, new Uint8Array(bytes));
-        this.assets.push(createAssetDescriptor(path, mime, bytes));
-        this.assetSources.set(part, path);
+        this.write(this.files, path, bytes);
+        this.assets.push(createTreeAssetDescriptor(path, mime, bytes));
+        this.write(this.assetSources, part, path);
         return path;
       },
       image: (part, source) => this.registerImage(part, source),
@@ -1921,10 +2077,10 @@ class Importer {
         if (source.uri === WP) {
           const previous = this.drawingNativeIds.get(key);
           if (previous && previous !== id) fail(source, "A drawing frame identity is repeated.");
-          this.drawingNativeIds.set(key, id);
+          this.write(this.drawingNativeIds, key, id);
         } else if (nativeId !== "0") {
           const previous = this.drawingAliases.get(key);
-          this.drawingAliases.set(key, previous === undefined || previous === id ? id : null);
+          this.write(this.drawingAliases, key, previous === undefined || previous === id ? id : null);
         }
       },
       connector: (source, nodeId, start, end, local) =>
@@ -2356,6 +2512,7 @@ class Importer {
 export function importDocxModel(
   bytes: Uint8Array,
   options: DocxImportOptions,
+  directTree = false,
 ): { model: ContentDocumentModel; report: DocxImportReport } {
   if (!options || typeof options.documentId !== "string" || !options.documentId)
     throw new DocumentError(
@@ -2376,17 +2533,28 @@ export function importDocxModel(
   )
     throw new DocumentError("InvalidDocument", "Unknown DOCX unsupported-content policy.");
   try {
+    if (directTree && options.kind !== undefined && options.kind !== "document")
+      throw new DocumentError("UnsupportedFormat", "Document kind does not match the expected format.");
     if (options.unsupportedContent === "reject")
-      return new Importer(opc, main, options.documentId).import();
-    const native = new DocxNativeImport(opc, main),
-      view = native.initialize();
-    for (;;) {
-      native.beginAttempt();
-      try {
-        return new Importer(view, main, options.documentId, native).import();
-      } catch (error) {
-        if (!native.recover(error)) throw error;
+      return new Importer(opc, main, options.documentId).import(directTree);
+    const attempt = (source: OpcPackage, local: boolean) => {
+      const native = new DocxNativeImport(source, main, local), view = native.initialize();
+      for (;;) {
+        native.beginAttempt();
+        try {
+          return new Importer(view, main, options.documentId, native).import(directTree);
+        } catch (error) {
+          if (!native.recover(error)) throw error;
+        }
       }
+    };
+    try {
+      return attempt(opc, true);
+    } catch (error) {
+      if (!(error instanceof RestartWordImport)) throw error;
+      // Fresh XML cache, same bounded ZIP bytes. Only cross-block dependencies
+      // can enter the original whole-document recovery loop.
+      return attempt(openOpcFiles(opc.files, options), false);
     }
   } catch (error) {
     if (error instanceof DocumentError) throw error;

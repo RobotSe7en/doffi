@@ -30,7 +30,13 @@ function cloneXmlNode(node: XmlNode): XmlNode {
 export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocumentModel, fragments: readonly Fragment[], options: PptxExportOptions): Uint8Array {
     if (!fragments.length)
         return bytes;
-    const p = model.snapshot().metadata.presentation!, files = new Map(readDocumentZip(bytes, options)), limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits }, budget = { nodes: 0 }, parsed = new Map<string, XmlNode>(), owners = new Map<string, Surface>(), definitions = new Map<string, Surface>();
+    const files = new Map(readDocumentZip(bytes, options));
+    replayPptxNativeResidualsInParts(files, model, fragments, options);
+    return writeOpcZip(files, options);
+}
+export function replayPptxNativeResidualsInParts(files: Map<string, Uint8Array>, model: ContentDocumentModel, fragments: readonly Fragment[], options: PptxExportOptions): void {
+    if (!fragments.length) return;
+    const p = model.snapshot().metadata.presentation!, limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits }, budget = { nodes: 0 }, parsed = new Map<string, XmlNode>(), owners = new Map<string, Surface>(), definitions = new Map<string, Surface>();
     const read = (part: string): XmlNode => { let node = parsed.get(part); if (!node) {
         const bytes = files.get(part);
         if (!bytes)
@@ -39,12 +45,13 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
         parsed.set(part, node);
     } return node; };
     const node = (source: string): XmlNode => xml(encoder.encode(source), "v3-fragment.xml", limits, budget);
+    const byId = new Map(p.objects.map(o => [o.nodeId, o]));
     const surface = (rootId: string, definitionId: string, part: string, themeId: string): void => {
         let next = 1;
         const native = new Map<string, number>(), objects = new Map<string, number>();
         const ids: string[] = [];
         const visit = (id: string): void => { const source = model.getNode(id); if (!source)
-            return; ids.push(id); const object = p.objects.find(o => o.nodeId === id); if (object) {
+            return; ids.push(id); const object = byId.get(id); if (object) {
             objects.set(id, ++next);
             if (object.nativeId)
                 native.set(object.nativeId, next);
@@ -244,5 +251,4 @@ export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocum
     }
     for (const [part, root] of parsed)
         files.set(part, encoder.encode(serializeXml(root)));
-    return writeOpcZip(files, options);
 }

@@ -1,12 +1,14 @@
 import { withNativeLimits } from "./native-limits.js";
-import { attachPptxMedia, detachPptxMedia, mediaOwner } from "./pptx-v3/media-codec.js";
+import { attachPptxMediaInParts, detachPptxMediaFromOpc, mediaOwner } from "./pptx-v3/media-codec.js";
 import { encodeUtf8, decodeUtf8 } from "./ooxml/codecs.js";
-import { replayPptxNativeResiduals } from "./pptx-v3/native-residual.js";
-import { assemblePresentationPackage, createDocumentKernel, createPresentationChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openDocument, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
+import { replayPptxNativeResidualsInParts } from "./pptx-v3/native-residual.js";
+import { assemblePresentationPackage, createDocumentKernel, createPresentationChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openContentModelFromCas, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, PresentationCasReference, PresentationNativeResidual, SlideChunkView } from "@doffi/core";
-import { importPptx, importPptxModel } from "./pptx-import.js";
+import { openOpc } from "./ooxml/package.js";
+import { writeOpcZip } from "./document-zip.js";
+import { importPptxFromOpc, validatePptxOptions } from "./pptx-import.js";
 import type { PptxImportOptions } from "./pptx-import.js";
-import { exportPptx } from "./pptx-export.js";
+import { exportPptxParts } from "./pptx-export.js";
 import type { PptxExportOptions, PptxExportResult } from "./pptx-export.js";
 export interface PptxChunkImportResult {
     readonly manifest: ChunkManifest;
@@ -14,12 +16,14 @@ export interface PptxChunkImportResult {
 }
 /** Native OOXML mapping remains first-party and single-sourced. */
 export async function importPptxToChunkedPackage(bytes: Uint8Array, store: ChunkStore & AssetStreamProvider, options: PptxImportOptions): Promise<PptxChunkImportResult> {
+    validatePptxOptions(options);
     options = withNativeLimits("pptx", options);
-    const target = presentationStore(store), detached = detachPptxMedia(bytes, options), model = importPptxModel(detached.bytes, options), assets: Record<string, PresentationCasReference> = {}, dedup = new Map<string, {
+    const target = presentationStore(store), opc = openOpc(bytes, options);
+    const detached = detachPptxMediaFromOpc(opc, options), model = importPptxFromOpc(opc, options), assets: Record<string, PresentationCasReference> = {}, dedup = new Map<string, {
         readonly sha256: string;
         readonly byteLength: number;
     }>();
-    // importPptx/openDocument have validated every container before this CAS boundary.
+    // The native mapper and core have validated every container before this CAS boundary.
     for (const descriptor of model.snapshot().manifest.assets) {
         let asset = dedup.get(descriptor.sha256);
         if (!asset) {
@@ -34,7 +38,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
         assets[descriptor.path] = { ...asset, path: descriptor.path, mimeType: descriptor.mimeType };
     }
     const media = new Map<string, PresentationCasReference>(), uploaded = new WeakMap<Uint8Array, PresentationCasReference>();
-    for (const item of detached.media) {
+    for (const item of detached) {
         // Multiple slides may share the same OPC part. Transfer its buffer once.
         const owner = mediaOwner(model, item);
         let ref = uploaded.get(item.bytes);
@@ -90,38 +94,26 @@ export async function exportChunkedPackageToPptx(store: ChunkStore & AssetStream
             yield view;
         }
     }
-    type Fragment = Parameters<typeof replayPptxNativeResiduals>[2][number];
+    type Fragment = Parameters<typeof replayPptxNativeResidualsInParts>[2][number];
     const fragments: Fragment[] = [];
-    const files = new Map(await assemblePresentationPackage(manifest.documentId, sourceStyles, slides(), undefined, fragments)), declared = JSON.parse(decodeUtf8(files.get("manifest.json")!)) as {
-        assets: {
-            path: string;
-        }[];
-    }, cache = new Map<string, Uint8Array>();
-    for (const { path } of declared.assets) {
-        const ref = assets[path]!;
-        let bytes = cache.get(ref.sha256);
-        if (!bytes) {
-            bytes = await store.readRange(ref.sha256, 0, ref.byteLength);
-            if (bytes.length !== ref.byteLength)
-                throw new DocumentError("AssetUnavailable", "Presentation CAS media range is incomplete.");
-            cache.set(ref.sha256, bytes);
-        }
-        files.set(path, bytes);
-    }
+    const files = await assemblePresentationPackage(manifest.documentId, sourceStyles, slides(), undefined, fragments);
+    const original = await openContentModelFromCas(files, store, assets, { kind: "presentation", limits: options.limits! });
     for (const ref of residuals) {
         const data = await store.readRange(ref.sha256, 0, ref.byteLength);
         if (data.length !== ref.byteLength)
             throw new DocumentError("AssetUnavailable", "A native presentation fragment range is incomplete.");
         fragments.push({ feature: ref.feature as Exclude<Fragment["feature"], "emf-image">, ownerId: ref.ownerId, part: ref.part, xml: decodeUtf8(data) });
     }
-    const original = openDocument(files, { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
-    files.clear(); cache.clear();
-    const output = exportPptx(original, options);
-    const bytes = attachPptxMedia(replayPptxNativeResiduals(output.bytes, original, fragments, options), original, options);
+    const output = exportPptxParts(original, options);
+    replayPptxNativeResidualsInParts(output.files, original, fragments, options);
+    attachPptxMediaInParts(output.files, original, options);
+    const bytes = writeOpcZip(output.files, options);
     if (options.verifyReopen) {
-        const verificationOptions = { ...options, documentId: manifest.documentId, mode: "compatible" as const }, checked = detachPptxMedia(bytes, verificationOptions), reopened = openDocument(importPptx(checked.bytes, verificationOptions), { kind: "presentation", ...(options.limits ? { limits: options.limits } : {}) });
-        if (reopened.snapshot().metadata.presentation!.slides.length !== original.snapshot().metadata.presentation!.slides.length || checked.media.length !== original.snapshot().metadata.presentation!.objects.filter(object => original.getNode(object.nodeId)?.attributes["data-office-media-src"]).length)
+        const verificationOptions = { ...options, documentId: manifest.documentId, mode: "compatible" as const };
+        const opc = openOpc(bytes, verificationOptions), checked = detachPptxMediaFromOpc(opc, verificationOptions);
+        const reopened = importPptxFromOpc(opc, verificationOptions);
+        if (reopened.snapshot().metadata.presentation!.slides.length !== original.snapshot().metadata.presentation!.slides.length || checked.length !== original.snapshot().metadata.presentation!.objects.filter(object => original.getNode(object.nodeId)?.attributes["data-office-media-src"]).length)
             throw new DocumentError("InvalidDocument", "The native presentation failed its current-source reopen check.");
     }
-    return { ...output, bytes };
+    return { report: output.report, bytes };
 }

@@ -91,6 +91,7 @@ export interface ParsedHtml {
   textScope(nodeId: string, from: number, to: number): string | undefined;
   isContainer(nodeId: string): boolean;
   signature(nodeId: string): string | undefined;
+  readTree?: () => DefaultTreeAdapterTypes.Document;
   cloneTree?: (() => DefaultTreeAdapterTypes.Document) | undefined;
   cloneTreeWithIndex?: (() => {
     tree: DefaultTreeAdapterTypes.Document;
@@ -179,6 +180,7 @@ export function buildParsedHtmlFromTree(
   cssBudget: CssBudget,
   inlineCssCache?: WeakMap<Element, InlineCssEntry>,
   preSerializedHtml?: string,
+  normalizedSize?: { normalized: number; attributeBytes: (value: string) => number },
 ): ParsedHtml {
   const cssCache = inlineCssCache ?? new WeakMap<Element, InlineCssEntry>();
   let styleMutated = false;
@@ -279,7 +281,9 @@ export function buildParsedHtmlFromTree(
             nodes = cssBudget.nodes - before;
           }
           if (cached === undefined) inlineStyles.set(source, { css: attr.value, nodes });
-          cssCache.set(node, { source: attr.value, nodes });
+          if (inlineCssCache) cssCache.set(node, { source: attr.value, nodes });
+          if (normalizedSize && attr.value !== source)
+            normalizedSize.normalized += normalizedSize.attributeBytes(attr.value) - normalizedSize.attributeBytes(source);
           const countEntry = inlineCssStyles.get(attr.value);
           if (countEntry) countEntry.uses++;
           else inlineCssStyles.set(attr.value, { nodes, uses: 1 });
@@ -387,7 +391,7 @@ export function buildParsedHtmlFromTree(
     const id = attribute(source, "data-node-id");
     if (id !== undefined) index.get(id)!.element = clone;
   });
-  const serializedHtml = preSerializedHtml !== undefined && !styleMutated ? preSerializedHtml : serializeHtmlTree(tree);
+  let serializedHtml = preSerializedHtml !== undefined && !styleMutated ? preSerializedHtml : undefined;
   const stats: ParsedHtmlStats = Object.freeze({
     paragraphCount,
     paragraphMarkIds: Object.freeze(paragraphMarkIds),
@@ -407,7 +411,7 @@ export function buildParsedHtmlFromTree(
     if (live) return live;
     // Lazily rebuild the AST from already-validated canonical HTML when an
     // older history entry is revisited (e.g. undo/redo or captured model read).
-    const rebuiltTree = parseHtmlTree(serializedHtml, limits, supportedTags);
+    const rebuiltTree = parseHtmlTree(serializedHtml!, limits, supportedTags);
     const htmlEl = rebuiltTree.childNodes.find((n) => isElement(n) && n.tagName === "html") as Element;
     const bodyEl = htmlEl.childNodes.find((n) => isElement(n) && n.tagName === "body") as Element;
     const rootEl = bodyEl.childNodes.find(isElement)!;
@@ -486,7 +490,8 @@ export function buildParsedHtmlFromTree(
     return list;
   };
   return {
-    html: serializedHtml,
+    get html() { return serializedHtml ??= serializeHtmlTree(ensureLive().tree); },
+    readTree: () => ensureLive().tree,
     stats,
     inlineCssStyles,
     directText: (nodeId) =>
@@ -604,6 +609,7 @@ export function buildParsedHtmlFromTree(
       return { tree, index };
     },
     releaseTree: () => {
+      if (live) serializedHtml ??= serializeHtmlTree(live.tree);
       live = undefined;
     },
   };

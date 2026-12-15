@@ -34,8 +34,8 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
     for (const fragment of p.nativePreview ?? [])
         if (fragment.feature !== "emf-image" && !options.nativeResiduals?.some(ref => ref.feature === fragment.feature && ref.ownerId === fragment.ownerId && ref.part === fragment.part))
             throw new DocumentError("UnsupportedFeature", "Native XML must be externalized to CAS before slide planning; use the v3 native codec.");
-    const tree = contentSource(model)?.html.cloneTree?.() ?? parse(source.html), nodes = new Map<string, Tree.Element>();
-    if (stream) contentSource(model)?.html.releaseTree?.();
+    const borrowed = stream ? contentSource(model)?.html.readTree?.() : undefined;
+    const tree = borrowed ?? contentSource(model)?.html.cloneTree?.() ?? parse(source.html), nodes = new Map<string, Tree.Element>();
     const visit = (node: Tree.Node): void => { if (element(node) && nodeId(node))
         nodes.set(nodeId(node)!, node); if ("childNodes" in node)
         for (const child of node.childNodes)
@@ -166,7 +166,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
         nodes.clear();
         for (const [index, descriptor] of slides.entries()) {
             const snapshot = makeSnapshot(descriptor, index);
-            for (const root of work.get(descriptor.chunkId)!) root.childNodes.length = 0;
+            if (!borrowed) for (const root of work.get(descriptor.chunkId)!) root.childNodes.length = 0;
             work.delete(descriptor.chunkId);
             for (const [actor, seq] of Object.entries(snapshot.versionVector))
                 vector[actor] = Math.max(vector[actor] ?? 0, seq);

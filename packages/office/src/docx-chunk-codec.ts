@@ -1,6 +1,5 @@
 import { withNativeLimits } from "./native-limits.js";
-import { strFromU8 } from "fflate";
-import { assembleWordPackage, createDocumentKernel, createWordChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openDocument, projectWordChunk, readChunkPackage, readIndexedChunk, readWordStyles, setWordStyles, wordChunkAssetReferences, DocumentError } from "@doffi/core";
+import { assembleWordPackage, createDocumentKernel, createWordChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openContentModelFromCas, projectWordChunk, readChunkPackage, readIndexedChunk, readWordStyles, setWordStyles, wordChunkAssetReferences, DocumentError } from "@doffi/core";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, WordCasReference, WordChunkModelOptions, WordChunkView, WordPackageStore } from "@doffi/core";
 import { importDocxModel } from "./docx-import.js";
 import type { DocxImportOptions, DocxImportReport } from "./docx-import.js";
@@ -24,7 +23,7 @@ function writable(store: ChunkStore & AssetStreamProvider): WordPackageStore {
 /** Reuse the native importer once; partition its result, with no second OOXML mapper. */
 export async function importDocxToChunkedPackage(bytes: Uint8Array, store: ChunkStore & AssetStreamProvider, options: DocxChunkImportOptions): Promise<DocxChunkImportResult> {
   options = withNativeLimits("docx", options);
-  const target = writable(store), { blocksPerChunk, tableRowsPerChunk, ...nativeOptions } = options, { model, report } = importDocxModel(bytes, nativeOptions), assets: Record<string, WordCasReference> = {}, dedup = new Map<string, {
+  const target = writable(store), { blocksPerChunk, tableRowsPerChunk, ...nativeOptions } = options, { model, report } = importDocxModel(bytes, nativeOptions, true), assets: Record<string, WordCasReference> = {}, dedup = new Map<string, {
     sha256: string;
     byteLength: number;
   }>();
@@ -66,23 +65,7 @@ export async function exportChunkedPackageToDocx(store: ChunkStore & AssetStream
       yield view;
     }
   }
-  const files = new Map(await assembleWordPackage(manifest.documentId, styles, chunks(), new Map())), descriptors = JSON.parse(strFromU8(files.get("manifest.json")!)) as {
-    assets: {
-      path: string;
-    }[];
-  }, dedup = new Map<string, Uint8Array>();
-  for (const { path } of descriptors.assets) {
-    const ref = styles.word.assets[path]!;
-    let bytes = dedup.get(ref.sha256);
-    if (!bytes) {
-      bytes = await store.readRange(ref.sha256, 0, ref.byteLength);
-      if (bytes.length !== ref.byteLength)
-        throw new DocumentError("AssetUnavailable", "A Word resource range is incomplete.");
-      dedup.set(ref.sha256, bytes);
-    }
-    files.set(ref.path, bytes);
-  }
-  const model = openDocument(files, { kind: "document", ...(options.limits ? { limits: options.limits } : {}) });
-  files.clear(); dedup.clear();
+  const files = await assembleWordPackage(manifest.documentId, styles, chunks(), new Map());
+  const model = await openContentModelFromCas(files, store, styles.word.assets, { kind: "document", limits: options.limits! });
   return exportDocx(model, options);
 }

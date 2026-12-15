@@ -617,9 +617,26 @@ export class DocxStyles {
     this.addIndependentRule("." + name, values);
     return name;
   }
+  private ruleChanges: string[] | undefined;
+  checkpoint(): () => void {
+    const length = this.css.length, changes: string[] = this.ruleChanges = [];
+    return () => {
+      this.css.length = length;
+      for (const block of changes) {
+        const group = this.independentRules.get(block)!;
+        group.pop();
+        if (!group.length) this.independentRules.delete(block);
+      }
+      this.ruleChanges = undefined;
+    };
+  }
+  commit(): void {
+    this.ruleChanges = undefined;
+  }
   /** These selectors bind distinct source identities and have no shared cascade order. */
   addIndependentRule(selector: string, values: Css): void {
     const block = declarations(values);
+    this.ruleChanges?.push(block);
     const group = this.independentRules.get(block);
     if (group) group.push(selector);
     else this.independentRules.set(block, [selector]);

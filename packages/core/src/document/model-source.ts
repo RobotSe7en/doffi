@@ -25,3 +25,28 @@ export function contentModel(source: DocumentState): ContentDocumentModel {
   registerContentSource(model, () => source);
   return model;
 }
+
+export interface ContentTreeVisitor {
+  enter(tag: string, attributes: Readonly<Record<string, string>>): void;
+  text(value: string): void;
+  other(): void;
+  leave(): void;
+}
+
+/** Emits strings and detached attributes only. False requests the host-model fallback. */
+export function walkContentDocumentTree(model: ContentDocumentModel, visitor: ContentTreeVisitor): boolean {
+  const tree = contentSource(model)?.html.readTree?.();
+  if (!tree) return false;
+  function visit(node: import("parse5").DefaultTreeAdapterTypes.Node): void {
+    if ("childNodes" in node) {
+      const attrs: Record<string, string> = {};
+      if ("attrs" in node) for (const attr of node.attrs) attrs[attr.name] = attr.value;
+      visitor.enter("tagName" in node ? node.tagName : "#document", attrs);
+      for (const child of node.childNodes) visit(child);
+      visitor.leave();
+    } else if ("value" in node) visitor.text(node.value);
+    else visitor.other();
+  }
+  visit(tree);
+  return true;
+}

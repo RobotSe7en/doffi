@@ -137,15 +137,18 @@ it("validates only once on each native chunk import and retains public package b
   expect(Object.isFrozen(report)).toBe(true);
   expect(files).toEqual(importDocx(docx, { documentId }));
   expect(() => importPptx(pptx, { documentId, kind: "document" })).toThrow(/kind/);
-  const opened = vi.spyOn(core, "openDocument");
+  const opened = vi.spyOn(core, "openDocument"), direct = vi.spyOn(core, "openContentModelFromTree");
   try {
     const result = await importDocxToChunkedPackage(docx, empty("document"), { documentId });
     expect(result.report).toEqual(report);
-    expect(opened).toHaveBeenCalledTimes(1);
-    opened.mockClear();
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(direct.mock.results[0]!.value.serialize()).toEqual(files);
+    direct.mockClear();
     await importPptxToChunkedPackage(pptx, empty("presentation"), { documentId });
-    expect(opened).toHaveBeenCalledTimes(1);
-  } finally { opened.mockRestore(); }
+    expect(direct).toHaveBeenCalledTimes(1);
+    expect(opened).not.toHaveBeenCalled();
+    expect(direct.mock.results[0]!.value.serialize()).toEqual(importPptx(pptx, { documentId }));
+  } finally { opened.mockRestore(); direct.mockRestore(); }
 });
 
 async function compareAssembly(files: ReadonlyMap<string, Uint8Array>) {

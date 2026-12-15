@@ -1,4 +1,4 @@
-import { DocumentError, openDocument } from "@doffi/core";
+import { DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
 import type { ContentDocumentModel, ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
 import { openOpc } from "./ooxml/package.js";
@@ -80,7 +80,7 @@ class Importer {
     if (theme && context.opc.relationships(theme.part).size) unsupported(theme, "A preview-only handout theme cannot have package relationships.");
     return { master, ...(theme ? { theme } : {}) };
   }
-  import(): ContentDocumentModel {
+  import(directTree: boolean): ContentDocumentModel {
     const { context } = this, { opc, metadata } = context;
     const source = context.part(this.main, "presentationml.presentation.main", "presentation", P);
     if (value(source, "firstSlideNum") !== undefined) {
@@ -218,12 +218,15 @@ class Importer {
       context.retainPreview("handout-master", owner, handout.master, "Handout masters require compatible preview.");
       if (handout.theme) context.retainPreview("handout-theme", owner, handout.theme, "Handout themes require compatible preview.");
     }
-    const html = '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8"><title>' + escapeHtml(title) + '</title><link rel="stylesheet" href="styles.css"></head><body>' + serialize(root) + '</body></html>';
+    const html = directTree ? "" : '<!doctype html><html lang="' + escapeHtml(locale) + '"><head><meta charset="utf-8"><title>' + escapeHtml(title) + '</title><link rel="stylesheet" href="styles.css"></head><body>' + serialize(root) + '</body></html>';
     const manifest: ContentDocumentManifest = { format: "doffi", formatVersion: 1, documentId: this.options.documentId, kind: "presentation", revision: 0,
       entrypoint: "content.html", styles: ["styles.css"], metadata: "metadata.json", annotations: "annotations.json", assets: context.assets };
+    const css = "p{margin:0}" + context.css.join("\n");
+    if (directTree) return openContentModelFromTree({ manifest, root, metadata: documentMetadata,
+      annotations: context.annotations, styles: [css], assets: context.files }, this.options);
     context.files.set("manifest.json", encode(JSON.stringify(manifest))); context.files.set("content.html", encode(html));
     context.files.set("metadata.json", encode(JSON.stringify(documentMetadata))); context.files.set("annotations.json", encode(JSON.stringify(context.annotations)));
-    context.files.set("styles.css", encode("p{margin:0}" + context.css.join("\n")));
+    context.files.set("styles.css", encode(css));
     // Keep the host's expected-kind check. The manifest above is a presentation.
     const model = openDocument(context.files, this.options) as ContentDocumentModel;
     context.files.clear();
@@ -238,10 +241,24 @@ export function importPptx(bytes: Uint8Array, options: PptxImportOptions): Docum
 
 /** Internal validated source shared with native chunk import and reopen. */
 export function importPptxModel(bytes: Uint8Array, options: PptxImportOptions): ContentDocumentModel {
+  validatePptxOptions(options);
+  return importPptxFromOpc(openOpc(bytes, options), options, false);
+}
+
+export function validatePptxOptions(options: PptxImportOptions): void {
   if (!options || typeof options.documentId !== "string" || !options.documentId) throw new DocumentError("InvalidDocument", "PPTX import requires a document identity supplied by its host.");
   if (options.mode !== undefined && options.mode !== "strict" && options.mode !== "compatible") throw new DocumentError("InvalidOperation", "Unknown PPTX import mode.");
-  const opc = openOpc(bytes, options), main = new Context(opc).related("", "officeDocument", false);
+}
+
+export function pptxMain(opc: OpcPackage, options: PptxImportOptions): string {
+  validatePptxOptions(options);
+  const main = new Context(opc).related("", "officeDocument", false);
   if (!main || opc.contentType(main) !== "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml") throw new DocumentError("UnsupportedFormat", "The input is not a supported PPTX presentation.");
-  try { return new Importer(main, options, opc).import(); }
+  return main;
+}
+
+export function importPptxFromOpc(opc: OpcPackage, options: PptxImportOptions, directTree = true): ContentDocumentModel {
+  const main = pptxMain(opc, options);
+  try { return new Importer(main, options, opc).import(directTree); }
   catch (error) { if (error instanceof DocumentError) throw error; throw new DocumentError("InvalidDocument", "PPTX could not be mapped to the supported presentation model."); }
 }
