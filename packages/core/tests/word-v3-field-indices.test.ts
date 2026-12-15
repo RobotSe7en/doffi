@@ -84,7 +84,7 @@ describe("Word v3 derived field indices and atomic directories", () => {
       await session.ensureChunksLoaded(["s0.c1"]); await session.deleteText("target", 0, 1); expect(session.getStyles().word.bookmarkTargets).toEqual({});
       await session.undo(); expect(session.getStyles().word.bookmarkTargets).toEqual(expected); await session.redo(); expect(session.getStyles().word.bookmarkTargets).toEqual({}); await session.undo(); await session.flush();
       const stored = await store.readStyles(); expect(readWordStyles(stored.tokens, stored.themeCss).word.bookmarkTargets).toEqual(expected);
-      expect(() => readWordStyles({ ...stored.tokens, word: { format: "doffi-word-chunks", version: 1, data: { ...plan.styles.word, bookmarkTargets: { Target: { ...expected.Target, chunkId: "missing" } } } } } as any, stored.themeCss)).toThrow(/semantic/);
+      expect(() => readWordStyles({ ...stored.tokens, word: { format: "doffi-word-chunks", version: 2, data: { ...plan.styles.word, bookmarkTargets: { Target: { ...expected.Target, chunkId: "missing" } } } } } as any, stored.themeCss)).toThrow(/semantic/);
     } finally { await session.dispose(); }
   });
   it("retires cross-chunk cached paragraphs and nested fields atomically while preserving surrounding text", async () => {

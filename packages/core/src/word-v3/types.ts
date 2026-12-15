@@ -98,6 +98,8 @@ export interface WordSharedData {
   readonly sectionStarts?: readonly import("./section-runs.js").SectionStart[];
   readonly drawingDirectory?: readonly import("./drawing-directory.js").DrawingEntry[];
   readonly drawingDeltaChunks?: readonly string[];
+  readonly nodeChunkIndex: import("./node-chunk-index.js").WordNodeChunkIndex;
+  /** Lazily materialized compatibility view. Persist only nodeChunkIndex. */
   readonly nodeChunks: Readonly<Record<string, string>>;
   /** Sparse reference order, including the owner of references in cold chunks. */
   readonly noteTargets?: readonly {readonly chunkId:string; readonly nodeId:string; readonly noteId:string; readonly customMark?:string|undefined}[];

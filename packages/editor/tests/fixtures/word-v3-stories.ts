@@ -12,7 +12,7 @@ export async function wordV3StoryStore(): Promise<InMemoryChunkStore> {
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 });
   const chunks = [...plan.styles.word.chunks].sort((a, b) => (a.chunkId === "s0.c0" ? -1 : a.chunkId === "s1.c0" ? 1 : 0) - (b.chunkId === "s0.c0" ? -1 : b.chunkId === "s1.c0" ? 1 : 0));
   const store = new InMemoryChunkStore(plan.manifest);
-  await store.writeStyles({ ...plan.styles.tokens, word: { format: "doffi-word-chunks", version: 1, data: { ...plan.styles.word, chunks } as never } }, plan.styles.themeCss);
+  await store.writeStyles({ ...plan.styles.tokens, word: { format: "doffi-word-chunks", version: 2, data: { ...plan.styles.word, chunks } as never } }, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock)));
   return store;
 }

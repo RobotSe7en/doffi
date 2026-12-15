@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { WordFormattingMarks } from "./formatting-marks.js";
 import { DocumentError } from "@doffi/core";
 import { applyWordTheme, type WordDomData } from "./chunk-dom.js";
@@ -559,7 +560,7 @@ export class VirtualizedWordCanvas {
     this.element.scrollTop = Math.ceil(this.layout.scrollTopForPage(Math.min(pageIndex, this.layout.pageCount() - 1)) * this.scale + gutter);
     await this.syncViewport();
   }
-  async jumpToNode(nodeId: string, chunkId: string | undefined = this.session.getStyles().word.nodeChunks[nodeId]): Promise<void> {
+  async jumpToNode(nodeId: string, chunkId: string | undefined = wordNodeChunk(this.session.getStyles().word, nodeId)): Promise<void> {
     if (!chunkId) throw new DocumentError("AnchorNotFound", "Unknown Word node.");
     if (this.disposed) throw new DocumentError("OperationCancelled", "Canvas disposed.");
     const navigation = ++this.navigationSequence; this.paintVersion++;
