@@ -14,7 +14,7 @@ async function setup(capacity = 1) {
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: capacity });
   const store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
-  for (const snap of plan.snapshots) await store.commitChunkSnapshot(snap.chunkId, encodeChunkSnapshot(snap), Math.max(...snap.operations.map(op => op.clock)));
+  for (const snap of plan.snapshots) await store.commitChunkSnapshot(snap.chunkId, encodeChunkSnapshot(snap), Math.max(snap.stateCheckpoint?.clock ?? 0, ...snap.operations.map(op => op.clock)));
   const session = createWordKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } });
   await session.open(); return { session, store };
 }

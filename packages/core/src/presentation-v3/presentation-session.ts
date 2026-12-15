@@ -18,15 +18,18 @@ import { isTextBoundary } from "../document/text.js";
 import { validateAssetFormat } from "../document/assets.js";
 import { AssetCacheManager } from "../chunk-package/asset-cache.js";
 import type { CachedAsset } from "../chunk-package/asset-cache.js";
+import { inspectSlideSnapshot, validateSlidePayload } from "./remote-slide.js";
+import { observeSnapshot, respondToStateVector } from "../chunk-package/snapshot-sync.js";
+import { readIndexedChunk } from "../chunk-package/memory-store.js";
 import { BoundedSyncHistory, opEnd, vectorSeq } from "../chunk-package/sync-history.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
+import { decodeChunkManifest, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { createKernelClient } from "../worker/kernel-worker-client.js";
 import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-client.js";
-import type { ActorPresence, BranchId, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport, SuggestionHunk } from "../kernel/types.js";
-import { PresentationDataSetSchema, type PresentationMetadata, type PresentationObject } from "../contracts/presentation.js";
-import { presentationPositionBetween, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
+import type { ActorPresence, BranchId, CompactionStats, KernelChunkSnapshot, VersionVector, ChunkProjectionSnapshot, ItemId, ItemRangeAnchor, ItemSpan, KernelActorOptions, KernelApplyResult, KernelMarkKey, KernelOpOptions, KernelOpPayload, KernelValue, OpEnvelope, SyncTransport, SuggestionHunk } from "../kernel/types.js";
+import type { PresentationMetadata, PresentationObject } from "../contracts/presentation.js";
+import { presentationPositionBetween, validatePresentationSharedData } from "./schema.js";
 import { presentationStore, readPresentationBase, setPresentationStyles } from "./storage.js";
 import { projectSlideChunk, SlideTextIndex, slideMarkStyle, slideMarksStyle } from "./slide-projection.js";
 import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
@@ -179,6 +182,14 @@ export class PresentationKernelSession {
     private readonly definitionListeners = new Set<(affects: (chunkId: string) => boolean) => void>();
     private readonly loaded = new Map<string, Loaded>();
     private readonly pending = new Map<string, Promise<SlideChunkView>>();
+    private readonly compactedChunks = new Set<string>();
+    private readonly syncing = new Map<string, Promise<void>>();
+    private readonly dirtySnapshotChunks = new Set<string>();
+    private stylesDirty = false;
+    private outlineDirty = false;
+    private readonly readPins = new Map<() => ReadonlySet<string>, (id: string) => boolean>();
+    private readonly releasing = new Map<string, Promise<boolean>>();
+    private releaseCandidates: Set<string> | undefined;
     private readonly pendingDefinitions = new Map<string, Map<string, OpEnvelope>>();
     private readonly catalogClocks = new Map<string, OpEnvelope>();
     private readonly history = new BoundedSyncHistory(imported);
@@ -250,13 +261,21 @@ export class PresentationKernelSession {
     getStyles(): PresentationStyles { this.ready(); return this.styles; }
     getSlides(): readonly SlideChunkDescriptor[] { return this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s).filter(s => !s.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.chunkId < b.chunkId ? -1 : 1); }
     getSlide(chunkId: string): SlideChunkView | undefined { return this.loaded.get(chunkId)?.view; }
-    loadedChunk(chunkId: string): Loaded { return this.loaded.get(chunkId) ?? fail("The slide has not been loaded."); }
+    loadedChunk(chunkId: string): Loaded { this.releaseCandidates?.delete(chunkId); return this.loaded.get(chunkId) ?? fail("The slide has not been loaded."); }
     onChange(listener: (chunkIds: readonly string[]) => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
     allocate(chunkId: string, payload: KernelOpPayload, options: KernelOpOptions = {}): OpEnvelope { const run = options.agentRunId ?? this.options.agentRunId ?? (this.options.actorKind === "agent" ? this.options.actorId : undefined); const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: options.branchId ?? this.branch(), actorKind: this.options.actorKind ?? "human", ...(run ? { agentRunId: run } : {}), payload }; this.sequence += (payload.kind === "text-insert" ? payload.text.length : 1) - 1; return op; }
     private observe(operations: readonly OpEnvelope[]): void { for (const op of operations) {
+        const { payload } = op;
+        if (payload.kind === "suggestion-status" || op.branchId !== "main" && !this.reviews.has(itemKey(op.opId)))
+            this.stylesDirty = true;
+        if (payload.kind === "map-set" || payload.kind === "map-delete") {
+            if (payload.key.startsWith(definitionPrefix)) this.stylesDirty = true;
+            if (payload.key === "slide" || payload.key === "slidePosition") this.stylesDirty = this.outlineDirty = true;
+        } else if ((payload.kind === "tree-create" || payload.kind === "tree-delete") &&
+            this.styles.presentation.slides.some(s => s.chunkId === op.chunkId && s.rootNodeId === payload.nodeId))
+            this.stylesDirty = this.outlineDirty = true;
         this.reviews.observe(op);
         this.observeDefinition(op);
-        const { payload } = op;
         if (payload.kind === "mark" || payload.kind === "tree-delete" || payload.kind === "tree-move" ||
             ((payload.kind === "map-set" || payload.kind === "map-delete") &&
                 (payload.key === "attr:class" || payload.key === "attr:style" || payload.key === "tagName"))) {
@@ -268,18 +287,76 @@ export class PresentationKernelSession {
             this.sequence = Math.max(this.sequence, opEnd(op));
         if (op.branchId !== "main") {
             const chunks = this.branches.get(op.branchId) ?? new Set<string>();
-            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
+            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = this.stylesDirty = true; }
             this.branches.set(op.branchId, chunks);
         }
         if (op.branchId === "main" && op.actorKind === "agent" && op.agentRunId) {
             const chunks = this.runs.get(op.agentRunId) ?? new Set<string>();
-            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = true; }
+            if (!chunks.has(op.chunkId)) { chunks.add(op.chunkId); this.collaborationDirty = this.stylesDirty = true; }
             this.runs.set(op.agentRunId, chunks);
         }
     } }
-    private cache(projection: ChunkProjectionSnapshot): Loaded { for (const mark of projection.marks) slideMarkStyle(mark.key, mark.value); for (const hunk of projection.suggestions) if (hunk.operation.payload.kind === "mark") slideMarkStyle(hunk.operation.payload.key, hunk.operation.payload.value); const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index), value = { projection, index, formatRevision: this.loaded.get(projection.chunkId)?.formatRevision ?? 0, view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } }; this.loaded.set(projection.chunkId, value); return value; }
+    private cache(projection: ChunkProjectionSnapshot): Loaded {
+        for (const mark of projection.marks) slideMarkStyle(mark.key, mark.value);
+        for (const hunk of projection.suggestions) if (hunk.operation.payload.kind === "mark") slideMarkStyle(hunk.operation.payload.key, hunk.operation.payload.value);
+        const index = new SlideTextIndex(projection), projected = projectSlideChunk(projection, this.styles, index);
+        const value = { projection, index, formatRevision: this.loaded.get(projection.chunkId)?.formatRevision ?? 0,
+            view: { ...projected, descriptor: { ...projected.descriptor, commentCount: projected.annotations.length } } };
+        const shared = this.baseStyles.presentation;
+        if (shared.slides.find(s => s.chunkId === projection.chunkId)?.commentCount !== projected.annotations.length) this.stylesDirty = true;
+        if (!this.stylesDirty) for (const node of projected.nodes.values()) {
+            const ref = node.properties.asset as unknown as PresentationCasReference | undefined;
+            if (ref && !shared.assets[ref.path]) { this.stylesDirty = true; break; }
+        }
+        this.loaded.set(projection.chunkId, value);
+        return value;
+    }
+    protectReadChunks(collect: () => ReadonlySet<string>, isPinned = (id: string) => collect().has(id)): () => void {
+        this.readPins.set(collect, isPinned);
+        return () => { this.readPins.delete(collect); };
+    }
+    /** Only evict clean pages. A live owner can reclaim its lease while the
+     * Worker acknowledgement is in flight, without an empty interim view. */
+    releaseReadChunks(ids: readonly string[]): Promise<readonly string[]> {
+        return this.enqueue(async () => {
+            if (this.disposed || !this.client.releaseChunk || !ids.length) return [];
+            const released: string[] = [], held = Array.from(this.readPins.keys(), collect => collect());
+            const pinned = new Set(this.reviews.directory().map(entry => entry[2]));
+            for (const [branch, chunks] of this.branches) for (const id of this.reviews.chunks(branch, chunks)) pinned.add(id);
+            for (const group of this.pendingDefinitions.values()) for (const op of group.values()) pinned.add(op.chunkId);
+            const reclaimed = (id: string) => {
+                for (const isPinned of this.readPins.values()) if (isPinned(id)) return true;
+                return false;
+            };
+            const candidates = this.releaseCandidates = new Set(ids);
+            try {
+                for (const id of candidates) {
+                    if (!this.loaded.has(id) || this.pending.has(id) || this.dirtySnapshotChunks.has(id) || pinned.has(id) ||
+                        held.some(set => set.has(id))) continue;
+                    const release = this.client.releaseChunk(id).then(async dropped => {
+                        if (!dropped) return false;
+                        if (!candidates.has(id) || reclaimed(id)) {
+                            await this.hydrate(id);
+                            return false;
+                        }
+                        this.loaded.delete(id);
+                        return true;
+                    });
+                    this.releasing.set(id, release);
+                    try { if (await release) released.push(id); }
+                    finally { this.releasing.delete(id); }
+                }
+            } finally { this.releaseCandidates = undefined; }
+            return released;
+        });
+    }
     private async ensure(chunkId: string): Promise<SlideChunkView> {
         this.ready();
+        this.releaseCandidates?.delete(chunkId);
+        const syncing = this.syncing.get(chunkId);
+        if (syncing) await syncing;
+        const releasing = this.releasing.get(chunkId);
+        if (releasing) await releasing;
         const loaded = this.loaded.get(chunkId);
         if (loaded)
             return loaded.view;
@@ -288,16 +365,23 @@ export class PresentationKernelSession {
             return existing;
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, chunkId))
             fail("The slide is not indexed.");
+        return this.hydrate(chunkId);
+    }
+    private async hydrate(chunkId: string): Promise<SlideChunkView> {
         const promise = (async () => {
             const stored = await this.store.readChunk(chunkId), tail = stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : [];
             if (tail.some(op => op.chunkId !== chunkId)) fail("The slide delta has another chunk identity.");
             for (const op of tail) if (op.payload.kind === "mark") slideMarkStyle(op.payload.key, op.payload.value);
-            const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+            const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 3, chunkId, operations: [], versionVector: {} }));
             for (const hunk of projection.suggestions) if (hunk.status === "pending") { this.reviews.observe(hunk.operation); this.observeDefinition(hunk.operation); }
             this.observe(tail);
             for (const op of tail) this.history.observe(op);
             if (tail.length) await this.client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: tail }));
             const current = tail.length || this.branch() !== "main" ? (await this.client.querySemanticSlice({ chunkIds: [chunkId], branchId: this.branch() })).chunks[0]! : projection;
+            if (!stored.snapshot || tail.length) {
+                this.dirtySnapshotChunks.add(chunkId);
+                this.stylesDirty = this.outlineDirty = true;
+            }
             return this.cache(current).view;
         })();
         this.pending.set(chunkId, promise);
@@ -330,6 +414,7 @@ export class PresentationKernelSession {
         const path = "assets/" + stored.sha256 + "." + (mimeType === "image/jpeg" ? "jpg" : mimeType.slice(6));
         await this.edit(async tx => {
             const view = await this.ensure(chunkId), shared = this.baseStyles.presentation;
+            this.stylesDirty = true;
             this.baseStyles = { ...this.baseStyles, presentation: { ...shared, assets: { ...shared.assets, [path]: { ...stored, path, mimeType } } } };
             const edit = parseDefinition({ kind: "background", ...(!all ? { chunkId } : {}), background: { kind: "image", path } });
             tx.set(chunkId, view.descriptor.rootNodeId, definitionKey(this.styles, edit, this.id("def")), presentationValue(edit));
@@ -393,6 +478,9 @@ export class PresentationKernelSession {
         }
         for (const [id, batch] of chunks)
             await this.store.writeChunkDelta(id, encodeOpLogFrame(batch));
+        await this.updateCatalog(operations, chunks);
+    }
+    private async updateCatalog(operations: readonly OpEnvelope[], chunks: ReadonlyMap<string, readonly OpEnvelope[]>): Promise<void> {
         let changed = false;
         const definitions: PresentationDefinitionEdit[] = [];
         for (const op of operations) {
@@ -418,7 +506,7 @@ export class PresentationKernelSession {
                     if (prior && compareOperations(prior, op) >= 0)
                         continue;
                     this.catalogClocks.set(id, op);
-                    next = field === "slide" && p.kind === "map-set" ? { ...next, ...(p.value as unknown as SlideChunkDescriptor), position: next.position, ...(next.deleted !== undefined ? { deleted: next.deleted } : {}) } : field === "position" ? { ...next, position: String((p as {
+                    next = field === "slide" && p.kind === "map-set" ? { ...next, ...(p.value as unknown as SlideChunkDescriptor), position: next.position, ...(next.deleted !== undefined ? { deleted: next.deleted } : {}), ...(next.commentCount !== undefined ? { commentCount: next.commentCount } : {}) } : field === "position" ? { ...next, position: String((p as {
                             value: KernelValue;
                         }).value) } : { ...next, deleted: p.kind === "tree-create" ? false : (p as {
                             deleted: boolean;
@@ -442,9 +530,14 @@ export class PresentationKernelSession {
             }
         }
     }
-    private async finish(result: KernelApplyResult, broadcast = true): Promise<void> { this.observe(result.operations); await this.persist(result.operations); await this.refresh(result.changedChunkIds); if (broadcast && this.connected)
-        this.broadcast(result.operations); for (const listener of this.listeners)
-        listener(result.changedChunkIds); }
+    private async finish(result: KernelApplyResult, broadcast = true): Promise<void> {
+        for (const id of result.changedChunkIds) if (this.loaded.has(id)) this.dirtySnapshotChunks.add(id);
+        this.observe(result.operations);
+        await this.persist(result.operations);
+        await this.refresh(result.changedChunkIds);
+        if (broadcast && this.connected) this.broadcast(result.operations);
+        for (const listener of this.listeners) listener(result.changedChunkIds);
+    }
     private broadcast(operations: readonly OpEnvelope[]): void {
         const chunks = new Map<string, OpEnvelope[]>();
         for (const op of operations) {
@@ -1459,12 +1552,14 @@ export class PresentationKernelSession {
         fail("Media range is outside the resource."); return this.store.readRange(ref.sha256, offset, length); }
     async resolvePlayableUrl(ref: PresentationCasReference): Promise<string | undefined> { this.ready(); return this.store.resolvePlayableUrl?.(ref.sha256, ref.mimeType); }
     private async register(descriptor: SlideChunkDescriptor, load = true): Promise<void> {
+        this.stylesDirty = this.outlineDirty = true;
+        if (load) this.dirtySnapshotChunks.add(descriptor.chunkId);
         this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides: [...this.styles.presentation.slides.filter(s => s.chunkId !== descriptor.chunkId), descriptor] });
         const latest = decodeChunkManifest(await this.store.readManifest());
         this.manifest = { ...latest, chunkIndex: { ...latest.chunkIndex, [descriptor.chunkId]: { snapshotPath: `chunks/${descriptor.chunkId}.snap.bin`, opLogPath: `chunks/${descriptor.chunkId}.oplog.bin` } }, allocationHighWater: { actors: { ...latest.allocationHighWater?.actors, [this.options.actorId]: this.sequence }, clock: this.clock } };
         await this.store.writeManifest(encodeChunkManifest(this.manifest));
         this.styles = projectDefinitions(this.baseStyles);
-            await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
+        await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
         await this.client.registerChunk(descriptor.chunkId);
         if (load)
             await this.ensure(descriptor.chunkId);
@@ -1750,27 +1845,80 @@ export class PresentationKernelSession {
     disconnect(): void { this.connected = false; this.options.transport?.disconnect(); }
     sendPresence(presence: Omit<ActorPresence, "actorId" | "actorKind">): void { this.ready(); this.options.transport?.sendPresence({ ...presence, actorId: this.options.actorId, actorKind: this.options.actorKind ?? "human" }); }
     getPresence(): readonly ActorPresence[] { return [...this.peers.values()]; }
+    private async receiveSnapshot(snapshot: KernelChunkSnapshot, bytes: Uint8Array): Promise<void> {
+        const id = snapshot.chunkId;
+        await this.pending.get(id);
+        const loaded = this.loaded.has(id), known = Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id);
+        const candidate = createDocumentKernel({ actorId: this.options.actorId, allowDirectCommit: this.options.allowDirectCommit ?? false });
+        if (!loaded && known) {
+            candidate.loadDecodedChunk(await readIndexedChunk(this.store, this.manifest, id));
+            candidate.rehydrateDecodedCompactedChunk(snapshot);
+        } else candidate.loadDecodedChunk(snapshot);
+        const { view, catalog, assets } = inspectSlideSnapshot(snapshot, candidate.projectChunk(id), this.baseStyles);
+        // Registration, client state, persistent bytes and receipt history stay
+        // untouched until validation of the entire incoming page succeeds.
+        if (!known) await this.register(view.descriptor, false);
+        const latest = decodeChunkManifest(await this.store.readManifest());
+        let received = snapshot, operations: readonly OpEnvelope[], data: Uint8Array;
+        if (loaded) {
+            const result = await this.client.applyRemoteFrame(bytes);
+            operations = result.operations;
+            this.dirtySnapshotChunks.add(id);
+            data = await this.client.exportChunkSnapshot(id);
+        } else {
+            received = candidate.exportChunkForCodec(id);
+            operations = received.operations;
+            data = encodeChunkSnapshot(received);
+        }
+        let clock = Math.max(this.clock, latest.chunkIndex[id]?.compactedClock ?? 0, snapshot.stateCheckpoint?.clock ?? 0);
+        for (const op of operations) clock = Math.max(clock, op.clock);
+        await this.store.commitChunkSnapshot(id, data, clock);
+        this.dirtySnapshotChunks.delete(id);
+        this.compactedChunks.delete(id);
+        this.manifest = decodeChunkManifest(await this.store.readManifest());
+        this.clock = Math.max(clock, this.manifest.allocationHighWater?.clock ?? 0);
+        this.sequence = Math.max(this.sequence, vectorSeq(received.versionVector, this.options.actorId),
+            vectorSeq(this.manifest.allocationHighWater?.actors ?? {}, this.options.actorId));
+        observeSnapshot(this.history, received);
+        // Compacted slide order, deletion and definition registers also drive
+        // directory queries even while a page remains cold.
+        const observed = [...catalog, ...operations];
+        this.observe(observed);
+        if (!loaded) {
+            const shared = this.baseStyles.presentation;
+            const slides = shared.slides.map(slide => slide.chunkId !== id ? slide : { ...view.descriptor, commentCount: view.annotations.length });
+            this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...shared, slides, assets });
+            this.styles = projectDefinitions(this.baseStyles);
+            this.stylesDirty = true;
+        }
+        await this.updateCatalog(observed, new Map([[id, observed]]));
+        if (loaded) {
+            this.loadedChunk(id).formatRevision++;
+            await this.refresh([id]);
+        }
+        for (const listener of this.listeners) listener([id]);
+    }
     private async receive(bytes: Uint8Array): Promise<void> {
         const frame = decodeSyncFrame(bytes);
         if (frame.kind === "stateVector") {
             if (!this.connected)
                 return;
-            const missing = new Map(this.history.missing(frame.versionVector).map(op => [key(op.opId), op]));
-            if (this.history.needsStore(frame.versionVector, this.manifest.allocationHighWater?.actors ?? this.manifest.versionVector))
-                for (const id of Object.keys(this.manifest.chunkIndex)) {
-                    const stored = await this.store.readChunk(id), snapshot = stored.snapshot ? decodeChunkSnapshot(stored.snapshot) : undefined;
-                    for (const op of [...snapshot?.operations ?? [], ...stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : []]) {
-                        this.history.observe(op);
-                        this.observe([op]);
-                        if (!imported(op) && opEnd(op) > vectorSeq(frame.versionVector, op.opId.actor))
-                            missing.set(key(op.opId), op);
-                    }
-                }
-            const delta = [...missing.values()];
-            this.broadcast(delta);
-            const local = this.history.vector();
-            if (Object.entries(frame.versionVector).some(([actor, seq]) => seq > vectorSeq(local, actor)))
-                this.options.transport?.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: local }));
+            const reply = {
+                store: this.store, history: this.history, peer: frame.versionVector, importPrefix: "presentation-import:",
+                unflushed: this.compactedChunks,
+                loadedSnapshot: (id: string) => this.loaded.has(id) ? this.client.exportChunkSnapshot(id) : undefined,
+                send: (data: Uint8Array) => this.options.transport?.sendSyncFrame(data),
+                sendDelta: (ops: readonly OpEnvelope[]) => this.broadcast(ops),
+            };
+            await respondToStateVector(reply);
+            return;
+        }
+        if (frame.kind === "resyncRequired") fail("Presentation snapshot exceeds the sync budget. Resync required for " + frame.chunkIds.join(", "));
+        if (frame.kind === "chunkSnapshot") {
+            const id = frame.snapshot.chunkId;
+            const sync = this.receiveSnapshot(frame.snapshot, bytes);
+            this.syncing.set(id, sync);
+            try { await sync; } finally { this.syncing.delete(id); }
             return;
         }
         if (frame.kind === "presence") {
@@ -1781,33 +1929,10 @@ export class PresentationKernelSession {
             return;
         const operations = frame.operations.filter(op => !this.history.contains(op));
         const unknown = [...new Set(operations.filter(op => !Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, op.chunkId)).map(op => op.chunkId))];
-        for (const op of operations) {
-            const p = op.payload;
-            if ((p.kind === "tree-create" || p.kind === "tree-move") && !presentationPositionValid(p.position))
-                fail("Invalid remote fractional order.");
-            if (p.kind === "mark")
-                normalizeCss(slideMarkStyle(p.key, p.value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
-            if ((p.kind === "map-set" || p.kind === "map-delete") && p.key.startsWith(definitionPrefix)) {
-                if (p.nodeId !== this.styles.presentation.slides.find(s => s.chunkId === op.chunkId)?.rootNodeId) fail("Invalid definition owner.");
-                if (p.kind === "map-set") parseDefinition(p.value);
-            }
-            if (p.kind === "map-set" && p.key.startsWith("attr:")) {
-                const field = p.key.slice(5);
-                if (field === "style")
-                    normalizeCss(String(p.value), "declarationList", DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
-                if (/^on/i.test(field) || ["href", "srcdoc"].includes(field) || field === "src" && (typeof p.value !== "string" || !p.value.startsWith("assets/") || p.value.includes("..")))
-                    fail("Unsafe remote source attribute.");
-            }
-            if (p.kind === "map-set" && p.key === "tagName" && (typeof p.value !== "string" || !["div", "p", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "span", "section", "table", "tbody", "thead", "tfoot", "tr", "td", "th", "img", "br", "col", "colgroup", "#text"].includes(p.value)))
-                fail("Unsafe remote element name.");
-            if (p.kind === "map-set" && p.key.startsWith("chart-data:")) {
-                const value = p.value as unknown as { version: string; data: PresentationMetadata["dataSets"][number] };
-                if (!value || typeof value.version !== "string" || !value.version || value.data?.dataSetId !== p.key.slice("chart-data:".length) ||
-                    !PresentationDataSetSchema.safeParse(value.data).success || value.data.series.some(series => series.values.length !== value.data.categories.length))
-                    fail("Invalid remote chart data.");
-            }
-            if (p.kind === "map-set" && p.key === "slidePosition" && !presentationPositionValid(p.value))
-                fail("Invalid remote slide order.");
+        for (const { payload, chunkId } of operations) {
+            const root = (payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith(definitionPrefix)
+                ? this.styles.presentation.slides.find(s => s.chunkId === chunkId)?.rootNodeId : undefined;
+            validateSlidePayload(payload, root);
         }
         for (const id of unknown) {
             const value = operations.find(op => op.chunkId === id && op.payload.kind === "map-set" && op.payload.key === "slide"), descriptor = value?.payload.kind === "map-set" ? value.payload.value as unknown as SlideChunkDescriptor : fail("A new remote slide needs a descriptor.");
@@ -1840,27 +1965,60 @@ export class PresentationKernelSession {
     }
     async idle(): Promise<void> { await this.queue; if (this.syncError !== undefined)
         throw this.syncError; }
+    compact(confirmedVector: VersionVector): Promise<CompactionStats> {
+        return this.enqueue(async () => {
+            this.ready();
+            const activeAnchors: ItemRangeAnchor[] = [], protectedSpans: ItemSpan[] = [];
+            for (const { view } of this.loaded.values()) for (const annotation of view.annotations) {
+                if (annotation.anchor.kind === "item-range") activeAnchors.push(...annotation.anchors ?? [annotation.anchor]);
+            }
+            for (const stack of [this.undoStack, this.redoStack]) for (const entry of stack) for (const { payload } of entry.inverse) {
+                if (payload.kind === "text-delete" || payload.kind === "text-restore") {
+                    for (const span of payload.spans) protectedSpans.push(span);
+                } else if (payload.kind === "mark") {
+                    protectedSpans.push({ start: payload.start, length: 1 }, { start: payload.end, length: 1 });
+                }
+            }
+            const stats = await this.client.compact({ confirmedVector, activeAnchors, protectedSpans });
+            for (const id of this.loaded.keys()) {
+                this.compactedChunks.add(id);
+                this.dirtySnapshotChunks.add(id);
+            }
+            return stats;
+        });
+    }
     flush(): Promise<void> {
         return this.enqueue(async () => {
             this.ready();
-            for (const id of this.loaded.keys()) {
+            if (!this.dirtySnapshotChunks.size && !this.stylesDirty && !this.outlineDirty) return;
+            for (const id of this.dirtySnapshotChunks) {
                 const bytes = await this.client.exportChunkSnapshot(id);
                 await this.store.commitChunkSnapshot(id, bytes, this.clock);
+                this.dirtySnapshotChunks.delete(id);
+                this.compactedChunks.delete(id);
             }
-            const slides = this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s), assets = { ...this.baseStyles.presentation.assets };
-            for (const { view } of this.loaded.values())
-                for (const node of view.nodes.values())
-                    if (node.properties.asset) {
-                        const ref = node.properties.asset as unknown as PresentationCasReference;
-                        assets[ref.path] = ref;
-                    }
-            this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides, assets, collaboration: { pendingHunks: this.reviews.directory(), branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
-            this.styles = projectDefinitions(this.baseStyles);
-            await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
-            this.collaborationDirty = false;
-            const latest = decodeChunkManifest(await this.store.readManifest());
-            await this.store.writeManifest(encodeChunkManifest({ ...latest, outline: this.getSlides().map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 })) }));
-            this.manifest = decodeChunkManifest(await this.store.readManifest());
+            if (this.stylesDirty) {
+                const slides = this.styles.presentation.slides.map(s => this.loaded.get(s.chunkId)?.view.descriptor ?? s), assets = { ...this.baseStyles.presentation.assets };
+                for (const { view } of this.loaded.values())
+                    for (const node of view.nodes.values())
+                        if (node.properties.asset) {
+                            const ref = node.properties.asset as unknown as PresentationCasReference;
+                            assets[ref.path] = ref;
+                        }
+                this.baseStyles = setPresentationStyles(this.baseStyles.tokens, this.baseStyles.themeCss, { ...this.baseStyles.presentation, slides, assets, collaboration: { pendingHunks: this.reviews.directory(), branchChunks: Object.fromEntries([...this.branches].map(([id, chunks]) => [id, [...chunks]])), agentRunChunks: Object.fromEntries([...this.runs].map(([id, chunks]) => [id, [...chunks]])) } });
+                this.styles = projectDefinitions(this.baseStyles);
+                await this.store.writeStyles(this.baseStyles.tokens, this.baseStyles.themeCss);
+                this.collaborationDirty = false;
+                this.stylesDirty = false;
+            }
+            if (this.outlineDirty) {
+                const latest = decodeChunkManifest(await this.store.readManifest());
+                const outline = this.getSlides().map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 }));
+                const manifest = { ...latest, outline };
+                await this.store.writeManifest(encodeChunkManifest(manifest));
+                this.manifest = manifest;
+                this.outlineDirty = false;
+            }
         });
     }
     async dispose(): Promise<void> { if (this.disposed)
@@ -1890,7 +2048,7 @@ export class PresentationKernelSession {
     }
     catch (error) {
         failure ??= error;
-    } this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.reviews.clear(); this.peers.clear(); this.pendingDefinitions.clear(); this.definitionListeners.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
+    } this.readPins.clear(); this.dirtySnapshotChunks.clear(); this.compactedChunks.clear(); this.loaded.clear(); this.pending.clear(); this.history.clear(); this.branches.clear(); this.runs.clear(); this.reviews.clear(); this.peers.clear(); this.pendingDefinitions.clear(); this.definitionListeners.clear(); this.catalogClocks.clear(); this.listeners.clear(); this.undoStack.length = 0; this.redoStack.length = 0; this.unsubs.length = 0; this.disposed = true; if (failure !== undefined)
         throw failure; }
 }
 /** Validate containers before CAS upload, without hash calls or browser codecs. */

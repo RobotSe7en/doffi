@@ -4,7 +4,7 @@ import type { ItemId, ItemSpan, KernelOpPayload, KernelTextRun, OpEnvelope } fro
 export function itemKey(id: ItemId): string { return `${id.actor.length}:${id.actor}:${id.seq}`; }
 export function compareItemIds(a: ItemId, b: ItemId): number { return a.actor < b.actor ? -1 : a.actor > b.actor ? 1 : a.seq - b.seq; }
 export function sameItem(a: ItemId | null, b: ItemId | null): boolean { return a === b || a !== null && b !== null && a.actor === b.actor && a.seq === b.seq; }
-export function compareOperations(a: OpEnvelope, b: OpEnvelope): number { return a.clock - b.clock || compareItemIds(a.opId, b.opId); }
+export function compareOperations(a: Pick<OpEnvelope, "opId" | "clock">, b: Pick<OpEnvelope, "opId" | "clock">): number { return a.clock - b.clock || compareItemIds(a.opId, b.opId); }
 export function operationWidth(op: OpEnvelope): number { return op.payload.kind === "text-insert" ? Math.max(1, op.payload.text.length) : 1; }
 type Side = "left" | "right";
 interface Run {
@@ -266,6 +266,7 @@ export class FugueText {
     }
     return [];
   }
+  canApply(op: OpEnvelope): boolean { return !this.dependencies(op).length; }
   /** Returns false while a causally earlier insertion is still in flight. */
   apply(op: OpEnvelope): boolean {
     if (!op.payload.kind.startsWith("text-")) return true;
@@ -423,6 +424,20 @@ export class FugueText {
     this.order(); if (one.run.orderIndex > two.run.orderIndex || one.run === two.run && one.offset > two.offset) return undefined;
     const from = this.prefixAt(one.run.orderIndex) + (one.run.deletions.size ? 0 : one.offset), to = this.prefixAt(two.run.orderIndex) + (two.run.deletions.size ? 0 : two.offset + 1);
     return { from, to, live: to - from };
+  }
+  /** Deleted but undoable runs are distinct from permanently erased skeletons. */
+  intervalState(start: ItemId, end: ItemId): "erased" | "live" | "mixed" {
+    const first = this.find(start), last = this.find(end);
+    if (!first || !last) return "mixed";
+    const order = this.order();
+    if (first.run.orderIndex > last.run.orderIndex || first.run === last.run && first.offset > last.offset) return "erased";
+    let live = false;
+    for (let i = first.run.orderIndex; i <= last.run.orderIndex; i++) {
+      const run = order[i]!;
+      if (!run.deletions.size) live = true;
+      else if (!run.compacted || run.text !== "") return "mixed";
+    }
+    return live ? "live" : "erased";
   }
   originOf(id: ItemId): { left: ItemId | null; right: ItemId | null } | undefined {
     id = this.resolveIdentity(id);

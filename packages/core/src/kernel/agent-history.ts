@@ -28,7 +28,7 @@ export class AgentHistory {
     const last = this.human.get(id);
     if (!last || compareOperations(last, op) < 0) this.human.set(id, op);
   }
-  observe(op: OpEnvelope, winner?: OpEnvelope): void {
+  observe(op: OpEnvelope, winner?: OpEnvelope, tree?: import("./movable-tree.js").KernelMovableTree): void {
     const p = op.payload;
     if (p.kind === "mark") {
       let list = this.marks.get(p.key);
@@ -36,6 +36,16 @@ export class AgentHistory {
       list.push(op);
     }
     if (!("nodeId" in p)) return;
+    if ((p.kind === "tree-move" || p.kind === "tree-delete") && !this.moves.has(p.nodeId)) {
+      const base = tree?.baseState(p.nodeId);
+      if (base) {
+        const common = { chunkId: op.chunkId, actorKind: "system", branchId: "main" } as const;
+        this.moves.set(p.nodeId, { winner: { ...common, ...(base.moveOp ?? base.createOp),
+          payload: { kind: "tree-move", nodeId: p.nodeId, parentId: base.parentId, position: base.position } } });
+        this.deletions.set(p.nodeId, { winner: { ...common, ...(base.deleteOp ?? base.createOp),
+          payload: { kind: "tree-delete", nodeId: p.nodeId, deleted: base.deleted } } });
+      }
+    }
     if (op.actorKind === "human") {
       this.touch(p.nodeId, op);
       if ("parentId" in p && p.parentId) this.touch(p.parentId, op);

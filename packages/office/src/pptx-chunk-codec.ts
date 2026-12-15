@@ -57,7 +57,7 @@ export async function importPptxToChunkedPackage(bytes: Uint8Array, store: Chunk
         plan.manifest.assetIndex[ref.sha256] = { mimeType: ref.mimeType, byteLength: ref.byteLength };
     await target.writeManifest(encodeChunkManifest(plan.manifest));
     for (const snapshot of plan.snapshots) {
-        let clock = snapshot.textCheckpoint?.clock ?? 0;
+        let clock = snapshot.stateCheckpoint?.clock ?? 0;
         for (const op of snapshot.operations) clock = Math.max(clock, op.clock);
         await target.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), clock);
     }

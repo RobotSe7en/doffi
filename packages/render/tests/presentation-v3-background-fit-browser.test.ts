@@ -5,6 +5,27 @@ let harness: Awaited<ReturnType<typeof createPresentationV3Browser>>;
 beforeAll(async () => { harness = await createPresentationV3Browser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
 describe("presentation v3 native background and textbox fit", () => {
+  it("reports a failed automatic slide change once and preserves its rejection for settled", async () => {
+    await harness.install((await presentationV3Fixture(13)).store);
+    const result = await harness.page.evaluate(`(async () => {
+      const p = window.presentationV3, s = p.createPresentationKernelSession({ actorId: 'stage', store: testStore, clientOptions: { inlineFallback: true } });
+      await s.open();
+      const errors = [], stage = p.mountPresentationV3Stage(document.getElementById('host'), s, {
+        prewarm: false, initialSlide: 1, onError: e => errors.push(e.message)
+      });
+      try {
+        await stage.ready;
+        for (let i = 2; i <= 12; i++) await stage.showSlide(i);
+        stage.builder.build = () => { throw new Error('slide failed'); };
+        // Losing the selected page schedules a refresh on the first page.
+        await s.deleteSlide('slide.12');
+        const rejection = await stage.settled().then(() => 'resolved', e => e.message);
+        await new Promise(resolve => setTimeout(resolve, 0));
+        return { rejection, errors };
+      } finally { stage.dispose(); await s.dispose(); }
+    })()`);
+    expect(result).toEqual({ rejection: "slide failed", errors: ["slide failed"] });
+  });
   it("paints the inherited direct-image master background using its authorized CAS reference", async () => {
     const fixture = await presentationV3Fixture(3), styles = await fixture.store.readStyles(), extension = styles.tokens.presentation!, shared = structuredClone(extension.data) as unknown as PresentationSharedData;
     const add = (node: PresentationSourceNode): PresentationSourceNode => node.kind === "element" ? { ...node, children: node.attributes["data-node-id"] === "master-root-default" ? [...node.children, { kind: "element", tagName: "img", attributes: { "data-office-background-image": "true", src: "assets/image.png" }, children: [] }] : node.children.map(add) } : node;

@@ -45,7 +45,7 @@ export async function importDocxToChunkedPackage(bytes: Uint8Array, store: Chunk
   await target.writeManifest(encodeChunkManifest(plan.manifest));
   await target.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) {
-    let clock = snapshot.textCheckpoint?.clock ?? 0;
+    let clock = snapshot.stateCheckpoint?.clock ?? 0;
     for (const op of snapshot.operations) clock = Math.max(clock, op.clock);
     await target.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), clock);
   }

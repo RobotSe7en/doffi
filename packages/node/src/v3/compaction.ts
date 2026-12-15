@@ -1,4 +1,4 @@
-import { DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
+import { filterSnapshotTail, DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
 import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData } from "@doffi/core";
 
 // A persisted 96 MiB snapshot can arrive together with a 32 MiB delta.
@@ -113,20 +113,31 @@ function mergeTileWithContext(snapshotBytes: Uint8Array, decodedOps: readonly Op
     }
     return { snapshotBytes: encodeWorkbookTile(tile), versionVector: history.vector(), retainedOperations: retained };
 }
-function mergeSnapshotWithOps(snapshotBytes: Uint8Array, all: readonly OpEnvelope[], chunkId?: string, confirmation?: VersionVector, activeAnchors?: readonly ItemRangeAnchor[]): MergedOpLogs {
+function mergeSnapshotWithOps(snapshotBytes: Uint8Array, all: readonly OpEnvelope[], chunkId?: string, confirmation?: VersionVector, activeAnchors?: readonly ItemRangeAnchor[]): MergedOpLogs & { readonly baseClock: number } {
     const snapshot = decodeChunkSnapshot(snapshotBytes);
     if (chunkId && snapshot.chunkId !== chunkId)
         throw new DocumentError("InvalidDocument", "Snapshot chunk identity mismatch.");
-    const ops = unique(all, snapshot.operations);
-    if (ops.some(op => op.chunkId !== snapshot.chunkId))
+    const ops = filterSnapshotTail(snapshot, unique(all, snapshot.operations));
+    if (all.some(op => op.chunkId !== snapshot.chunkId))
         throw new DocumentError("InvalidDocument", "A merged log belongs to another chunk.");
     const kernel = createDocumentKernel({ actorId: "node-merge", allowDirectCommit: true });
-    kernel.loadChunk(snapshot);
-    const included = confirmation ? ops.filter(op => confirmed(op, confirmation)) : ops, retained = confirmation ? ops.filter(op => !confirmed(op, confirmation)) : [];
-    kernel.applyRemoteOps(included);
+    kernel.loadDecodedChunk(snapshot);
+    // Even a delta that stays in the store constrains the stable tree prefix,
+    // pending reviews and restore protection. Remove it only after the fold.
+    const retained = confirmation ? ops.filter(op => !confirmed(op, confirmation)) : [];
+    kernel.applyDecodedRemoteOps(ops);
     if (confirmation)
         kernel.compact({ confirmedVector: confirmation, ...activeAnchors ? { activeAnchors } : {} });
-    return { snapshotBytes: encodeChunkSnapshot(kernel.exportChunk(snapshot.chunkId)), versionVector: kernel.versionVector(), retainedOperations: retained };
+    let merged = kernel.exportChunkForCodec(snapshot.chunkId);
+    if (retained.length) {
+        const excluded = new Set(retained.map(key));
+        const operations = merged.operations.filter(op => !excluded.has(key(op)));
+        const receipts = new BoundedSyncHistory(), base = merged.stateCheckpoint;
+        if (base) for (const [i, seq, length] of base.seen) receipts.observeSpan(base.actors[i]!, seq, length);
+        for (const op of operations) receipts.observeSpan(op.opId.actor, op.opId.seq, opEnd(op) - op.opId.seq + 1);
+        merged = { ...merged, operations, versionVector: receipts.vector() };
+    }
+    return { snapshotBytes: encodeChunkSnapshot(merged), versionVector: merged.versionVector, retainedOperations: retained, baseClock: merged.stateCheckpoint?.clock ?? 0 };
 }
 /** Deterministic merge has no store, digest, network, timers or host state. */
 export function mergeOpLogs(snapshotBytes: Uint8Array, opLogFrames: readonly Uint8Array[], options: MergeOpLogOptions = {}): MergedOpLogs {
@@ -145,7 +156,8 @@ export function mergeOpLogs(snapshotBytes: Uint8Array, opLogFrames: readonly Uin
         const result = mergeTileWithContext(snapshotBytes, all, ctx, options.chunkId, vector, confirmation);
         return { ...result, workbook: buildWorkbookSnapshot(ctx) };
     }
-    return mergeSnapshotWithOps(snapshotBytes, all, options.chunkId, confirmation, options.activeAnchors);
+    const { baseClock: _baseClock, ...merged } = mergeSnapshotWithOps(snapshotBytes, all, options.chunkId, confirmation, options.activeAnchors);
+    return merged;
 }
 export interface CompactChunkOptions {
     readonly chunkIds?: readonly string[];
@@ -189,10 +201,11 @@ export async function compactChunkSnapshot(store: ChunkPackageStore, confirmedVe
                 throw new DocumentError("ResourceLimitExceeded", "Snapshot merge input exceeds its byte budget.");
             const ops = source.opLog ? decodeOpLogFrame(source.opLog) : [];
             const sorted = ops.length ? unique(ops).sort((a, b) => a.clock - b.clock || (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq)) : ops;
-            const merged = isTile(source.snapshot)
+            const merged: MergedOpLogs & { readonly baseClock?: number } = isTile(source.snapshot)
                 ? ctx ? mergeTileWithContext(source.snapshot, sorted, ctx, id, manifest.versionVector, vector) : (() => { throw new DocumentError("InvalidOperation", "A Tile merge needs its chunk identity and shared pools."); })()
                 : mergeSnapshotWithOps(source.snapshot, sorted, id, vector, options.activeAnchors);
-            const clock = ops.reduce((clock, op) => confirmed(op, vector) ? Math.max(clock, op.clock) : clock, manifest.chunkIndex[id]!.compactedClock ?? 0);
+            const baseClock = merged.baseClock ?? 0;
+            const clock = ops.reduce((clock, op) => confirmed(op, vector) ? Math.max(clock, op.clock) : clock, Math.max(baseClock, manifest.chunkIndex[id]!.compactedClock ?? 0));
             await store.commitChunkSnapshot(id, merged.snapshotBytes, clock);
             committedAny = true;
             if (merged.retainedOperations.length) {

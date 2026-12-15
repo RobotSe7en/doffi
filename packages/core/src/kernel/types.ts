@@ -69,27 +69,45 @@ export interface AssetStreamProvider {
 }
 export interface KernelOutlineEntry { readonly nodeId: string; readonly chunkId: string; readonly title: string; readonly level: number }
 export type DocumentOutline = readonly KernelOutlineEntry[];
-/** Compact causal run state. Identity skeletons survive GC so late references remain valid. */
-export interface KernelTextCheckpointRun {
-  /** Erased confirmed tombstones have empty text and an explicit logical length. */
-  readonly start: ItemId; readonly text: string; readonly length?: number;
-  readonly parent: ItemId | null; readonly side: "left" | "right";
-  readonly rightOrigin: ItemId | null; readonly leftOrigin: ItemId | null;
-  readonly deletions: readonly ItemId[]; readonly compacted?: boolean;
+export const KERNEL_SNAPSHOT_FORMAT_VERSION = 3 as const;
+export type CheckpointId = readonly [actor: number, seq: number];
+export type CheckpointSpan = readonly [actor: number, startSeq: number, length: number];
+export type CheckpointStamp = readonly [actor: number, seq: number, clock: number];
+export interface KernelTextCheckpointV3 {
+  readonly runs: readonly {
+    readonly start: CheckpointId; readonly text: string; readonly length?: number;
+    readonly parent: CheckpointId | null; readonly side: "left" | "right";
+    readonly rightOrigin: CheckpointId | null; readonly leftOrigin: CheckpointId | null;
+    readonly deletions: readonly CheckpointId[]; readonly compacted?: boolean;
+  }[];
+  readonly restoredDeletions: readonly CheckpointId[];
+  readonly restoredRanges?: readonly { readonly deletion: CheckpointId; readonly spans: readonly CheckpointSpan[] }[];
 }
-export interface KernelTextCheckpoint {
-  readonly runs: readonly KernelTextCheckpointRun[];
-  readonly restoredDeletions: readonly ItemId[];
-  readonly restoredRanges?: readonly { readonly deletion: ItemId; readonly spans: readonly ItemSpan[] }[];
+export type KernelTreeCheckpointNode = readonly [
+  nodeId: string, parentId: string | null, position: string, nodeKind: string,
+  deleted: 0 | 1, actor: number, seq: number, clock: number,
+  ...tail: [] | [CheckpointStamp | null] | [CheckpointStamp | null, CheckpointStamp]
+];
+export type KernelLwwRegisterTuple = readonly [
+  key: string, actor: number, seq: number, clock: number, ...entry: [0] | [1, KernelValue]
+];
+export type KernelPeritextMarkTuple = readonly [
+  actor: number, seq: number, clock: number, startActor: number, startSeq: number, endActor: number, endSeq: number,
+  key: KernelMarkKey, value: KernelValue, ...extension: [] | [0 | 1 | 2 | 3] | [0 | 1 | 2 | 3, readonly CheckpointSpan[]]
+];
+export interface KernelChunkStateCheckpoint {
+  readonly actors: readonly string[];
   readonly clock?: number;
-  /** Actor intervals, rather than a maximum sequence, preserve holes after reordering. */
-  readonly seen: readonly ItemSpan[];
+  readonly seen: readonly CheckpointSpan[];
+  readonly text?: KernelTextCheckpointV3;
+  readonly tree?: readonly KernelTreeCheckpointNode[];
+  readonly map?: readonly (readonly [nodeId: string, registers: readonly KernelLwwRegisterTuple[]])[];
+  readonly marks?: readonly KernelPeritextMarkTuple[];
 }
-/** Operation-based snapshot preserves identities, deletion attribution and branch state. */
 export interface KernelChunkSnapshot {
-  readonly formatVersion: 2; readonly chunkId: string;
+  readonly formatVersion: typeof KERNEL_SNAPSHOT_FORMAT_VERSION; readonly chunkId: string;
   readonly operations: readonly OpEnvelope[]; readonly versionVector: VersionVector;
-  readonly textCheckpoint?: KernelTextCheckpoint;
+  readonly stateCheckpoint?: KernelChunkStateCheckpoint;
 }
 export interface KernelTextRun { readonly start: ItemId; readonly text: string; readonly deleted: boolean; readonly length?: number }
 export interface KernelTreeNode { readonly nodeId: string; readonly parentId: string | null; readonly position: string; readonly nodeKind: string; readonly deleted: boolean }
@@ -105,7 +123,7 @@ export interface ChunkProjectionSnapshot {
   readonly suggestions: readonly SuggestionHunk[];
 }
 export interface KernelApplyResult { readonly applied: number; readonly changedChunkIds: readonly string[]; readonly versionVector: VersionVector; readonly operations: readonly OpEnvelope[] }
-export interface KernelSyncDelta extends KernelApplyResult { readonly presence?: ActorPresence; readonly requestedChunkIds?: readonly string[] }
+export interface KernelSyncDelta extends KernelApplyResult { readonly presence?: ActorPresence; readonly resyncChunkIds?: readonly string[]; readonly requestedChunkIds?: readonly string[] }
 export interface OpenKernelSummary { readonly documentId: string; readonly kind: "document" | "presentation" | "workbook"; readonly chunkIds: readonly string[]; readonly outline: DocumentOutline }
 export type SemanticDefinitionKind = "style" | "name" | "table" | "rule" | "master";
 export type SemanticTarget =
@@ -134,7 +152,7 @@ export interface KernelActorOptions {
   readonly initialSequence?: number; readonly initialClock?: number;
 }
 export interface KernelOpOptions { readonly branchId?: BranchId; readonly agentRunId?: string }
-export interface KernelCompactionOptions { readonly confirmedVector: VersionVector; readonly activeAnchors?: readonly ItemRangeAnchor[] }
+export interface KernelCompactionOptions { readonly confirmedVector: VersionVector; readonly protectedSpans?: readonly ItemSpan[]; readonly activeAnchors?: readonly ItemRangeAnchor[] }
 /** Synchronous pure document state; no transport, storage, agent loop or global room state. */
 export interface DocumentKernel {
   registerChunk(chunkId: string): void;
@@ -145,6 +163,7 @@ export interface DocumentKernel {
   projectChunk(chunkId: string, branchId?: BranchId): ChunkProjectionSnapshot;
   exportChunk(chunkId: string): KernelChunkSnapshot;
   loadChunk(snapshot: KernelChunkSnapshot): void;
+  rehydrateCompactedChunk(snapshot: KernelChunkSnapshot): KernelApplyResult;
   manageSuggestionBranch(command: SuggestionBranchCommand): KernelApplyResult;
   revertAgentRun(agentRunId: string): KernelApplyResult;
   compact(options: KernelCompactionOptions): CompactionStats;

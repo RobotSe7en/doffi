@@ -89,6 +89,13 @@ export class PresentationV3Editor {
     const center = document.createElement("div"); center.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; body.append(center);
     const stageHost = document.createElement("div"); stageHost.style.cssText = "position:relative;flex:1;min-height:240px"; center.append(stageHost);
     this.stage = new PresentationV3Stage(stageHost, session, { ...options.stage, onError: error => this.report(error) });
+    const unpin = session.protectReadChunks?.(() => {
+      const ids = new Set<string>();
+      if (this.input) ids.add(this.input.target.chunkId);
+      if ((this.drag || this.notesComposing) && this.stage.activeChunkId) ids.add(this.stage.activeChunkId);
+      return ids;
+    });
+    if (unpin) this.offs.push(unpin);
     this.thumbnails = options.thumbnails === false ? undefined : new PresentationThumbnailStrip(strip, session, { width: 160, maxEntries: 64, maxBytes: 24_000_000, onSelect: id => { void this.showSlide(id).catch(error => this.report(error)); }, imageSource: sha => [...this.stage.slide?.querySelectorAll<HTMLImageElement>("img[data-asset-sha256]") ?? []].find(image => image.dataset.assetSha256 === sha && image.complete && image.naturalWidth > 0), onError: error => this.report(error) });
     if (this.chrome.notes) {
       const notesLabel = document.createElement("label"); notesLabel.textContent = "演讲者备注"; notesLabel.style.cssText = "display:flex;flex-direction:column;padding:4px 8px;background:white";

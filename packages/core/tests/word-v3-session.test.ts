@@ -395,7 +395,15 @@ async function nativeTableSession(rows: string, grid: number[], revisions: impor
   const metadata = JSON.parse(decodeText(files.get("metadata.json")!));
   metadata.word.tables = [{ nodeId: "t", grid, continuationFormats }, ...extraTables]; metadata.word.revisions = revisions;
   files.set("metadata.json", encode(JSON.stringify(metadata)));
-  const source = createWordChunkPlan(openDocument(files, { kind: "document" })), target = await store({ ...source, snapshots: source.snapshots.map(snapshot => ({ ...snapshot, operations: snapshot.operations.map(op => op.payload.kind === "tree-create" && positions[op.payload.nodeId] ? { ...op, payload: { ...op.payload, position: positions[op.payload.nodeId]! } } : op) })) });
+  const source = createWordChunkPlan(openDocument(files, { kind: "document" }));
+  const target = await store({ ...source, snapshots: source.snapshots.map(snapshot => {
+    const base = snapshot.stateCheckpoint!;
+    const tree = base.tree!.map(node => {
+      const [id, parent, position, kind, deleted, actor, seq, clock] = node;
+      return [id, parent, positions[id] ?? position, kind, deleted, actor, seq, clock] as const;
+    });
+    return { ...snapshot, stateCheckpoint: { ...base, tree } };
+  }) });
   const session = createWordKernelSession({ actorId: "review", store: target, clientOptions: { inlineFallback: true } }); await session.open(); return session;
 }
 const tableCell = (id: string, attrs = ""): string => `<td data-node-id="${id}" ${attrs}><p data-node-id="${id}-p">${id}</p></td>`;

@@ -67,6 +67,8 @@ export class PresentationV3TextInput {
   private items: readonly ItemId[] = [];
   constructor(readonly element: HTMLElement, readonly session: PresentationKernelSession, readonly target: PresentationNodeTarget, readonly options: PresentationTextInputOptions = {}) {
     this.base = this.node().text ?? ""; this.observedBuffer = this.base; this.items = this.identities(); element.contentEditable = "true"; element.spellcheck = false; element.dataset.presentationEditing = "true"; element.style.outline = "1px solid #2563eb"; this.ensureEmptyParagraphs();
+    const unpin = session.protectReadChunks?.(() => new Set([this.target.chunkId]));
+    if (unpin) this.off.push(unpin);
     const start = (): void => { this.bufferEpoch++; this.composing = true; this.options.onSelectionChange?.(); };
     const end = (): void => { this.composing = false; this.capture(true); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
     const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(true); };

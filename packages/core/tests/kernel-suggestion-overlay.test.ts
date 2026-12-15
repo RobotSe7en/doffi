@@ -115,7 +115,7 @@ describe("concurrent suggestions, exact compensation and compaction", () => {
     let checkpoint = third.exportChunk("c");
     for (let cycle = 0; cycle < 4; cycle++) {
       const reopened = createDocumentKernel({ actorId: "third" }); reopened.loadChunk(checkpoint); reopened.compact({ confirmedVector: reopened.versionVector() }); const next = reopened.exportChunk("c");
-      expect(next.textCheckpoint!.restoredRanges).toEqual(checkpoint.textCheckpoint!.restoredRanges); checkpoint = next;
+      expect(next.stateCheckpoint!.text!.restoredRanges).toEqual(checkpoint.stateCheckpoint!.text!.restoredRanges); checkpoint = next;
     }
   });
 
@@ -138,9 +138,9 @@ describe("concurrent suggestions, exact compensation and compaction", () => {
   it("rejects malformed checkpoint graphs atomically and respects unloaded-chunk actor high-water marks", () => {
     const root = createDocumentKernel({ actorId: "a" }); root.insertText("c", 0, "AB"); root.insertText("other", 0, "C"); const snapshot = root.exportChunk("c"), lazy = createDocumentKernel({ actorId: "a" }); lazy.loadChunk(snapshot); expect(lazy.insertText("c", 2, "D").opId.seq).toBe(4);
     root.compact({ confirmedVector: root.versionVector() }); const checkpoint = root.exportChunk("c");
-    const malformed: KernelChunkSnapshot = { ...checkpoint, textCheckpoint: { ...checkpoint.textCheckpoint!, runs: [{ start: { actor: "x", seq: 1 }, text: "X", parent: { actor: "y", seq: 1 }, side: "right", rightOrigin: null, leftOrigin: { actor: "y", seq: 1 }, deletions: [] }, { start: { actor: "y", seq: 1 }, text: "Y", parent: { actor: "x", seq: 1 }, side: "right", rightOrigin: null, leftOrigin: { actor: "x", seq: 1 }, deletions: [] }] } };
+    const malformed: KernelChunkSnapshot = { ...checkpoint, stateCheckpoint: { ...checkpoint.stateCheckpoint!, text: { ...checkpoint.stateCheckpoint!.text!, runs: [{ start: [0, 1], text: "X", parent: [0, 2], side: "right", rightOrigin: null, leftOrigin: [0, 2], deletions: [] }, { start: [0, 2], text: "Y", parent: [0, 1], side: "right", rightOrigin: null, leftOrigin: [0, 1], deletions: [] }] } } };
     const target = createDocumentKernel({ actorId: "target" }); expect(() => target.loadChunk(malformed)).toThrow(/cycle/); expect(target.chunkIds()).toEqual([]);
-    const overlap = { ...checkpoint, textCheckpoint: { ...checkpoint.textCheckpoint!, runs: [{ ...checkpoint.textCheckpoint!.runs[0]! }, { ...checkpoint.textCheckpoint!.runs[0]!, start: { actor: "a", seq: 2 } }] } }; expect(() => target.loadChunk(overlap)).toThrow(); expect(target.chunkIds()).toEqual([]);
+    const overlap: KernelChunkSnapshot = { ...checkpoint, stateCheckpoint: { ...checkpoint.stateCheckpoint!, text: { ...checkpoint.stateCheckpoint!.text!, runs: [{ ...checkpoint.stateCheckpoint!.text!.runs[0]! }, { ...checkpoint.stateCheckpoint!.text!.runs[0]!, start: [0, 2] }] } } }; expect(() => target.loadChunk(overlap)).toThrow(); expect(target.chunkIds()).toEqual([]);
   });
 
   it("replays cycle-forming moves safely and keeps separate property registers", () => {

@@ -51,6 +51,9 @@ export class PresentationV3Stage {
   private requestedZoom: number | undefined;
   private documentPlane: HTMLElement | undefined;
   private readonly reviewChunks = new Set<string>();
+  private readonly loadingReviews = new Set<ReadonlySet<string>>();
+  private readonly recent = new Set<string>();
+  private neighbors: string[] = [];
   private reviewLimit = 4;
   private reviewTheme = "";
   private reviewResolver: SourceStyleResolver | undefined;
@@ -177,6 +180,14 @@ export class PresentationV3Stage {
     this.observers.push(session.onChange(changed), session.onDefinitionsChange(affects => {
       if (this.requestedId && affects(this.requestedId)) changed([this.requestedId]);
     }));
+    const unpin = session.protectReadChunks?.(() => {
+      const pinned = new Set([...this.neighbors, ...this.reviewChunks]);
+      if (this.requestedId) pinned.add(this.requestedId);
+      if (this.activeChunkId) pinned.add(this.activeChunkId);
+      for (const loading of this.loadingReviews) for (const id of loading) pinned.add(id);
+      return pinned;
+    });
+    if (unpin) this.observers.push(unpin);
     this.ready = this.showSlide(options.initialSlide ?? 0);
   }
   get fonts(): readonly FontResolution[] {
@@ -224,6 +235,18 @@ export class PresentationV3Stage {
     await this.work;
     await Promise.all(this.mediaWork);
   }
+  private remember(ids: Iterable<string>): void {
+    for (const id of ids) { this.recent.delete(id); this.recent.add(id); }
+    if (this.recent.size <= 12 || this.disposed || !this.session.releaseReadChunks) return;
+    // Release outside the navigation promise. The session rechecks pins after
+    // the Worker replies, including a competing navigation or inline input.
+    void this.work.catch(() => {}).then(() => {
+      if (this.disposed || this.recent.size <= 12) return;
+      const ids = [...this.recent].slice(0, this.recent.size - 12);
+      for (const id of ids) this.recent.delete(id);
+      return this.session.releaseReadChunks(ids);
+    }).catch(error => this.options.onError?.(error));
+  }
   async showSlide(indexOrChunkId: number | string): Promise<void> {
     if (this.disposed)
       throw new DocumentError(
@@ -245,10 +268,13 @@ export class PresentationV3Stage {
       return;
     }
     this.requestedId = id;
+    const index = slides.findIndex(s => s.chunkId === id);
+    this.neighbors = [slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter((s): s is string => !!s);
     const generation = ++this.generation,
       mediaGeneration = this.media.beginSlide();
     const operation = (async () => {
       const view = await this.session.loadSlide(id);
+      this.remember([id]);
       if (this.disposed || generation !== this.generation) return;
       const styles = this.session.getStyles();
       if (this.themeStyle.textContent !== styles.themeCss)
@@ -308,7 +334,14 @@ export class PresentationV3Stage {
         if (activeReview >= this.reviewLimit) requested[requested.length - 1] = descriptors[activeReview]!;
         const live = new Set(requested.map(slide=>slide.chunkId));
         for (const key of this.reviews.keys()) if (!live.has(key)) this.reviews.delete(key);
-        const reviewViews = await Promise.all(requested.map(descriptor => descriptor.chunkId === id ? view : this.reviews.get(descriptor.chunkId)?.view ?? this.session.loadSlide(descriptor.chunkId)));
+        this.loadingReviews.add(live);
+        let reviewViews: SlideChunkView[];
+        try {
+          reviewViews = await Promise.all(requested.map(descriptor => descriptor.chunkId === id ? view : this.reviews.get(descriptor.chunkId)?.view ?? this.session.loadSlide(descriptor.chunkId)));
+        } finally {
+          this.loadingReviews.delete(live);
+          this.remember(live);
+        }
         if (this.disposed || generation !== this.generation) return;
         this.reviewChunks.clear(); requested.forEach(slide=>this.reviewChunks.add(slide.chunkId));
         if (reviewViews.some(review=>review.annotations.length)) {
@@ -409,13 +442,9 @@ export class PresentationV3Stage {
       }
       this.listeners.forEach((listener) => listener(view));
       if (this.options.prewarm !== false) {
-        const index = slides.findIndex((s) => s.chunkId === id);
-        void this.session
-          .ensureChunksLoaded(
-            [slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter(
-              (s): s is string => !!s,
-            ),
-          )
+        const neighbors = this.neighbors;
+        void this.session.ensureChunksLoaded(neighbors)
+          .then(() => this.remember(neighbors))
           .catch((error) => this.options.onError?.(error));
       }
     })().catch(error => {
@@ -567,6 +596,7 @@ export class PresentationV3Stage {
     this.fontProbes.clear();
     this.fontResults = [];
     this.reviews.clear();
+    this.recent.clear(); this.reviewChunks.clear(); this.loadingReviews.clear();
     this.viewport.replaceChildren();
     this.root.replaceChildren();
     this.element.remove();

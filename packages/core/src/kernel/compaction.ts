@@ -1,4 +1,4 @@
-import type { ItemId, ItemRangeAnchor, ItemSpan, OpEnvelope } from "./types.js";
+import type { ItemId, ItemRangeAnchor, ItemSpan, KernelCompactionOptions, OpEnvelope } from "./types.js";
 import { itemKey } from "./fugue-text.js";
 
 /** References from pending suggestions and live annotations pin their exact items. */
@@ -21,4 +21,29 @@ export function protectedKernelItems(anchors: readonly ItemRangeAnchor[], operat
     else if (p.kind === "mark") { add(p.start); add(p.end); }
   }
   return result;
+}
+
+export function compactionProtection(chunkId: string, operations: readonly OpEnvelope[], pending: readonly OpEnvelope[], options: KernelCompactionOptions) {
+  const protectedIds = new Set<string>(), agentNodes = new Set<string>();
+  const references = [...pending];
+  for (const op of pending) {
+    if (op.condition?.previous) protectedIds.add(itemKey(op.condition.previous));
+    for (const id of op.condition?.marks ?? []) protectedIds.add(itemKey(id));
+  }
+  for (const op of operations) {
+    const p = op.payload;
+    if (p.kind === "suggestion-status") for (const accepted of p.acceptedOps ?? []) protectedIds.add(itemKey(accepted.opId));
+    if (op.actorKind === "agent" && op.branchId === "main" && p.kind === "tree-create") agentNodes.add(p.nodeId);
+    if (op.actorKind === "agent" || p.kind === "suggestion-status" || p.kind === "text-restore") protectedIds.add(itemKey(op.opId));
+  }
+  for (const op of operations) {
+    const p = op.payload;
+    if (op.actorKind === "human" && ("nodeId" in p && agentNodes.has(p.nodeId) || "parentId" in p && p.parentId && agentNodes.has(p.parentId)))
+      protectedIds.add(itemKey(op.opId));
+    if (protectedIds.has(itemKey(op.opId))) references.push(op);
+  }
+  const items = protectedKernelItems(options.activeAnchors?.filter(a => a.chunkId === chunkId) ?? [], references);
+  for (const span of options.protectedSpans ?? []) items.addSpan(span);
+  for (const op of pending) for (const span of op.condition?.spans ?? []) items.addSpan(span);
+  return { protectedIds, items };
 }

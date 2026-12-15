@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { lexer } from "css-tree";
 import { DocumentError, wordStage3MarkKeys } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
@@ -95,7 +96,7 @@ export class WordV3Commands {
   setParagraphProperties(target: WordNodeTarget, properties: WordParagraphProperties): Promise<void>;
   setParagraphProperties(targetOrProperties: WordNodeTarget | WordParagraphProperties, properties?: WordParagraphProperties): Promise<void> {
     return this.run(async () => {
-      const point = properties === undefined ? await this.logicalPoint(this.focus()) : typeof targetOrProperties === "string" ? { chunkId: this.session.getStyles().word.nodeChunks[targetOrProperties] ?? this.session.loadedChunkIds.find(id => this.session.getChunk(id)?.nodes.has(targetOrProperties))!, nodeId: targetOrProperties, offset: 0 } : { ...targetOrProperties as Exclude<WordNodeTarget, string>, offset: 0 };
+      const point = properties === undefined ? await this.logicalPoint(this.focus()) : typeof targetOrProperties === "string" ? { chunkId: wordNodeChunk(this.session.getStyles().word, targetOrProperties) ?? this.session.loadedChunkIds.find(id => this.session.getChunk(id)?.nodes.has(targetOrProperties))!, nodeId: targetOrProperties, offset: 0 } : { ...targetOrProperties as Exclude<WordNodeTarget, string>, offset: 0 };
       const target = properties === undefined ? await this.paragraphTargets() : await this.logicalPoint(point);
       await this.session.setParagraphProperties(target, properties ?? targetOrProperties as WordParagraphProperties);
     });
