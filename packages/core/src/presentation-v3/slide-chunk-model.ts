@@ -1,14 +1,13 @@
 import { parse, type DefaultTreeAdapterTypes as Tree } from "parse5";
 import { contentSource } from "../document/model-source.js";
-import { createDocumentKernel } from "../kernel/document-kernel.js";
+import { createInitialChunkSnapshotBuilder } from "../kernel/initial-snapshot.js";
 import type { ContentDocumentModel, DeepReadonly } from "../runtime.js";
 import type { PresentationDocumentMetadata } from "../contracts/presentation.js";
-import type { KernelOpPayload, ItemId } from "../kernel/types.js";
+import type { ItemSpan } from "../kernel/types.js";
 import { DocumentError } from "../errors.js";
 import { setPresentationStyles } from "./storage.js";
-import { projectSlideChunk, SlideTextIndex } from "./slide-projection.js";
-import type { SlideAnnotation, SlideNodeView } from "./types.js";
-import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
+import type { SlideAnnotation } from "./types.js";
+import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationValue } from "./types.js";
 import type { PresentationCasReference, PresentationChunkPlan, PresentationSourceNode, SlideChunkDescriptor } from "./types.js";
 const element = (node: Tree.Node): node is Tree.Element => "tagName" in node;
 const attrs = (node: Tree.Element): Record<string, string> => Object.fromEntries(node.attrs.map(a => [a.prefix ? `${a.prefix}:${a.name}` : a.name, a.value]));
@@ -74,38 +73,42 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
     const styles = setPresentationStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, source.styles.map((s, i) => `/*doffi-presentation-style:${i}*/\n${s.css}`).join("\n"), { metadata: { ...metadata, presentation: sharedPresentation }, shell, slides, stylePaths: source.manifest.styles, assets, ...(options.nativeResiduals ? { nativeResiduals: options.nativeResiduals.filter(n => !slides.some(s => s.slideId === n.ownerId || s.rootNodeId === n.ownerId) && !allPageNodes.has(n.ownerId)) } : {}) });
     const directory = slides.map(slide => ({ ...slide, commentCount: 0 }));
     const makeSnapshot = (descriptor: SlideChunkDescriptor, index: number): PresentationChunkPlan["snapshots"][number] => {
-        const kernel = createDocumentKernel({ actorId: `presentation-import:${descriptor.chunkId}`, actorKind: "system" }), operations = [] as ReturnType<typeof kernel.createLocalOp>[], ids = new Set<string>(), roots = work.get(descriptor.chunkId)!;
-        let serial = 0, tail: ItemId | null = null;
-        const op = (payload: KernelOpPayload): ReturnType<typeof kernel.createLocalOp> => { const result = kernel.createLocalOp(descriptor.chunkId, payload); operations.push(result); return result; };
-        const set = (id: string, key: string, value: unknown): void => { op({ kind: "map-set", nodeId: id, key, value: presentationValue(value) }); };
-        const encode = (node: Tree.Node, parentId: string | null, pos: string): void => {
-            if (!element(node) && !("value" in node))
-                return;
+        const actorId = `presentation-import:${descriptor.chunkId}`;
+        const builder = createInitialChunkSnapshotBuilder({ chunkId: descriptor.chunkId, actorId });
+        const ids = new Set<string>(), roots = work.get(descriptor.chunkId)!;
+        // Descendant leaves occupy a contiguous slice in document order. Keep
+        // the slice boundaries instead of copying spans for each ancestor.
+        const leaves: { startSeq: number; length: number }[] = [];
+        const byNode = new Map<string, { first: number; end: number; text: string }>();
+        let serial = 0;
+        const set = (id: string, key: string, value: unknown): void => builder.setProperty(id, key, presentationValue(value));
+        const item = (seq: number) => ({ actor: actorId, seq });
+        const encode = (node: Tree.Node, parentId: string | null, pos: string): string => {
+            if (!element(node) && !("value" in node)) return "";
             const sourceId = element(node) ? nodeId(node) : undefined, id = sourceId ?? `pv3-${descriptor.chunkId}-${serial++}`;
-            if (sourceId)
-                ids.add(sourceId);
-            op({ kind: "tree-create", nodeId: id, parentId, position: pos, nodeKind: element(node) ? "element" : "text" });
+            if (sourceId) ids.add(sourceId);
+            const first = leaves.length;
+            builder.addTreeNode(id, parentId, pos, element(node) ? "element" : "text");
             set(id, "tagName", element(node) ? node.tagName : "#text");
             set(id, "sourceIdentity", !!sourceId);
+            let text = "";
             if (element(node)) {
-                for (const [key, value] of Object.entries(attrs(node)))
-                    set(id, `attr:${key}`, value);
-                if (node.tagName === "img" && assets[attrs(node).src ?? ""])
-                    set(id, "asset", assets[attrs(node).src!]!);
-                node.childNodes.forEach((child, index) => encode(child, id, importPosition(index)));
-                if (node.tagName === "br") {
-                    const inserted = op({ kind: "text-insert", left: tail, right: null, text: PRESENTATION_TEXT_START + "\n" + PRESENTATION_TEXT_END });
-                    set(id, "textStart", inserted.opId);
-                    tail = presentationItem(inserted.opId, 2);
-                    set(id, "textEnd", tail);
-                }
+                const attributes = attrs(node);
+                for (const [key, value] of Object.entries(attributes)) set(id, `attr:${key}`, value);
+                if (node.tagName === "img") {
+                    text = "\ufffc";
+                    if (assets[attributes.src ?? ""]) set(id, "asset", assets[attributes.src!]!);
+                } else if (node.tagName === "br") text = "\n";
+                else text = node.childNodes.map((child, index) => encode(child, id, importPosition(index))).join("");
+            } else text = String(node.value);
+            if (!element(node) || node.tagName === "br") {
+                const { startSeq } = builder.appendText(PRESENTATION_TEXT_START + text + PRESENTATION_TEXT_END);
+                set(id, "textStart", item(startSeq));
+                set(id, "textEnd", item(startSeq + text.length + 1));
+                leaves.push({ startSeq: startSeq + 1, length: text.length });
             }
-            else {
-                const text = PRESENTATION_TEXT_START + String(node.value) + PRESENTATION_TEXT_END, inserted = op({ kind: "text-insert", left: tail, right: null, text });
-                set(id, "textStart", inserted.opId);
-                tail = presentationItem(inserted.opId, text.length - 1);
-                set(id, "textEnd", tail);
-            }
+            if (sourceId) byNode.set(sourceId, { first, end: leaves.length, text });
+            return text;
         };
         roots.forEach((root, index) => encode(root, null, importPosition(index)));
         set(descriptor.rootNodeId, "slide", descriptor);
@@ -124,7 +127,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
             set(descriptor.rootNodeId, `record:${key}`, value);
         for (const annotation of annotations)
             set(descriptor.rootNodeId, `nativeAnnotation:${annotation.annotationId}`, annotation);
-        // Attach playback references while the owner kernel is live.
+        // Attach playback references to their owning slide.
         if (options.media?.size) for (const owner of ids) {
             const media = options.media.get(owner);
             if (!media) continue;
@@ -132,39 +135,31 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
             set(owner, "media", media);
             set(owner, "attr:data-office-media-src", media.path);
         }
-        kernel.applyLocalOps(operations);
-        if (!annotations.length) return kernel.exportChunk(descriptor.chunkId);
-        const view = projectSlideChunk(kernel.projectChunk(descriptor.chunkId), styles), textIndex = new SlideTextIndex(view.projection), annotationOps = [] as typeof operations;
-        const leaves = (node: SlideNodeView): SlideNodeView[] => node.from !== undefined ? [node] : node.children.flatMap(leaves);
         for (const original of annotations) {
             let anchor: SlideAnnotation["anchor"] = { kind: "node-item", nodeId: original.anchor.kind === "node" ? original.anchor.nodeId : descriptor.rootNodeId };
             const anchors: import("../kernel/types.js").ItemRangeAnchor[] = [];
             const nativeRanges = original.anchor.kind === "text" ? [original.anchor] : original.anchor.kind === "text-set" ? original.anchor.ranges : [];
             for (const native of nativeRanges) {
-                const target = view.nodes.get(native.nodeId), ranges: {
-                    from: number;
-                    to: number;
-                }[] = [];
+                const target = byNode.get(native.nodeId);
+                if (!target) continue;
+                const originalSpans: ItemSpan[] = [];
                 let cursor = 0;
-                for (const leaf of target ? leaves(target) : []) {
-                    const a = Math.max(native.from, cursor), b = Math.min(native.to, cursor + (leaf.text?.length ?? 0));
-                    if (b > a)
-                        ranges.push({ from: leaf.from! + a - cursor, to: leaf.from! + b - cursor });
-                    cursor += leaf.text?.length ?? 0;
+                for (let i = target.first; i < target.end && cursor < native.to; i++) {
+                    const leaf = leaves[i]!, a = Math.max(native.from, cursor), b = Math.min(native.to, cursor + leaf.length);
+                    if (b > a) originalSpans.push({ start: item(leaf.startSeq + a - cursor), length: b - a });
+                    cursor += leaf.length;
                 }
-                if (ranges.length) {
-                    const from = ranges[0]!.from, to = ranges[ranges.length - 1]!.to;
-                    anchors.push({ kind: "item-range", chunkId: descriptor.chunkId, start: textIndex.itemAt(from), end: textIndex.itemAt(to - 1), bias: "after", quoteFallback: native.quote, originalSpans: ranges.flatMap(r => textIndex.spans(r.from, r.to)) });
+                if (originalSpans.length) {
+                    const last = originalSpans[originalSpans.length - 1]!;
+                    anchors.push({ kind: "item-range", chunkId: descriptor.chunkId, start: originalSpans[0]!.start, end: item(last.start.seq + last.length - 1), bias: "after", quoteFallback: native.quote, originalSpans });
                 }
             }
             if (anchors.length)
                 anchor = anchors[0]!;
-            const annotation: SlideAnnotation = { annotationId: original.annotationId, anchor, ...(anchors.length ? { anchors } : {}), body: original.instruction ?? (original.bodyNodeId ? view.nodes.get(original.bodyNodeId)?.text ?? "" : ""), status: original.status, format: p.comments.find(c => c.annotationId === original.annotationId)?.format ?? p.commentFormat, original };
-            annotationOps.push(kernel.createLocalOp(descriptor.chunkId, { kind: "map-set", nodeId: descriptor.rootNodeId, key: `annotation:${original.annotationId}`, value: presentationValue(annotation) }));
+            const annotation: SlideAnnotation = { annotationId: original.annotationId, anchor, ...(anchors.length ? { anchors } : {}), body: original.instruction ?? (original.bodyNodeId ? byNode.get(original.bodyNodeId)?.text ?? "" : ""), status: original.status, format: p.comments.find(c => c.annotationId === original.annotationId)?.format ?? p.commentFormat, original };
+            set(descriptor.rootNodeId, `annotation:${original.annotationId}`, annotation);
         }
-        if (annotationOps.length)
-            kernel.applyLocalOps(annotationOps);
-        return kernel.exportChunk(descriptor.chunkId);
+        return builder.build();
     };
     const vector: Record<string, number> = Object.create(null) as Record<string, number>;
     function* generateSnapshots(): Generator<PresentationChunkPlan["snapshots"][number]> {

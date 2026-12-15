@@ -81,7 +81,28 @@ describe("presentation v3 complete pointer and review interaction", () => {
   });
   it("discards stale offscreen thumbnail renders and passes fresh styles after invalidation", async () => {
     await mount();
-    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const strip=editor.thumbnails,origLoad=session.loadSlide.bind(session),origBuild=strip.builder.build.bind(strip.builder);let entered,release,hold=false;const seenStyles=[];strip.builder.build=(view,styles)=>{seenStyles.push(styles===session.getStyles());return origBuild(view,styles)};const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);const staleView=await origLoad('slide.1');session.loadSlide=async id=>{if(id==='slide.1'&&hold){hold=false;entered();await gate;return staleView}return origLoad(id)};strip.cache.delete('slide.1');hold=true;strip.invalidate('slide.1');await ready;await session.moveObject({chunkId:'slide.1',nodeId:'shape-1'},321,111);const fresh=session.getSlide('slide.1');release();await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await strip.refresh();await editor.idle();const cached=strip.cache.get('slide.1')?.revision;await editor.showSlide('slide.1');await editor.idle();const stageX=presentationV3.readPresentationGeometry(editor.stage.scene.objects.find(o=>o.node.nodeId==='shape-1').node.attributes).x;return{cachedMatchesFresh:cached===fresh,cachedIsStale:cached===staleView,allStylesCurrent:seenStyles.length>0&&seenStyles.every(Boolean),stageX,sha:window.__presentationV3DigestCalls}})()`);
+    // Trace each bitmap back to the view actually painted by the serialized
+    // paint queue. Production cache entries must never own the view.
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
+      const strip=editor.thumbnails,origLoad=session.loadSlide.bind(session),origBuild=strip.builder.build.bind(strip.builder);
+      const origAdd=strip.cache.add.bind(strip.cache),painted=new WeakMap(),seenStyles=[];
+      let entered,release,hold=false,source;
+      strip.builder.build=(view,styles)=>{seenStyles.push(styles===session.getStyles());source=view;return origBuild(view,styles)};
+      strip.cache.add=(id,entry)=>{painted.set(entry,source);return origAdd(id,entry)};
+      const ready=new Promise(r=>entered=r),gate=new Promise(r=>release=r);
+      const staleView=await origLoad('slide.1');
+      session.loadSlide=async id=>{if(id==='slide.1'&&hold){hold=false;entered();await gate;return staleView}return origLoad(id)};
+      strip.cache.delete('slide.1');hold=true;strip.invalidate('slide.1');await ready;
+      await session.moveObject({chunkId:'slide.1',nodeId:'shape-1'},321,111);
+      const fresh=session.getSlide('slide.1');release();
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await strip.refresh();await editor.idle();
+      const entry=strip.cache.get('slide.1'),cached=painted.get(entry);
+      await editor.showSlide('slide.1');await editor.idle();
+      const stageX=presentationV3.readPresentationGeometry(editor.stage.scene.objects.find(o=>o.node.nodeId==='shape-1').node.attributes).x;
+      return{cachedMatchesFresh:cached===fresh,cachedIsStale:cached===staleView,cacheKeys:Object.keys(entry).sort(),
+        allStylesCurrent:seenStyles.length>0&&seenStyles.every(Boolean),stageX,sha:window.__presentationV3DigestCalls}
+    })()`);
+    expect(result.cacheKeys).toEqual(["bytes", "source"]);
     expect(result.cachedMatchesFresh).toBe(true);
     expect(result.cachedIsStale).toBe(false);
     expect(result.allStylesCurrent).toBe(true);

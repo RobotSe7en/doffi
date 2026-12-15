@@ -1,5 +1,5 @@
 import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
-import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
+import type { PresentationKernelSession } from "@doffi/core";
 import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail } from "./chart-thumbnail.js";
 import { svgPath } from "../drawing/svg.js";
 import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
@@ -15,7 +15,7 @@ export interface PresentationThumbnailStripOptions {
   readonly imageSource?: (sha256: string) => CanvasImageSource | undefined;
   readonly onError?: (error: unknown) => void;
 }
-interface Thumbnail { readonly source: HTMLCanvasElement | ImageBitmap; readonly bytes: number; readonly revision: SlideChunkView }
+interface Thumbnail { readonly source: HTMLCanvasElement | ImageBitmap; readonly bytes: number }
 export class PresentationThumbnailCache {
   private readonly entries = new Map<string, Thumbnail>();
   private bytes = 0;
@@ -97,6 +97,8 @@ export class PresentationThumbnailStrip {
   private readonly builder: PresentationV3SceneBuilder;
   private readonly slots = new Map<string, { button: HTMLButtonElement; canvas: HTMLCanvasElement }>();
   private readonly pending = new Map<string, { readonly version: number; readonly promise: Promise<void> }>();
+  private readonly cold = new Set<string>();
+  private releaseTimer: number | undefined;
   private readonly invalidations = new Map<string, number>();
   // One downsampled background, shared by the visible window and released
   // together with the other bitmap surfaces on resize or disposal.
@@ -119,6 +121,9 @@ export class PresentationThumbnailStrip {
     this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationV3SceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
     this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
+    const unpin = session.protectReadChunks?.(() => new Set([...this.slots.keys(), ...this.pending.keys()]),
+      id => this.slots.has(id) || this.pending.has(id));
+    if (unpin) this.disposers.push(unpin);
     this.disposers.push(session.onChange(ids => { ids.forEach(id => this.invalidateChunk(id)); schedule(); }));
     this.disposers.push(session.onDefinitionsChange(affects => {
       const size = session.getStyles().presentation.metadata.presentation.size;
@@ -135,6 +140,20 @@ export class PresentationThumbnailStrip {
     }));
     const observer = new document.defaultView!.ResizeObserver(schedule); observer.observe(this.element); this.disposers.push(() => observer.disconnect()); this.ready = this.refresh();
   }
+  // A bitmap can outlive its source page. Debounce during ordinary scrolling,
+  // but start a batch before a continuous scroll grows the resident set.
+  private scheduleRelease(): void {
+    if (this.disposed || !this.cold.size || !this.session.releaseReadChunks) return;
+    const view = this.element.ownerDocument.defaultView!;
+    if (this.releaseTimer !== undefined) view.clearTimeout(this.releaseTimer);
+    const urgent = this.cold.size >= 24 || this.session.loadedChunkIds.length >= 28;
+    this.releaseTimer = view.setTimeout(() => {
+      this.releaseTimer = undefined;
+      const ids = [...this.cold].filter(id => !this.slots.has(id) && !this.pending.has(id));
+      this.cold.clear();
+      if (ids.length) void this.session.releaseReadChunks(ids).catch(error => this.options.onError?.(error));
+    }, urgent ? 0 : 120);
+  }
   get mountedCount(): number { return this.slots.size; }
   get residentBytes(): number { return this.cache.residentBytes + (this.slots.size + (this.background ? 1 : 0)) * this.width * this.height * 4; }
   async setViewport(width: number, pitch: number): Promise<void> {
@@ -145,6 +164,7 @@ export class PresentationThumbnailStrip {
       return;
     for (const id of this.pending.keys())
       this.invalidations.set(id, this.chunkVersion(id) + 1);
+    for (const id of this.slots.keys()) this.cold.add(id);
     this.pending.clear();
     this.cache.dispose();
     this.background?.image.close(); this.background = undefined;
@@ -171,10 +191,12 @@ export class PresentationThumbnailStrip {
     // Visible backings, one downsampled background and the transient canvas/bitmap pair.
     if ((end - start + 3) * rasterBytes >= this.maxBytes) throw new DocumentError("ResourceLimitExceeded", "The thumbnail viewport exceeds its total pixel budget.");
     this.cache.setBudget(this.maxBytes - (end - start + 3) * rasterBytes);
-    for (const [id, slot] of this.slots) if (!visible.has(id)) { slot.canvas.width = 0; slot.canvas.height = 0; slot.button.remove(); this.slots.delete(id); }
+    for (const [id, slot] of this.slots) if (!visible.has(id)) { slot.canvas.width = 0; slot.canvas.height = 0; slot.button.remove(); this.slots.delete(id); this.cold.add(id); }
+    this.scheduleRelease();
     const jobs: Promise<void>[] = [];
     for (let i = start; i < end; i++) {
       const descriptor = slides[i]!, id = descriptor.chunkId; let slot = this.slots.get(id);
+      this.cold.delete(id);
       if (!slot) {
         const button = this.element.ownerDocument.createElement("button"), canvas = this.element.ownerDocument.createElement("canvas"), label = this.element.ownerDocument.createElement("span"); button.type = "button"; button.dataset.slideChunkId = id; button.style.cssText = `position:absolute;left:8px;width:${this.width + 4}px;height:${this.height + 25}px;padding:0;border:2px solid #aab2bf;background:white;cursor:pointer`; canvas.width = this.width; canvas.height = this.height; label.style.cssText = "display:block;font:12px sans-serif"; button.append(canvas, label); button.addEventListener("click", () => this.options.onSelect?.(id)); this.track.append(button); slot = { button, canvas }; this.slots.set(id, slot);
       }
@@ -205,19 +227,24 @@ export class PresentationThumbnailStrip {
               const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
               if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
               if (this.disposed || !this.slots.has(id) || this.chunkVersion(id) !== expectedVersion) { release(source); return; }
-              this.cache.add(id, { source, bytes: this.width * this.height * 4, revision: view });
+              this.cache.add(id, { source, bytes: this.width * this.height * 4 });
             });
             this.paintQueue = paint; await paint;
           })();
           job = { version: expectedVersion, promise: work };
           this.pending.set(id, job);
           const current = job;
-          void work.finally(() => { if (this.pending.get(id) === current) this.pending.delete(id); }).catch(() => {});
+          void work.finally(() => {
+            if (this.pending.get(id) === current) this.pending.delete(id);
+            if (!this.disposed && !this.slots.has(id)) { this.cold.add(id); this.scheduleRelease(); }
+          }).catch(() => {});
         }
         await job.promise; if (!this.disposed && generation === this.generation && this.chunkVersion(id) === expectedVersion && this.slots.get(id) === target) { const bitmap = this.cache.get(id); if (bitmap) { target.canvas.getContext("2d")!.clearRect(0, 0, target.canvas.width, target.canvas.height); target.canvas.getContext("2d")!.drawImage(bitmap.source, 0, 0); } }
       })());
     }
     this.setActive(this.active ?? slides[0]?.chunkId ?? ""); await Promise.all(jobs);
   }
-  dispose(): void { if (this.disposed) return; this.disposed = true; this.background?.image.close(); this.background = undefined; this.generation++; for (const off of this.disposers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; for (const slot of this.slots.values()) { slot.canvas.width = 0; slot.canvas.height = 0; } this.slots.clear(); this.cache.dispose(); this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { if (this.disposed) return; this.disposed = true;
+    if (this.releaseTimer !== undefined) this.element.ownerDocument.defaultView!.clearTimeout(this.releaseTimer);
+    this.cold.clear(); this.background?.image.close(); this.background = undefined; this.generation++; for (const off of this.disposers.splice(0)) off(); if (this.frame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.frame); this.frame = 0; for (const slot of this.slots.values()) { slot.canvas.width = 0; slot.canvas.height = 0; } this.slots.clear(); this.cache.dispose(); this.element.replaceChildren(); this.element.remove(); }
 }

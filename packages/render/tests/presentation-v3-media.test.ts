@@ -46,8 +46,8 @@ describe("presentation v3 bounded media", () => {
 });
 describe("presentation v3 independent thumbnail LRU", () => {
   it("caps count and bytes, updates recency, closes each evicted bitmap exactly once", () => {
-    const cache = new PresentationThumbnailCache(2, 80), a = { close: vi.fn() }, b = { close: vi.fn() }, c = { close: vi.fn() }, entry = (source: unknown) => ({ source: source as ImageBitmap, bytes: 40, revision: {} as never });
+    const cache = new PresentationThumbnailCache(2, 80), a = { close: vi.fn() }, b = { close: vi.fn() }, c = { close: vi.fn() }, entry = (source: unknown) => ({ source: source as ImageBitmap, bytes: 40 });
     cache.add("a", entry(a)); cache.add("b", entry(b)); expect(cache.get("a")).toBeDefined(); cache.add("c", entry(c)); expect(b.close).toHaveBeenCalledTimes(1); expect(cache.get("b")).toBeUndefined(); expect(cache.size).toBe(2); expect(cache.residentBytes).toBe(80); cache.dispose(); cache.dispose(); expect(a.close).toHaveBeenCalledTimes(1); expect(c.close).toHaveBeenCalledTimes(1); expect(cache.residentBytes).toBe(0);
   });
-  it("clears standard Canvas backing stores in the legacy fallback", () => { const cache = new PresentationThumbnailCache(1, 16), canvas = { width: 2, height: 2 } as HTMLCanvasElement; cache.add("a", { source: canvas, bytes: 16, revision: {} as never }); cache.dispose(); expect(canvas.width).toBe(0); expect(canvas.height).toBe(0); });
+  it("clears standard Canvas backing stores in the legacy fallback", () => { const cache = new PresentationThumbnailCache(1, 16), canvas = { width: 2, height: 2 } as HTMLCanvasElement; cache.add("a", { source: canvas, bytes: 16 }); cache.dispose(); expect(canvas.width).toBe(0); expect(canvas.height).toBe(0); });
 });
