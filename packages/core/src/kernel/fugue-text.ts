@@ -430,14 +430,14 @@ export class FugueText {
     const first = this.find(start), last = this.find(end);
     if (!first || !last) return "mixed";
     const order = this.order();
-    let live = false, erased = false;
+    if (first.run.orderIndex > last.run.orderIndex || first.run === last.run && first.offset > last.offset) return "erased";
+    let live = false;
     for (let i = first.run.orderIndex; i <= last.run.orderIndex; i++) {
       const run = order[i]!;
       if (!run.deletions.size) live = true;
-      else if (run.compacted && run.text === "") erased = true;
-      else return "mixed";
+      else if (!run.compacted || run.text !== "") return "mixed";
     }
-    return live === erased ? "mixed" : live ? "live" : "erased";
+    return live ? "live" : "erased";
   }
   originOf(id: ItemId): { left: ItemId | null; right: ItemId | null } | undefined {
     id = this.resolveIdentity(id);

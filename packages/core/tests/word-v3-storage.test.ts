@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { tinyPng } from "../../../tests/tiny-png.js";
 import { createWordDocument } from "../src/word.js";
 import { openDocument } from "../src/document-model.js";
 import { decodeText, encode } from "../src/document/package.js";
@@ -7,7 +8,7 @@ import { decodeSyncFrame, encodeSyncFrame } from "../src/chunk-package/sync-code
 import { InMemoryChunkStore, InMemorySyncRelay } from "../src/chunk-package/memory-store.js";
 import {
   createWordChunkPlan, createWordKernelSession, createWordNodeChunkIndex, materializeWordNodeChunks, readWordStyles,
-  setWordStyles, validateWordNodeChunkIndex, wordNodeChunk, type WordKernelSession,
+  setWordStyles, validateWordNodeChunkIndex, wordChunkNodeBucket, wordNodeChunk, type WordKernelSession,
 } from "../src/word-v3/index.js";
 
 function plan(html = '<p data-node-id="p0">first</p><p data-node-id="p1">second</p>') {
@@ -15,8 +16,8 @@ function plan(html = '<p data-node-id="p0">first</p><p data-node-id="p1">second<
   files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   return createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 });
 }
-async function store() {
-  const source = plan(), target = new InMemoryChunkStore(source.manifest);
+async function store(source = plan()) {
+  const target = new InMemoryChunkStore(source.manifest);
   await target.writeStyles(source.styles.tokens, source.styles.themeCss);
   for (const snap of source.snapshots) await target.commitChunkSnapshot(snap.chunkId, encodeChunkSnapshot(snap), 0);
   return target;
@@ -27,6 +28,13 @@ async function settle(...sessions: WordKernelSession[]) {
 }
 
 describe("Word v3 initial snapshots and compact directories", () => {
+  it("coalesces duplicate numeric and literal IDs in a bucket and accepts Map owners", () => {
+    const owners = { p2: "a", p1: "a", p01: "a", caption: "a" };
+    const bucket = wordChunkNodeBucket([...Object.keys(owners), ...Object.keys(owners)]);
+    expect(bucket).toEqual({ ranges: { p: [[1, 2]] }, singles: ["caption", "p01"] });
+    expect(createWordNodeChunkIndex(new Map(Object.entries(owners)))).toEqual({ a: bucket });
+    expect(materializeWordNodeChunks({ a: bucket })).toEqual(owners);
+  });
   it("assigns one contiguous UTF-16 run beyond the envelope limit and no run for an empty section", () => {
     const body = "𠀀".repeat(500001);
     const snap = plan('<p data-node-id="p"><span data-node-id="inner" style="font-weight:bold">' + body + '</span></p>').snapshots[0]!;
@@ -91,6 +99,62 @@ describe("Word v3 initial snapshots and compact directories", () => {
 });
 
 describe("Word snapshot recovery and protected history", () => {
+  it.each(["human", "agent"] as const)("persists a cold peer checkpoint's directories without loading it for a %s reader", async actorKind => {
+    const relay = new InMemorySyncRelay(), left = await store(), right = await store();
+    const a = createWordKernelSession({ store: left, actorId: "a", clientOptions, transport: relay.createTransport() });
+    const b = createWordKernelSession({ store: right, actorId: "b", actorKind, clientOptions, transport: relay.createTransport() });
+    await a.open();
+    let paragraph: string, annotation: string, sha: string;
+    try {
+      paragraph = await a.splitParagraph("p1", 3);
+      await a.setParagraphProperties("p1", { outlineLevel: 0 });
+      await a.setListNumbering(paragraph, "doffi-bullet");
+      annotation = await a.addAnnotation(await a.createTextAnchor("p1", 0, 2), "peer");
+      sha = await a.insertImage(paragraph, 1, tinyPng(), "image/png");
+      await a.insertTable(paragraph, 2, 1);
+      await a.compact(a.getVersionVector());
+      const load = vi.spyOn(b.client, "loadChunk");
+      await b.open(); await settle(a, b); await b.flush();
+      expect(load.mock.calls.map(([id]) => id)).toEqual(["s0.c0"]);
+      expect(b.loadedChunkIds).toEqual(["s0.c0"]);
+      expect((await right.readChunk("s0.c1")).opLog?.length ?? 0).toBe(0);
+    } finally { await a.dispose(); await b.dispose(); }
+    const reopened = createWordKernelSession({ store: right, actorId: "read", clientOptions });
+    await reopened.open();
+    try {
+      const word = reopened.getStyles().word;
+      expect(reopened.readOutline()).toContainEqual(expect.objectContaining({ chunkId: "s0.c1", nodeId: "p1", title: "sec" }));
+      expect(wordNodeChunk(word, paragraph)).toBe("s0.c1");
+      expect(word.annotationChunks[annotation]).toBe("s0.c1");
+      expect(word.annotationFragments?.[annotation]).toEqual(["s0.c1"]);
+      expect(word.metadata.word!.numbering.some(n => n.numberingId === "doffi-bullet")).toBe(true);
+      expect(Object.values(word.assets).some(asset => asset.sha256 === sha)).toBe(true);
+      expect(word.chunks[1]!.mayHaveTables).toBe(true);
+      expect(reopened.loadedChunkIds).toEqual(["s0.c0"]);
+    } finally { await reopened.dispose(); }
+  });
+  it("reclaims a peer deletion inside a formatted range without pinning its context for undo", async () => {
+    const relay = new InMemorySyncRelay(), size = 50 * 1024;
+    const source = plan('<p data-node-id="p0">A' + "x".repeat(size) + 'Z</p>');
+    const target = await store(source);
+    const s = createWordKernelSession({ store: target, actorId: "me", clientOptions, transport: relay.createTransport() });
+    const peer = createWordKernelSession({ store: await store(source), actorId: "peer", clientOptions, transport: relay.createTransport() });
+    await s.open(); await peer.open();
+    try {
+      await s.formatText("p0", 0, size + 2, { bold: true }); await settle(s, peer);
+      await peer.deleteText("p0", 1, size + 1); await settle(s, peer);
+      const before = await s.client.exportChunkSnapshot("s0.c0");
+      const result = await s.compact(decodeChunkManifest(await target.readManifest()).allocationHighWater!.actors);
+      expect(result.tombstonesRemoved).toBeGreaterThan(0);
+      expect((await s.client.exportChunkSnapshot("s0.c0")).length).toBeLessThan(before.length / 4);
+      expect(await s.undo()).toBe(true);
+      expect((await s.readParagraph("p0")).runs!.some(run => run.marks.bold)).toBe(false);
+      expect(await s.redo()).toBe(true);
+      const p = await s.readParagraph("p0");
+      expect(p.text).toBe("AZ");
+      expect(p.runs!.every(run => run.marks.bold)).toBe(true);
+    } finally { await s.dispose(); await peer.dispose(); }
+  });
   it.each([true, false])("merges offline edits on the hot chunk (flush before reconnect = %s)", async flush => {
     const relay = new InMemorySyncRelay(), ta = relay.createTransport(), tb = relay.createTransport();
     const left = await store(), right = await store();
@@ -178,17 +242,25 @@ describe("Word snapshot recovery and protected history", () => {
       expect((await s.readParagraph("p0")).text).toBe("first");
     } finally { await s.dispose(); }
   });
-  it("retries a failed manifest refresh without repeating a committed text snapshot", async () => {
+  it("skips manifest I/O on typing and retries only the outline after a manifest read failure", async () => {
     const target = await store(), s = createWordKernelSession({ store: target, actorId: "writer", clientOptions });
     await s.open();
     try {
       await s.insertText("p0", 0, "!");
       const save = vi.spyOn(target, "commitChunkSnapshot");
-      const manifest = vi.spyOn(target, "readManifest").mockRejectedValueOnce(new Error("manifest"));
+      const manifest = vi.spyOn(target, "readManifest"), write = vi.spyOn(target, "writeManifest");
+      await s.flush();
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(manifest).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      await s.setParagraphProperties("p0", { outlineLevel: 0 });
+      save.mockClear(); manifest.mockClear().mockRejectedValueOnce(new Error("manifest"));
       await expect(s.flush()).rejects.toThrow("manifest");
       await s.flush();
       expect(manifest).toHaveBeenCalledTimes(2);
       expect(save).toHaveBeenCalledTimes(1);
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(decodeChunkManifest(await target.readManifest()).outline[0]?.nodeId).toBe("p0");
     } finally { await s.dispose(); }
   });
   it("surfaces a resynchronization requirement to the host", async () => {

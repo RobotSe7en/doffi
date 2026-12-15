@@ -8,14 +8,14 @@ import { decodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 import * as digest from "../src/document/assets.js";
 import type { PresentationChunkPlan } from "../src/presentation-v3/index.js";
 afterEach(() => vi.restoreAllMocks());
-function plan(slides = 3): PresentationChunkPlan {
+function plan(slides = 3, firstText?: string): PresentationChunkPlan {
     const files = new Map(createPresentation({ documentId: "presentation-v3" }));
     const metadata = JSON.parse(new TextDecoder().decode(files.get("metadata.json")!));
     metadata.presentation.slides = Array.from({ length: slides }, (_, i) => ({ slideId: `slide-${i}`, rootNodeId: `root-${i}`, layoutId: "layout-blank" }));
     metadata.presentation.objects.push(...Array.from({ length: slides }, (_, i) => ({ kind: "text", nodeId: `box-${i}` })));
     const html = new TextDecoder().decode(files.get("content.html")!).replace(/<section data-node-id="slide-root-1"[\s\S]*?<\/section>/, Array.from({ length: slides }, (_, i) => `<section data-node-id="root-${i}" data-office-kind="slide" data-office-story="slide"><div data-node-id="box-${i}" data-office-kind="text" data-office-x="10" data-office-y="20" data-office-width="300" data-office-height="100"><p data-node-id="p-${i}"><span data-node-id="run-${i}">中文A𠀀-${i}</span></p></div></section>`).join(""));
     files.set("metadata.json", new TextEncoder().encode(JSON.stringify(metadata)));
-    files.set("content.html", new TextEncoder().encode(html));
+    files.set("content.html", new TextEncoder().encode(firstText === undefined ? html : html.replace("中文A𠀀-0", firstText)));
     return createPresentationChunkPlan(openDocument(files, { kind: "presentation" }));
 }
 async function store(source = plan()): Promise<InMemoryChunkStore> { const result = new InMemoryChunkStore(source.manifest); await result.writeStyles(source.styles.tokens, source.styles.themeCss); for (const snapshot of source.snapshots)
@@ -531,19 +531,66 @@ describe("Presentation v3 checkpoint storage and read leases", () => {
             expect(decodeChunkManifest(await target.readManifest()).outline[0]!.chunkId).toBe("slide.8");
         } finally { await s.dispose(); }
     });
-    it("retries a failed manifest refresh without resubmitting an already committed text snapshot", async () => {
+    it("skips manifest I/O for text and retries a failed outline read without resubmitting the snapshot", async () => {
         const target = await store(), s = session(target);
         await s.open();
         try {
             await s.insertText({ chunkId: "slide.0", nodeId: "box-0" }, 0, "x");
             const commit = vi.spyOn(target, "commitChunkSnapshot");
-            const read = vi.spyOn(target, "readManifest").mockRejectedValueOnce(new Error("refresh interrupted"));
+            const read = vi.spyOn(target, "readManifest"), write = vi.spyOn(target, "writeManifest");
+            await s.flush();
+            expect(commit).toHaveBeenCalledTimes(1);
+            expect(read).not.toHaveBeenCalled();
+            expect(write).not.toHaveBeenCalled();
+            await s.setSlideOptions("slide.0", { name: "Renamed" });
+            commit.mockClear(); read.mockClear().mockRejectedValueOnce(new Error("refresh interrupted"));
             await expect(s.flush()).rejects.toThrow("refresh interrupted");
             await s.flush();
             await s.flush();
             expect(commit).toHaveBeenCalledTimes(1);
             expect(read).toHaveBeenCalledTimes(2);
+            expect(write).toHaveBeenCalledTimes(1);
+            expect(decodeChunkManifest(await target.readManifest()).outline[0]?.title).toBe("Renamed");
         } finally { await s.dispose(); }
+    });
+    it("keeps the projected comment count when a cold checkpoint also updates the slide descriptor", async () => {
+        const source = plan(), left = await store(source), right = await store(source), relay = new InMemorySyncRelay();
+        const a = createPresentationKernelSession({ actorId: "left", store: left, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        const b = createPresentationKernelSession({ actorId: "right", store: right, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        await a.open();
+        try {
+            await a.setSlideOptions("slide.2", { name: "Cold" });
+            await a.addAnnotation("slide.2", { kind: "node-item", nodeId: "box-2" }, "peer");
+            await a.compact(decodeChunkManifest(await left.readManifest()).allocationHighWater!.actors);
+            await b.open(); await a.idle(); await b.idle(); await b.flush();
+            expect(b.loadedChunkIds).toEqual(["slide.0"]);
+        } finally { await a.dispose(); await b.dispose(); }
+        const reopened = session(right); await reopened.open();
+        try {
+            expect(reopened.getSlides()[2]).toMatchObject({ commentCount: 1, slide: { name: "Cold" } });
+            expect(reopened.loadedChunkIds).toEqual(["slide.0"]);
+        } finally { await reopened.dispose(); }
+    });
+    it("reclaims a peer deletion inside mark context while retaining both format history endpoints", async () => {
+        const relay = new InMemorySyncRelay(), size = 50 * 1024, source = plan(1, "A" + "x".repeat(size) + "Z");
+        const target = await store(source), t = { chunkId: "slide.0", nodeId: "box-0" };
+        const s = createPresentationKernelSession({ store: target, actorId: "me", transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        const peer = createPresentationKernelSession({ store: await store(source), actorId: "peer", transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        await s.open(); await peer.open();
+        try {
+            await s.formatText(t, 0, size + 2, { bold: true }); await peer.idle();
+            await peer.deleteText(t, 1, size + 1); await s.idle();
+            const before = await s.client.exportChunkSnapshot(t.chunkId);
+            const result = await s.compact(decodeChunkManifest(await target.readManifest()).allocationHighWater!.actors);
+            expect(result.tombstonesRemoved).toBeGreaterThan(0);
+            expect((await s.client.exportChunkSnapshot(t.chunkId)).length).toBeLessThan(before.length / 4);
+            expect(await s.undo()).toBe(true);
+            expect(s.getSlide(t.chunkId)!.projection.marks).toEqual([]);
+            expect(await s.redo()).toBe(true);
+            const slide = s.getSlide(t.chunkId)!;
+            expect(slide.nodes.get(t.nodeId)?.text).toBe("AZ");
+            expect(slide.projection.marks).toEqual([{ key: "bold", from: 1, to: 3, value: true }]);
+        } finally { await s.dispose(); await peer.dispose(); }
     });
     it("reclaims a read pin acquired while awaiting release and rehydrates evicted clean slides", async () => {
         const target = await store(), s = session(target), read = vi.spyOn(target, "readChunk");

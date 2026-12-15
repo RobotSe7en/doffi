@@ -240,7 +240,7 @@ export class PresentationV3Stage {
     if (this.recent.size <= 12 || this.disposed || !this.session.releaseReadChunks) return;
     // Release outside the navigation promise. The session rechecks pins after
     // the Worker replies, including a competing navigation or inline input.
-    void this.work.then(() => {
+    void this.work.catch(() => {}).then(() => {
       if (this.disposed || this.recent.size <= 12) return;
       const ids = [...this.recent].slice(0, this.recent.size - 12);
       for (const id of ids) this.recent.delete(id);

@@ -26,10 +26,10 @@ function suffix(id: string): [string, number] | undefined {
 }
 
 export function wordChunkNodeBucket(ids: Iterable<string>): WordChunkNodeBucket {
-  const groups = new Map<string, number[]>(), singles: string[] = [];
+  const groups = new Map<string, number[]>(), singles = new Set<string>();
   for (const id of ids) {
     const parts = suffix(id);
-    if (!parts) { singles.push(id); continue; }
+    if (!parts) { singles.add(id); continue; }
     const [prefix, n] = parts;
     let group = groups.get(prefix);
     if (!group) groups.set(prefix, group = []);
@@ -40,18 +40,19 @@ export function wordChunkNodeBucket(ids: Iterable<string>): WordChunkNodeBucket 
     const intervals: [number, number][] = [];
     for (const n of numbers.sort((a, b) => a - b)) {
       const last = intervals[intervals.length - 1];
+      if (last && n <= last[1]) continue;
       if (last && n === last[1] + 1) last[1] = n;
       else intervals.push([n, n]);
     }
     ranges[prefix] = intervals;
   }
-  return { ...(groups.size ? { ranges } : {}), ...(singles.length ? { singles: singles.sort() } : {}) };
+  return { ...(groups.size ? { ranges } : {}), ...(singles.size ? { singles: [...singles].sort() } : {}) };
 }
 
-export function createWordNodeChunkIndex(owners: Readonly<Record<string, string>>): WordNodeChunkIndex {
+export function createWordNodeChunkIndex(owners: Readonly<Record<string, string>> | ReadonlyMap<string, string>): WordNodeChunkIndex {
   const groups = new Map<string, string[]>();
-  for (const id of Object.keys(owners)) {
-    const owner = owners[id]!;
+  const entries = typeof owners.entries === "function" ? owners.entries() : Object.entries(owners);
+  for (const [id, owner] of entries) {
     let group = groups.get(owner);
     if (!group) groups.set(owner, group = []);
     group.push(id);

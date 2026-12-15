@@ -187,7 +187,6 @@ export class PresentationKernelSession {
     private readonly dirtySnapshotChunks = new Set<string>();
     private stylesDirty = false;
     private outlineDirty = false;
-    private manifestRefreshPending = false;
     private readonly readPins = new Map<() => ReadonlySet<string>, (id: string) => boolean>();
     private readonly releasing = new Map<string, Promise<boolean>>();
     private releaseCandidates: Set<string> | undefined;
@@ -507,7 +506,7 @@ export class PresentationKernelSession {
                     if (prior && compareOperations(prior, op) >= 0)
                         continue;
                     this.catalogClocks.set(id, op);
-                    next = field === "slide" && p.kind === "map-set" ? { ...next, ...(p.value as unknown as SlideChunkDescriptor), position: next.position, ...(next.deleted !== undefined ? { deleted: next.deleted } : {}) } : field === "position" ? { ...next, position: String((p as {
+                    next = field === "slide" && p.kind === "map-set" ? { ...next, ...(p.value as unknown as SlideChunkDescriptor), position: next.position, ...(next.deleted !== undefined ? { deleted: next.deleted } : {}), ...(next.commentCount !== undefined ? { commentCount: next.commentCount } : {}) } : field === "position" ? { ...next, position: String((p as {
                             value: KernelValue;
                         }).value) } : { ...next, deleted: p.kind === "tree-create" ? false : (p as {
                             deleted: boolean;
@@ -1977,7 +1976,6 @@ export class PresentationKernelSession {
                     for (const span of payload.spans) protectedSpans.push(span);
                 } else if (payload.kind === "mark") {
                     protectedSpans.push({ start: payload.start, length: 1 }, { start: payload.end, length: 1 });
-                    for (const span of payload.context ?? []) protectedSpans.push(span);
                 }
             }
             const stats = await this.client.compact({ confirmedVector, activeAnchors, protectedSpans });
@@ -1991,10 +1989,7 @@ export class PresentationKernelSession {
     flush(): Promise<void> {
         return this.enqueue(async () => {
             this.ready();
-            if (!this.dirtySnapshotChunks.size && !this.stylesDirty && !this.outlineDirty && !this.manifestRefreshPending) return;
-            // A successful write followed by a failed read needs only a manifest
-            // refresh on retry, even when no dirty chunks or directories remain.
-            this.manifestRefreshPending = true;
+            if (!this.dirtySnapshotChunks.size && !this.stylesDirty && !this.outlineDirty) return;
             for (const id of this.dirtySnapshotChunks) {
                 const bytes = await this.client.exportChunkSnapshot(id);
                 await this.store.commitChunkSnapshot(id, bytes, this.clock);
@@ -2015,14 +2010,14 @@ export class PresentationKernelSession {
                 this.collaborationDirty = false;
                 this.stylesDirty = false;
             }
-            this.manifest = decodeChunkManifest(await this.store.readManifest());
             if (this.outlineDirty) {
+                const latest = decodeChunkManifest(await this.store.readManifest());
                 const outline = this.getSlides().map((s, i) => ({ nodeId: s.rootNodeId, chunkId: s.chunkId, title: s.slide.name ?? `Slide ${i + 1}`, level: 0 }));
-                await this.store.writeManifest(encodeChunkManifest({ ...this.manifest, outline }));
+                const manifest = { ...latest, outline };
+                await this.store.writeManifest(encodeChunkManifest(manifest));
+                this.manifest = manifest;
                 this.outlineDirty = false;
-                this.manifest = decodeChunkManifest(await this.store.readManifest());
             }
-            this.manifestRefreshPending = false;
         });
     }
     async dispose(): Promise<void> { if (this.disposed)
