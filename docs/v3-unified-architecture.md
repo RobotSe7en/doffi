@@ -197,7 +197,21 @@ export interface KernelEngine {
 
 ### 3.3 纯净分块协同包与 CAS 媒体协议（逐格式切换后替代 V1 单 HTML 包）
 
-历史实施顺序为 Phase 1 新增独立底座、Phase 2～4 按格式迁移；Wave C 已删除 V1 `DocumentSession`。`openDocument` 只读基础仍在 Office 原生编解码中复用。新格式版本为 `formatVersion: 2`，包结构如下（全量 ZIP 交换仍需后续适配；当前支持宿主按文件路径按需逐片拉取）：
+历史实施顺序为 Phase 1 新增独立底座、Phase 2～4 按格式迁移；Wave C 已删除 V1 `DocumentSession`。`openDocument` 只读基础仍在 Office 原生编解码中复用。宿主按路径读取分块，完整 ZIP 交换仍需后续适配。
+
+#### Wave 2 持久化与重连契约
+
+| 数据 | 版本 | 宿主要求 |
+| --- | --- | --- |
+| `manifest.json` | 2 | 每个块的 `compactedVector` 按 actor 记录压缩过的最大序号，写回旧目录时逐项保留较大值。Workbook 的 Tile 格式保持原样。 |
+| Word 与 Presentation 的 `KernelChunkSnapshot` | 3 | `stateCheckpoint` 包含共享 actor 表、精确的 `seen` 区间、基态时钟以及文本、树、属性、格式。尾部操作的整个身份区间均须与基态不相交。 |
+| `tokens.word` | 2 | `nodeChunkIndex` 按块保存数字后缀闭区间与单点。查询用 `wordNodeChunk`。显式读取运行时 `nodeChunks` 才展开完整映射。 |
+
+旧版 v2 Kernel 快照与 v1 Word 样式载荷会被拒绝。持有旧实验包的宿主需要从原始 Office 文件重新导入，保留原包以免丢失尚未导回 Office 的编辑。
+
+宿主只在全局因果稳定时提交 `confirmedVector`。树只折叠时间戳严格早于所有保留树操作的前缀，因而后续移动仍按完整顺序检查成环。会话将活动批注和撤销、重做的区间传入压缩器。调用底层内核的宿主自行传入 `activeAnchors`、`protectedSpans`。已清空正文的墓碑只保留身份和因果关系。
+
+接收向量只确认连续区间，压缩水位可以跨过空洞。落后端收到 `chunkSnapshot` 时在候选状态中合入本地未覆盖操作，验证后发布。冷块通过独立内核合并并写回存储，直到导航到该块才进入编辑器。单帧超过 32 MiB 时发送 `resyncRequired`，宿主需经授权存储重新取得相应快照。导入 actor 由双方共享的原始包提供。
 
 ```text
 <document>.doffi-pkg/

@@ -72,3 +72,20 @@ describe("three-client memory collaboration", () => {
     remove(); a.sendSyncFrame(frame); expect(received).toHaveLength(1); a.disconnect(); expect(() => a.sendSyncFrame(frame)).toThrow(); b.disconnect(); outsider.disconnect();
   });
 });
+
+import { BoundedSyncHistory } from "../src/chunk-package/sync-history.js";
+import { respondToStateVector } from "../src/chunk-package/snapshot-sync.js";
+
+it("passes a whole unsliced delta to format-specific framing so page headers can go first", async () => {
+  const source = createDocumentKernel({ actorId: "a" }), history = new BoundedSyncHistory();
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "deck", kind: "presentation",
+    chunkIndex: { page: { snapshotPath: "chunks/page.snap.bin" } }, outline: [], assetIndex: {}, versionVector: {} });
+  const ops = Array.from({ length: 300 }, (_, i) => source.createLocalOp("page", {
+    kind: "map-set", nodeId: "root", key: i === 299 ? "slide" : "key-" + i, value: i,
+  }));
+  for (const op of ops) history.observe(op);
+  const batches: (readonly OpEnvelope[])[] = [], sent: Uint8Array[] = [];
+  await respondToStateVector({ store, history, peer: {}, unflushed: new Set(), importPrefix: "presentation-import:",
+    loadedSnapshot: () => undefined, send: data => sent.push(data), sendDelta: delta => batches.push(delta) });
+  expect(batches).toEqual([ops]); expect(sent).toHaveLength(0);
+});

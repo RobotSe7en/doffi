@@ -20,6 +20,8 @@ export async function respondToStateVector(options: {
   unflushed: ReadonlySet<string>;
   loadedSnapshot: (id: string) => Promise<Uint8Array> | undefined;
   send: (bytes: Uint8Array) => void;
+  /** Presentation must send the page descriptor before its dependent object batches. */
+  sendDelta?: (operations: readonly OpEnvelope[]) => void;
 }): Promise<void> {
   const { store, history, peer, importPrefix, send } = options;
   const latest = decodeChunkManifest(await store.readManifest());
@@ -54,7 +56,8 @@ export async function respondToStateVector(options: {
   }
   for (const op of recent) if (!sent.has(op.chunkId)) missing.set(itemKey(op.opId), op);
   const delta = [...missing.values()];
-  for (let i = 0; i < delta.length; i += 256) send(encodeSyncFrame({ kind: "opBatch", operations: delta.slice(i, i + 256) }));
+  if (options.sendDelta) options.sendDelta(delta);
+  else for (let i = 0; i < delta.length; i += 256) send(encodeSyncFrame({ kind: "opBatch", operations: delta.slice(i, i + 256) }));
   const local = history.vector();
   if (Object.entries(peer).some(([actor, seq]) => seq > vectorSeq(local, actor))) send(encodeSyncFrame({ kind: "stateVector", versionVector: local }));
 }
