@@ -1,16 +1,22 @@
 import { parseContract } from "../schema-registry.js";
 import type { DocumentPackage, DocumentReadLimits, ContentDocumentSnapshot } from "../runtime.js";
 import { normalizeCss } from "./css.js";
-import { parseHtml } from "./html.js";
-import { validateAssets } from "./assets.js";
+import { buildParsedHtmlFromTree, parseHtml } from "./html.js";
+import { validateAsset, validateAssetFormat } from "./assets.js";
 import { validateWord } from "./word.js";
 import { validatePresentation } from "./presentation.js";
-import type { ContentDocumentMetadata } from "../contracts/document.js";
+import type { ContentDocumentManifest, ContentDocumentMetadata } from "../contracts/document.js";
 import { validateAnnotations } from "./annotations.js";
-import { readManifest } from "./manifest.js";
-import { encode, readJson, readText } from "./package.js";
+import { readManifest, validateManifest } from "./manifest.js";
+import { copyPackage, encode, readJson, readText, validatePackage } from "./package.js";
 import { sameBytes } from "../internal/plain.js";
-import { checkLimit, freeze, invalid, unsupported } from "./validation.js";
+import { byteSize, normalizeJsonSizes, originalTreeAsset, nativeTree } from "./tree-input.js";
+import type { ContentTreeInput } from "./tree-input.js";
+import type { AssetStreamProvider } from "../kernel/types.js";
+import type { ContentDocumentModel, OpenDocumentOptions } from "../runtime.js";
+import { DocumentError } from "../errors.js";
+import { contentModel } from "./model-source.js";
+import { checkLimit, freeze, invalid, unsupported, readLimits } from "./validation.js";
 
 /** Private bytes are never exposed; unchanged assets may be shared across states. */
 export interface DocumentState {
@@ -24,7 +30,15 @@ export interface DocumentState {
 }
 
 export function materializeDocumentFiles(state: DocumentState): Map<string, Uint8Array> {
-  return new Map(state.files);
+  const files = new Map(state.files), { manifest, metadata, annotations } = state.snapshot;
+  if (!files.has(manifest.entrypoint)) {
+    files.set(manifest.entrypoint, encode(state.snapshot.html));
+    files.set("manifest.json", encode(JSON.stringify(manifest, null, 2) + "\n"));
+    files.set(manifest.metadata, encode(JSON.stringify(metadata, null, 2) + "\n"));
+    files.set(manifest.annotations, encode(JSON.stringify(annotations, null, 2) + "\n"));
+    for (const style of state.snapshot.styles) files.set(style.path, encode(style.css));
+  }
+  return files;
 }
 
 function sameLimits(left: DocumentReadLimits, right: DocumentReadLimits): boolean {
@@ -43,7 +57,13 @@ export function buildDocumentState(
   input: DocumentPackage,
   limits: DocumentReadLimits,
   previous?: DocumentState,
+  native?: {
+    manifest: ContentDocumentManifest;
+    direct?: ContentTreeInput;
+    verified: ReadonlyMap<string, string>;
+  },
 ): DocumentState {
+  const direct = native?.direct;
   const files = new Map(input);
   const reuseManifest =
     previous !== undefined &&
@@ -51,16 +71,26 @@ export function buildDocumentState(
     files.get("manifest.json") === previous.files.get("manifest.json");
   const manifest = reuseManifest
     ? (previous.snapshot.manifest as ReturnType<typeof readManifest>)
-    : readManifest(files);
+    : native?.manifest ?? readManifest(files);
   if (manifest.kind !== "document" && manifest.kind !== "presentation")
     unsupported("This document kind is not implemented.");
 
+  let rawTotal = 0, normalizedTotal = 0;
+  const charge = (path: string, [raw, normalized]: [number, number]) => {
+    checkLimit(Math.max(raw, normalized), limits.maxFileBytes, "maxFileBytes", path);
+    rawTotal += raw;
+    normalizedTotal += normalized;
+  };
+  if (direct) charge("manifest.json", normalizeJsonSizes(manifest));
   const previousAssets = new Map(previous?.snapshot.manifest.assets.map(asset => [asset.path, asset]));
-  validateAssets(manifest.assets.filter(asset => {
-    const old = previousAssets.get(asset.path);
-    return !old || old.sha256 !== asset.sha256 || old.mimeType !== asset.mimeType ||
-      files.get(asset.path) !== previous!.files.get(asset.path);
-  }), files);
+  for (const asset of manifest.assets) {
+    const old = previousAssets.get(asset.path), bytes = files.get(asset.path);
+    if (!bytes) throw new DocumentError("AssetUnavailable", "A declared resource is not supplied in the package.");
+    if (old && old.sha256 === asset.sha256 && old.mimeType === asset.mimeType && bytes === previous!.files.get(asset.path)) continue;
+    if (native?.verified.get(asset.path) === asset.sha256)
+      validateAssetFormat(asset, bytes);
+    else validateAsset(asset, bytes);
+  }
   const reuseMetadata =
     previous !== undefined &&
     sameLimits(previous.limits, limits) &&
@@ -68,7 +98,8 @@ export function buildDocumentState(
     files.get(manifest.metadata) === previous.files.get(manifest.metadata);
   const parsedMetadata = reuseMetadata
     ? previous.snapshot.metadata
-    : parseContract("document-metadata", readJson(files, manifest.metadata));
+    : parseContract("document-metadata", direct ? direct.metadata : readJson(files, manifest.metadata));
+  if (direct) charge(manifest.metadata, normalizeJsonSizes(parsedMetadata));
   if ("workbook" in parsedMetadata) invalid("Manifest kind and metadata kind must match.");
   const metadata = parsedMetadata as ContentDocumentMetadata;
   if ((manifest.kind === "presentation") !== (metadata.presentation !== undefined))
@@ -80,12 +111,13 @@ export function buildDocumentState(
     files.get(manifest.annotations) === previous.files.get(manifest.annotations);
   const annotations = reuseAnnotations
     ? (previous.snapshot.annotations as ReturnType<typeof parseContract<"annotations">>)
-    : parseContract("annotations", readJson(files, manifest.annotations));
+    : parseContract("annotations", direct ? direct.annotations : readJson(files, manifest.annotations));
+  if (direct) charge(manifest.annotations, normalizeJsonSizes(annotations));
   const cssBudget = { nodes: 0 };
   const oldStyles = new Map(previous?.snapshot.styles.map(style => [style.path, style]));
   const stylesheetNodes = new Map<string, number>();
   const reusedStyles = new Set<string>();
-  const mappedStyles = manifest.styles.map(path => {
+  const mappedStyles = manifest.styles.map((path, index) => {
     const old = oldStyles.get(path);
     // Only the owner can supply the identical private stylesheet bytes and limits.
     if (old && sameLimits(previous!.limits, limits) && files.get(path) === previous!.files.get(path)) {
@@ -96,7 +128,7 @@ export function buildDocumentState(
       return old;
     }
     const before = cssBudget.nodes;
-    const css = normalizeCss(readText(files, path), "stylesheet", limits, cssBudget);
+    const css = normalizeCss(direct ? direct.styles[index]! : readText(files, path), "stylesheet", limits, cssBudget);
     stylesheetNodes.set(path, cssBudget.nodes - before);
     return { path, css };
   });
@@ -107,9 +139,13 @@ export function buildDocumentState(
     mappedStyles.every((style, index) => style === previous.snapshot.styles[index])
       ? previous.snapshot.styles
       : mappedStyles;
-  const entrypointSource = readText(files, manifest.entrypoint);
+  const entrypointSource = direct ? "" : readText(files, manifest.entrypoint);
   const beforeInline = cssBudget.nodes;
-  const html = parseHtml(entrypointSource, manifest, files, limits, cssBudget);
+  const source = direct && { ...nativeTree({ ...direct, manifest, metadata }, limits),
+    attributeBytes: (value: string) => byteSize(value, "attribute") };
+  const html = source
+    ? buildParsedHtmlFromTree(source.tree, manifest, files, limits, cssBudget, undefined, undefined, source)
+    : parseHtml(entrypointSource, manifest, files, limits, cssBudget);
   const inlineCssNodes = cssBudget.nodes - beforeInline;
 
   if (metadata.presentation === undefined) {
@@ -129,6 +165,16 @@ export function buildDocumentState(
     validateWord(metadata, annotations, html, manifest.assets);
   } else validatePresentation(metadata.presentation, annotations, html, styles, limits, manifest.assets);
   validateAnnotations(annotations, manifest, html);
+  if (direct && source) {
+    for (const [path, bytes] of files) charge(path, [bytes.length, bytes.length]);
+    charge(manifest.entrypoint, [source.raw, source.normalized]);
+    styles.forEach(({ path, css }, i) => charge(path, [byteSize(direct.styles[i]!), byteSize(css)]));
+    checkLimit(Math.max(rawTotal, normalizedTotal), limits.maxPackageBytes, "maxPackageBytes", "the package");
+    // Avoid walking the getter during deep freeze. Only serialize for explicit readers.
+    const snapshot = Object.freeze({ ...freeze({ manifest, metadata, annotations, styles }),
+      get html() { return html.html; } });
+    return { limits, files, snapshot, html, stylesheetNodes, inlineCssNodes, inlineCssStyles: html.inlineCssStyles! };
+  }
   const snapshot: ContentDocumentSnapshot = freeze({
     manifest,
     html: html.html,
@@ -169,4 +215,64 @@ export function buildDocumentState(
   checkLimit(total, limits.maxPackageBytes, "maxPackageBytes", "the normalized package");
 
   return { limits, files, snapshot, html, stylesheetNodes, inlineCssNodes, inlineCssStyles: html.inlineCssStyles! };
+}
+
+function checkKind(expected: OpenDocumentOptions["kind"], actual: string): void {
+  if (expected !== undefined && expected !== actual)
+    throw new DocumentError("UnsupportedFormat", "Document kind does not match the expected format.");
+}
+
+/** Native mappers supply structural data, never a validation exemption. */
+export function openContentModelFromTree(input: ContentTreeInput, options: OpenDocumentOptions = {}): ContentDocumentModel {
+  const limits = readLimits(options.limits), manifest = validateManifest(input.manifest);
+  checkKind(options.kind, manifest.kind);
+  if (manifest.kind === "workbook" || input.styles.length !== manifest.styles.length)
+    invalid("The native content tree does not match the manifest.");
+  const files = validatePackage(input.assets, limits);
+  if (files.size !== manifest.assets.length) invalid("The asset map does not match the manifest.");
+  const paths = new Map(files);
+  for (const path of ["manifest.json", manifest.entrypoint, manifest.metadata, manifest.annotations, ...manifest.styles])
+    paths.set(path, new Uint8Array());
+  validatePackage(paths, limits);
+  const verified = new Map<string, string>();
+  for (const [index, asset] of manifest.assets.entries()) {
+    const bytes = files.get(asset.path);
+    if (!bytes) throw new DocumentError("AssetUnavailable", "A native resource is missing.");
+    const descriptor = input.manifest.assets[index]!;
+    const owned = originalTreeAsset(descriptor, bytes);
+    if (owned) verified.set(asset.path, descriptor.sha256);
+    files.set(asset.path, owned ?? new Uint8Array(bytes));
+  }
+  return contentModel(buildDocumentState(files, limits, undefined, { manifest, direct: input, verified }));
+}
+
+/** The authorized CAS supplies complete ranges by digest. Bind each range to
+ * its manifest descriptor and copy immediately, before the next host call. */
+export async function openContentModelFromCas(input: DocumentPackage, store: AssetStreamProvider,
+  refs: Readonly<Record<string, { readonly sha256: string; readonly byteLength: number }>>,
+  options: OpenDocumentOptions): Promise<ContentDocumentModel> {
+  const limits = readLimits(options.limits), files = copyPackage(input, limits), manifest = readManifest(files);
+  checkKind(options.kind, manifest.kind);
+  if (manifest.kind === "workbook") unsupported("Expected a content document.");
+  const cas = new Map<string, string>(), cache = new Map<string, Uint8Array>();
+  let total = 0;
+  for (const data of files.values()) total += data.length;
+  for (const { path, sha256 } of manifest.assets) {
+    const ref = Object.prototype.hasOwnProperty.call(refs, path) ? refs[path] : undefined;
+    if (!ref || ref.sha256 !== sha256 || !Number.isSafeInteger(ref.byteLength) || ref.byteLength < 0)
+      invalid("Invalid CAS asset reference.");
+    const length = ref.byteLength;
+    checkLimit(length, limits.maxFileBytes, "maxFileBytes", path);
+    checkLimit(total += length, limits.maxPackageBytes, "maxPackageBytes", "the package");
+    let bytes = cache.get(sha256);
+    if (!bytes) {
+      bytes = new Uint8Array(await store.readRange(sha256, 0, length));
+      cache.set(sha256, bytes);
+    }
+    if (bytes.length !== length) throw new DocumentError("AssetUnavailable", "A CAS resource range is incomplete.");
+    files.set(path, bytes);
+    cas.set(path, sha256);
+  }
+  validatePackage(files, limits);
+  return contentModel(buildDocumentState(files, limits, undefined, { manifest, verified: cas }));
 }

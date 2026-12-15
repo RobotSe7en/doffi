@@ -301,3 +301,8 @@ export { wordImageSize as readChunkImageDimensions } from "./word-v3/image-size.
 
 export { createWorkbookChartSource, DEFAULT_CHART_READ_LIMITS } from "./workbook/chart-source.js";
 export type { WorkbookChartReadLimits, WorkbookChartReadRequest, WorkbookChartCell, WorkbookChartReferenceData, WorkbookChartReferenceSlot, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartSource } from "./workbook/chart-source.js";
+export { openContentModelFromTree, openContentModelFromCas } from "./document/state.js";
+export { createTreeAssetDescriptor } from "./document/tree-input.js";
+export type { ContentTreeInput, ContentTreeNode } from "./document/tree-input.js";
+export { walkContentDocumentTree } from "./document/model-source.js";
+export type { ContentTreeVisitor } from "./document/model-source.js";
