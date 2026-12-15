@@ -18,14 +18,16 @@ export class WordImportScratch {
   private readonly chunks = new Map<string, { bytes: Uint8Array; clock: number }>();
   private readonly ready: { id: string; bytes: Uint8Array; clock: number }[] = [];
 
+  constructor(private readonly compressed = true) {}
+
   shard = (path: string, bytes: Uint8Array): void => {
     this.lengths.set(path, bytes.length);
     this.shards.set(path, deflateSync(bytes, { level: 1 }));
   };
 
-  register(asset: AssetDescriptor, bytes: Uint8Array | undefined): void {
+  register(asset: AssetDescriptor, bytes: Uint8Array | undefined, validated = false): void {
     if (bytes) {
-      validateAssetFormat(asset, bytes);
+      if (!validated) validateAssetFormat(asset, bytes);
       this.lengths.set(asset.path, bytes.length);
     }
     const byteLength = this.lengths.get(asset.path);
@@ -41,12 +43,14 @@ export class WordImportScratch {
   }
 
   stage = (snapshot: KernelChunkSnapshot): void => {
+    let clock = snapshot.stateCheckpoint?.clock ?? 0;
+    for (const op of snapshot.operations) clock = Math.max(clock, op.clock);
+    if (!this.compressed) {
+      this.chunks.set(snapshot.chunkId, { bytes: encodeChunkSnapshot(snapshot), clock });
+      return;
+    }
     if (this.ready.length >= 8) this.compress();
-    this.ready.push({
-      id: snapshot.chunkId,
-      bytes: encodeChunkSnapshot(snapshot),
-      clock: snapshot.stateCheckpoint?.clock ?? 0,
-    });
+    this.ready.push({ id: snapshot.chunkId, bytes: encodeChunkSnapshot(snapshot), clock });
   };
   drain = async (): Promise<void> => this.compress();
   private compress(): void {
@@ -57,7 +61,7 @@ export class WordImportScratch {
   takeChunk(id: string): { bytes: Uint8Array; clock: number } {
     const item = this.chunks.get(id)!;
     this.chunks.delete(id);
-    return { bytes: inflateSync(item.bytes), clock: item.clock };
+    return this.compressed ? { bytes: inflateSync(item.bytes), clock: item.clock } : item;
   }
 }
 
@@ -75,6 +79,11 @@ interface TableSummary {
   grid: ReturnType<typeof wordGridReader>;
 }
 
+const CONTINUATION_TC_PR = new Set([
+  "vMerge", "gridSpan", "tcW", "cnfStyle", "tcBorders",
+  "shd", "noWrap", "tcMar", "textDirection", "vAlign", "hideMark",
+]);
+
 function eligibleRow(row: XmlNode): boolean {
   const current = child(row, "trPr"),
     change = child(current, "trPrChange");
@@ -91,16 +100,24 @@ function eligibleRow(row: XmlNode): boolean {
     const history = child(properties, "tcPrChange");
     if (history && (child(properties, "gridSpan") || child(child(history, "tcPr"), "gridSpan")))
       return false;
-    if (!merge) continue;
+    if (!properties || !merge) continue;
     if (child(properties, "cellIns") || child(properties, "cellDel")) return false;
     if (
       (attr(merge, "val") ?? "continue") === "continue" &&
       (cell.attrs.size ||
-        elements(properties).some((item) => !["vMerge", "gridSpan", "tcW"].includes(item.name)))
+        properties.content.some((item) =>
+          typeof item !== "string" && (item.uri !== W || !CONTINUATION_TC_PR.has(item.name))))
     )
       return false;
   }
   return true;
+}
+
+function alternateSection(node: XmlNode): boolean {
+  return node.uri === MC && node.name === "AlternateContent" &&
+    elements(node, "Choice", MC).concat(elements(node, "Fallback", MC)).some((branch) =>
+      branch.content.some((item) =>
+        typeof item !== "string" && (!!sectionProperties(item) || alternateSection(item))));
 }
 
 export function documentPass(
@@ -205,14 +222,7 @@ export async function scanDocument(
         if (eligible && grid && rows > rowLimit) tables.set(index, { rows, grid });
         table = undefined;
       }
-      if (
-        node.uri === MC &&
-        node.name === "AlternateContent" &&
-        elements(node, "Choice", MC)
-          .concat(elements(node, "Fallback", MC))
-          .some((branch) => elements(branch).some(sectionProperties))
-      )
-        throw new RestartWordImport("alternate section");
+      if (alternateSection(node)) throw new RestartWordImport("alternate section");
       const properties = sectionProperties(node);
       if (properties) sections.push({ index, properties });
       index++;

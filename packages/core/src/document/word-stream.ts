@@ -31,6 +31,8 @@ function wordIndex() {
     last: number[] = [],
     next: number[] = [];
   const properties = new Map<number, Record<string, string>>();
+  const interned = new Map<string, Record<string, string>>();
+  const retained = (name: string) => name !== "data-node-id" && name !== "style" && name !== "data-word-script";
   const texts = new Map<number, string>(),
     offsets = new Map<number, number>();
   const childCache = new Map<number, string[]>();
@@ -56,12 +58,19 @@ function wordIndex() {
           childCache.delete(parent);
         }
         parent = index;
-        let attrs: Record<string, string> | undefined;
-        for (const a of node.attrs) {
-          if (a.name === "data-node-id" || a.name === "style" || a.name === "data-word-script") continue;
-          (attrs ??= {})[a.name] = a.value;
+        let key = "";
+        for (const { name, value } of node.attrs)
+          if (retained(name)) key += name + "\0" + value + "\0";
+        if (key) {
+          let attrs = interned.get(key);
+          if (!attrs) {
+            attrs = {};
+            for (const { name, value } of node.attrs)
+              if (retained(name)) attrs[name] = value;
+            if (interned.size < 4096) interned.set(key, Object.freeze(attrs));
+          }
+          properties.set(index, attrs);
         }
-        if (attrs) properties.set(index, attrs);
         if (
           targets?.has(id) ||
           node.attrs.some((a) =>
@@ -153,7 +162,7 @@ export function wordStreamTree(
     css = { nodes: 0 };
   const budget: HtmlStreamBudget = { count: 0, domIds: new Set(), inlineStyles: new Map() };
   const sizes = { normalized: shell.normalized, attributeBytes: (s: string) => byteSize(s, "attribute") };
-  const article = validateTree(shell.tree, manifest, files, limits, css, undefined, sizes, budget).root;
+  const article = validateTree(shell.tree, manifest, files, limits, css, undefined, sizes, budget)!.root;
   const { index, visit, positions } = wordIndex();
   visit(article, -1);
   function append(

@@ -518,7 +518,10 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
         }
         // A native point comment owns an exact empty reference marker. Preserve
         // its gap identity rather than degrading it to a whole-node annotation.
-        if(!ranges.length&&nodeId&&nativeCommentPoints.get(annotation.annotationId)===nodeId&&(live ? pointMarkers.has(nodeId) : nodes.get(nodeId)?.tagName==="span"&&nodes.get(nodeId)!.childNodes.length===0)){
+        // Auxiliary stories still have their trees at EOF, even on a streamed import.
+        if (!ranges.length && nodeId && nativeCommentPoints.get(annotation.annotationId) === nodeId &&
+            (live && descriptor.sectionIndex !== undefined ? pointMarkers.has(nodeId)
+              : nodes.get(nodeId)?.tagName === "span" && nodes.get(nodeId)!.childNodes.length === 0)) {
           const position = originsByNode.get(nodeId)?.[0];
           if (position) {
             const from = paragraphTextStartOffset.get(position.paragraphId)! + position.from;
@@ -555,7 +558,8 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
   const routed = new Map<string, number>();
   const waiting = new Map<string, WordRecord[]>();
   const comments = new Map<string, { annotation: ContentDocumentSnapshot["annotations"][number]; record: WordRecord }>();
-  const awaitingAnchor = new Map<string, Set<string>>();
+  // Several root comments can share the same text node and close in different blocks.
+  const awaitingComments = new Map<string, Set<string>>();
   function comment(annotation: ContentDocumentSnapshot["annotations"][number], record: WordRecord) {
     comments.set(annotation.annotationId, { annotation, record });
   }
@@ -574,7 +578,10 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
         list.push(record);
         records.set(chunk, list);
       }
-      for (const id of targets) awaitingAnchor.get(ownerOf(id)!)?.delete(id);
+      for (const [chunk, set] of awaitingComments) {
+        set.delete(key);
+        if (!set.size) awaitingComments.delete(chunk);
+      }
       comments.delete(key);
     }
   }
@@ -621,7 +628,7 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
     route();
     routeComments();
     for (const [chunk, writer] of pending) {
-      if (hold.has(chunk) || unresolved.has(chunk) || awaitingAnchor.get(chunk)?.size) continue;
+      if (hold.has(chunk) || unresolved.has(chunk) || awaitingComments.get(chunk)?.size) continue;
       const scoped = records.get(chunk) ?? [];
       live!.retire(metadata.word as WordMetadata, scoped);
       for (const record of scoped) {
@@ -637,12 +644,12 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
       for (const id of ids) nodeChunks.delete(id);
       members.delete(chunk);
       anchorIndex.delete(chunk);
-      awaitingAnchor.delete(chunk);
+      awaitingComments.delete(chunk);
       records.delete(chunk);
       pending.delete(chunk);
     }
   }
-  function begin(section: Tree.Element, sectionIndex: number, roots: Tree.Element[], targets: ReadonlySet<string>, total?: number) {
+  function begin(section: Tree.Element, sectionIndex: number, roots: Tree.Element[], targets: ReadonlySet<string>, commentIds: ReadonlySet<string>, total?: number) {
     sync();
     const owner = id(section)!, chunkId = `s${sectionIndex}.c${owners.get(owner)?.length ?? 0}`;
     nodes.set(owner, section);
@@ -659,11 +666,14 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
     };
     const registerTargets = () => {
       for (const target of targets) {
-        const set = awaitingAnchor.get(chunkId) ?? new Set<string>();
-        set.add(target);
-        awaitingAnchor.set(chunkId, set);
         const n = live!.index.peekNode(target);
-        if (n?.tagName === "span" && !n.childNodeIds.length) pointMarkers.add(target);
+        if (n?.tagName === "span" && !n.childNodeIds.length && !live!.index.getNode(target)?.text)
+          pointMarkers.add(target);
+      }
+      if (commentIds.size) {
+        const set = awaitingComments.get(chunkId) ?? new Set<string>();
+        for (const key of commentIds) set.add(key);
+        awaitingComments.set(chunkId, set);
       }
     };
     roots.forEach((root, i) => write(root, descriptor.rootNodeId, i));
@@ -676,11 +686,11 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
     };
     return { chunkId, writer, write, registerTargets, done };
   }
-  function append(section: Tree.Element, sectionIndex: number, roots: Tree.Element[], targets: ReadonlySet<string>, total?: number) {
-    begin(section, sectionIndex, roots, targets, total).done();
+  function append(section: Tree.Element, sectionIndex: number, roots: Tree.Element[], targets: ReadonlySet<string>, commentIds: ReadonlySet<string>, total?: number) {
+    begin(section, sectionIndex, roots, targets, commentIds, total).done();
   }
-  function openTable(section: Tree.Element, sectionIndex: number, table: Tree.Element, total: number, targets: ReadonlySet<string>) {
-    const batch = begin(section, sectionIndex, [table], targets, total);
+  function openTable(section: Tree.Element, sectionIndex: number, table: Tree.Element, total: number, targets: ReadonlySet<string>, commentIds: ReadonlySet<string>) {
+    const batch = begin(section, sectionIndex, [table], targets, commentIds, total);
     let row = 0;
     return {
       chunkId: batch.chunkId,
@@ -705,6 +715,7 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
       records.clear();
       anchorIndex.clear();
       for (const key of Object.keys(annotationFragments)) delete annotationFragments[key];
+      for (const key of Object.keys(annotationChunks)) delete annotationChunks[key];
       sync();
       visit(tree);
     }
@@ -939,30 +950,37 @@ export function createWordChunkStream(input: {
   let section: Tree.Element, sectionIndex = -1, hasChunk = false;
   let batch: Tree.Element[] = [];
   const targets = new Set<string>();
+  const pendingComments = new Set<string>();
   function flush(total?: number) {
     if (!batch.length && hasChunk) return;
-    plan.append(section, sectionIndex, batch, targets, total);
+    plan.append(section, sectionIndex, batch, targets, pendingComments, total);
     batch = [];
     targets.clear();
+    pendingComments.clear();
     section.childNodes.length = 0;
     hasChunk = true;
   }
   return {
-    section(node: ContentTreeNode, lateOwnerRecord: boolean) {
-      if (sectionIndex >= 0) flush();
+    section(node: ContentTreeNode) {
+      // Section properties arrive at the end, including residuals owned by the first chunk.
+      if (sectionIndex >= 0) {
+        flush();
+        hold.delete(`s${sectionIndex}.c0`);
+      }
       sectionIndex++;
+      hold.add(`s${sectionIndex}.c0`);
       section = live.append(main, node);
       hasChunk = false;
-      if (lateOwnerRecord) hold.add(`s${sectionIndex}.c0`);
     },
     commit(css: string, connectors: readonly string[]) {
       if (css) plan.resolver.appendRules(css, limits, budget);
       for (const id of connectors) plan.connectors.add(id);
     },
-    append(node: ContentTreeNode, anchored: ReadonlySet<string>) {
+    append(node: ContentTreeNode, anchored: ReadonlySet<string>, commentIds: ReadonlySet<string>) {
       const total = node.tag === "table" ? node.children.filter(c => typeof c !== "string" && c.tag === "tr").length : 0;
       if (total > rowLimit && batch.length) flush();
       for (const id of anchored) targets.add(id);
+      for (const key of commentIds) pendingComments.add(key);
       batch.push(live.append(section, node, targets));
       if (total > rowLimit) flush(total);
       else if (batch.length >= capacity) flush();
@@ -971,15 +989,17 @@ export function createWordChunkStream(input: {
       if (batch.length) flush();
       const table = live.append(section, node);
       const body = live.append(table, { tag: "tbody", attrs: {}, children: [] }, undefined, true);
-      const writer = plan.openTable(section, sectionIndex, table, total, targets);
+      const writer = plan.openTable(section, sectionIndex, table, total, targets, pendingComments);
       hasChunk = true;
       return {
         rowspan: writer.rowspan,
-        append(row: ContentTreeNode, anchored: ReadonlySet<string>) {
+        append(row: ContentTreeNode, anchored: ReadonlySet<string>, commentIds: ReadonlySet<string>) {
           for (const id of anchored) targets.add(id);
+          for (const key of commentIds) pendingComments.add(key);
           writer.append(live.append(body, row, targets));
           body.childNodes.length = 0;
           targets.clear();
+          pendingComments.clear();
         },
         done() {
           writer.done();

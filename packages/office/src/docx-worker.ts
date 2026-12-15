@@ -7,7 +7,7 @@ import type { DocxExportResult } from "./docx-export.js";
 
 const protocol = "doffi/docx/1";
 type Protocol = typeof protocol | "doffi/pptx/1";
-type Request = { kind: "import"; bytes: Uint8Array; options: object } | { kind: "export"; options: object };
+type Request = { kind: "import"; bytes: Uint8Array; options: object; reportProgress?: boolean } | { kind: "export"; options: object };
 type Message = { protocol: Protocol } & (Request
   | { kind: "store"; id: number; method: keyof ChunkPackageStore; args: unknown[] }
   | { kind: "reply"; id: number; value: unknown }
@@ -132,7 +132,9 @@ export function startNativeCodec(endpoint: KernelMessageEndpoint, protocol: Prot
 
 /** Transfers an owned buffer. Partial views are copied to isolate the file. */
 export function importDocxInWorker(endpoint: KernelMessageEndpoint, bytes: Uint8Array, store: ChunkPackageStore, { signal, onProgress, ...options }: DocxChunkImportOptions & { signal?: KernelAbortSignal }): Promise<DocxChunkImportResult> {
-  return runNativeCodec(endpoint, protocol, store, { kind: "import", bytes, options }, signal, onProgress);
+  return runNativeCodec(endpoint, protocol, store, {
+    kind: "import", bytes, options, ...(onProgress ? { reportProgress: true } : {}),
+  }, signal, onProgress);
 }
 export function exportDocxInWorker(endpoint: KernelMessageEndpoint, store: ChunkPackageStore, { signal, ...options }: DocxChunkExportOptions & { signal?: KernelAbortSignal } = {}): Promise<DocxExportResult> {
   return runNativeCodec(endpoint, protocol, store, { kind: "export", options }, signal);
@@ -140,6 +142,8 @@ export function exportDocxInWorker(endpoint: KernelMessageEndpoint, store: Chunk
 export function startDocxCodecWorker(endpoint: KernelMessageEndpoint): void {
   startNativeCodec(endpoint, protocol, (store, message) => message.kind === "import"
     ? importDocxToChunkedPackage(message.bytes, store, { ...message.options as DocxChunkImportOptions,
-      onProgress: value => endpoint.postMessage({ protocol, kind: "progress", value }) })
+      ...(message.reportProgress ? {
+        onProgress: value => endpoint.postMessage({ protocol, kind: "progress", value }),
+      } : {}) })
     : exportChunkedPackageToDocx(store, message.options));
 }

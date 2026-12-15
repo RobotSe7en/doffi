@@ -27,19 +27,20 @@ function writable(store: ChunkStore & AssetStreamProvider): WordPackageStore {
     throw new DocumentError("UnsupportedFeature", "The Word storage adapter must read/write shared styles and manifest bytes.");
   return store as WordPackageStore;
 }
-async function stageTree(bytes: Uint8Array, opc: OpcPackage, options: DocxChunkImportOptions, control: ImportControl) {
+async function stageTree(bytes: Uint8Array, opc: OpcPackage, options: DocxChunkImportOptions, control: ImportControl, compress: boolean) {
   const { model, report } = importDocxModel(bytes, options, true, opc);
-  const scratch = new WordImportScratch(), files = new Map<string, Uint8Array>();
+  const scratch = new WordImportScratch(compress), files = new Map<string, Uint8Array>();
   for (const asset of model.snapshot().manifest.assets) {
     const source = model.getAsset?.(asset.path);
-    scratch.register(asset, source);
+    // The tree model already validated each asset before returning it.
+    scratch.register(asset, source, true);
     files.set(asset.path, source!);
   }
   const { manifest, styles, snapshots } = createWordChunkPlan(model, { ...options, assets: scratch.assets }, true);
   let completed = 0;
   for (const snapshot of snapshots) {
     scratch.stage(snapshot);
-    await scratch.drain();
+    if (compress) await scratch.drain();
     await control.checkpoint({ phase: "content", completed: ++completed, total: styles.word.chunks.length });
   }
   return { report, manifest, styles, scratch, files };
@@ -69,13 +70,13 @@ async function prepare(bytes: Uint8Array, options: DocxChunkImportOptions, contr
   };
   for (const [path, part] of deferred) if (path !== main) await restore(part);
   const part = deferred.get(main);
-  if (!part) return stageTree(bytes, opc, options, control);
+  if (!part) return stageTree(bytes, opc, options, control, false);
   try {
     return await importDocxStream(opc, main, part, options, control);
   } catch (error) {
     if (!(error instanceof RestartWordImport)) throw error;
     await restore(part);
-    return stageTree(bytes, openOpcFiles(files, options), options, control);
+    return stageTree(bytes, openOpcFiles(files, options), options, control, true);
   }
 }
 

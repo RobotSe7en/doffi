@@ -8,6 +8,8 @@ import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../src/d
 import { body, crossSectionRangesFixture, mutateDocx } from "./regression-fixtures.js";
 import { wordNativeContentFixture } from "./word-native-content-fixture.js";
 import { rowExceptionFixture } from "./row-exception-fixture.js";
+import { nativeThreadDocxV3Fixture } from "./docx-v3-complete-fixture.js";
+import { wordProducerDrawingFixture } from "../../../tests/office-parity-v3/word-producer-drawing-fixture.js";
 import { rowGapFixture } from "./row-gap-fixture.js";
 
 const documentId = "stream";
@@ -60,13 +62,13 @@ function canonical(view: core.WordChunkView) {
     }),
   );
 }
-async function equivalent(bytes: Uint8Array, capacity = 1) {
+async function equivalent(bytes: Uint8Array, capacity = 1, fallback = false) {
   const original = await read(bytes, Number.MAX_SAFE_INTEGER, capacity);
   const tree = vi.spyOn(core, "openContentModelFromTree");
   const streamed = await read(bytes, 1, capacity);
-  expect(tree).not.toHaveBeenCalled();
+  expect(tree).toHaveBeenCalledTimes(fallback ? 1 : 0);
   tree.mockRestore();
-  expect(streamed.phases.has("metadata")).toBe(true);
+  if (!fallback) expect(streamed.phases.has("metadata")).toBe(true);
   async function compare(left: typeof original, right: typeof original) {
     assert.deepEqual(left.chunkIds, right.chunkIds);
     assert.deepEqual(left.manifest.outline, right.manifest.outline);
@@ -74,6 +76,7 @@ async function equivalent(bytes: Uint8Array, capacity = 1) {
       "chunks",
       "nodeChunkIndex",
       "annotationFragments",
+      "annotationChunks",
       "revisionChunks",
       "drawingDirectory",
       "bookmarkTargets",
@@ -81,6 +84,7 @@ async function equivalent(bytes: Uint8Array, capacity = 1) {
       "shell",
     ] as const)
       assert.deepEqual(left.styles.word[key], right.styles.word[key]);
+    assert.deepEqual(Object.keys(left.styles.word.annotationChunks), Object.keys(right.styles.word.annotationChunks));
     for (const id of left.chunkIds)
       assert.deepEqual(canonical(await left.view(id)), canonical(await right.view(id)));
   }
@@ -89,6 +93,7 @@ async function equivalent(bytes: Uint8Array, capacity = 1) {
   const b = await exportChunkedPackageToDocx(streamed.store);
   assert.deepEqual(unzipSync(a.bytes), unzipSync(b.bytes));
   await compare(await read(a.bytes, Number.MAX_SAFE_INTEGER, capacity), await read(b.bytes, 1, capacity));
+  return streamed;
 }
 
 const cases: [string, () => Uint8Array][] = readdirSync(examples)
@@ -100,13 +105,164 @@ cases.push(
   ["row omissions", () => rowGapFixture()],
   ["row exceptions", () => rowExceptionFixture(3, true)],
 );
-it.each(cases)("matches tree projection and editable native reopen for %s", async (_, fixture) =>
-  equivalent(fixture()),
-);
+it.each(cases)("matches tree projection and editable native reopen for %s", async (_, fixture) => {
+  await equivalent(fixture());
+});
 if (process.env.DOFFI_STRESS_DOCX)
   it("matches the authorized external original", async () => {
     await equivalent(new Uint8Array(readFileSync(process.env.DOFFI_STRESS_DOCX!)), 64);
   }, 120_000);
+
+// Observe private staging, before finish() seals any builders still pending at EOF.
+function traceStream() {
+  const staged: string[] = [], tables: number[] = [];
+  const create = core.createWordChunkStream;
+  vi.spyOn(core, "createWordChunkStream").mockImplementationOnce((input) => {
+    let finished = false;
+    const stream = create({
+      ...input,
+      stage(snapshot) {
+        if (!finished) staged.push(snapshot.chunkId);
+        input.stage(snapshot);
+      },
+    });
+    return {
+      ...stream,
+      table(node, total) {
+        tables.push(total);
+        return stream.table(node, total);
+      },
+      finish(...args) {
+        finished = true;
+        return stream.finish(...args);
+      },
+    };
+  });
+  return { staged, tables };
+}
+
+const start = (id: number) => `<w:commentRangeStart w:id="${id}"/>`;
+const ref = (id: number) => `<w:r><w:commentReference w:id="${id}"/></w:r>`;
+const end = (id: number) => `<w:commentRangeEnd w:id="${id}"/>` + ref(id);
+const run = (text: string) => `<w:r><w:t>${text}</w:t></w:r>`;
+const commented = (blocks: string, ...extra: number[]) =>
+  mutateDocx("08-comments-revisions.docx", {
+    "word/document.xml": (xml) => body(xml, blocks),
+    "word/comments.xml": (xml) => xml.replace("</w:comments>",
+      extra.map((id) => `<w:comment w:id="${id}">${p("review " + id)}</w:comment>`).join("") + "</w:comments>"),
+  });
+
+it("keeps overlapping root comments on shared text until both have closed", async () => {
+  const blocks = `<w:p>${start(99)}${start(0)}${run("shared")}${end(0)}</w:p>` +
+    p("middle") + `<w:p>${run("last")}${end(99)}</w:p>`;
+  const result = await equivalent(commented(blocks, 99));
+  expect(result.styles.word.annotationFragments).toEqual({
+    "comment-0": ["s0.c0"], "comment-99": ["s0.c0", "s0.c1", "s0.c2"],
+  });
+  // Repeat away from the section hold so the shorter range cannot release the shared node.
+  await equivalent(commented(p("prefix") + blocks, 99));
+});
+
+it("retains a thread beside a single comment without pinning a reply-only block", async () => {
+  const files = unzipSync(nativeThreadDocxV3Fixture());
+  files["word/comments.xml"] = strToU8(strFromU8(files["word/comments.xml"]!).replace(
+    "</w:comments>", `<w:comment w:id="2">${p("single")}</w:comment></w:comments>`));
+  files["word/document.xml"] = strToU8(body(strFromU8(files["word/document.xml"]!),
+    p("prefix") + `<w:p>${start(0)}${start(2)}${run("shared")}${end(2)}${end(0)}</w:p>` +
+    `<w:p>${start(1)}${run("reply")}${end(1)}</w:p>` + p("unrelated")));
+  const trace = traceStream();
+  const result = await equivalent(zipSync(files));
+  expect(trace.staged).toEqual(["s0.c2", "s0.c3"]);
+  expect((await result.view("s0.c1")).annotations.find(a => a.annotationId === "comment-0")?.original?.replies).toHaveLength(1);
+});
+
+it("distinguishes a native placeholder reference from a collapsed empty span", async () => {
+  const opaque = (content: string) => `<w:customXml w:element="opaque">${content}</w:customXml>`;
+  const result = await equivalent(commented(
+    p("prefix") + `<w:p>${opaque(ref(0))}${ref(1)}</w:p>` +
+    `<w:p>${start(2)}${opaque(run("native"))}${end(2)}</w:p>`, 1, 2));
+  const { annotations } = await result.view("s0.c1");
+  expect(annotations.find(a => a.annotationId === "comment-0")?.anchor.kind).toBe("node-item");
+  expect(annotations.find(a => a.annotationId === "comment-1")?.anchor).toMatchObject({ collapsed: true });
+  expect((await result.view("s0.c2")).annotations[0]!.anchor).toMatchObject({ quoteFallback: "\ufffc" });
+});
+
+it("orders annotation chunks by source even when comment 1 closes before comment 0", async () => {
+  const result = await equivalent(commented(
+    `<w:p>${start(1)}${run("first")}${end(1)}</w:p><w:p>${start(0)}${run("next")}${end(0)}</w:p>`, 1));
+  expect(Object.keys(result.styles.word.annotationChunks)).toEqual(["comment-0", "comment-1"]);
+});
+
+it("keeps a text box comment isolated from its containing body paragraph", async () => {
+  const xml = strFromU8(unzipSync(wordProducerDrawingFixture())["word/document.xml"]!);
+  const drawing = xml.match(/<w:drawing\b[\s\S]*?<\/w:drawing>/)![0].replace(
+    "<w:txbxContent><w:p>", `<w:txbxContent><w:p>${start(0)}`).replace("</w:p></w:txbxContent>", `${end(0)}${ref(1)}</w:p></w:txbxContent>`);
+  const trace = traceStream();
+  const result = await equivalent(commented(p("prefix") + `<w:p><w:r>${drawing}</w:r></w:p>` + p("after"), 1));
+  expect(result.styles.word.annotationChunks["comment-0"]).toMatch(/^story\.box\./);
+  expect(trace.staged).toEqual(["s0.c1", "s0.c2"]);
+});
+
+it("preserves late section child residuals on the first chunk without section attributes", async () => {
+  const result = await equivalent(docx(p("first") + p("middle") + p("last") +
+    '<w:sectPr><w:pgNumType w:fmt="chicago"/><w:pgSz w:w="11906" w:h="16838" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:extra="1"/></w:sectPr>'));
+  expect((await result.view("s0.c0")).records.filter(r => r.field === "nativeFragments")).toHaveLength(2);
+});
+
+it("stages each preceding section head at the section boundary before EOF", async () => {
+  const trace = traceStream();
+  const sections = Array.from({ length: 5 }, (_, i) => {
+    const properties = `<w:sectPr w:rsidSect="0000000${i}"/>`;
+    return p("first") + p("second") + (i === 4 ? properties : `<w:p><w:pPr>${properties}</w:pPr></w:p>`);
+  });
+  await equivalent(docx(sections.join("")));
+  for (let i = 0; i < 4; i++) {
+    const head = trace.staged.indexOf(`s${i}.c0`);
+    expect(head).toBeGreaterThanOrEqual(0);
+    expect(head).toBeLessThan(trace.staged.indexOf(`s${i + 1}.c1`));
+  }
+  expect(trace.staged).not.toContain("s4.c0");
+});
+
+it("restarts safely for section properties in nested AlternateContent", async () => {
+  const alternate = (content: string) =>
+    '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+    `<mc:Choice Requires="w">${content}</mc:Choice><mc:Fallback/></mc:AlternateContent>`;
+  const result = await equivalent(docx(p("first") +
+    alternate(alternate("<w:p><w:pPr><w:sectPr/></w:pPr></w:p>")) + p("second")), 1, true);
+  expect(result.chunkIds).toContain("s1.c0");
+});
+
+function mergedTable(rows: number, extra = "") {
+  const cells = Array.from({ length: rows }, (_, i) =>
+    '<w:tr><w:tc><w:tcPr><w:cnfStyle w:val="100000000000"/>' +
+    `<w:vMerge w:val="${i % 3 ? "continue" : "restart"}"/>` +
+    '<w:tcBorders><w:bottom w:val="single" w:sz="4" w:color="112233"/></w:tcBorders>' +
+    `<w:shd w:fill="${i % 3 === 2 ? "ABCDEF" : "FFEEDD"}"/>` +
+    '<w:tcMar><w:left w:w="80" w:type="dxa"/></w:tcMar><w:vAlign w:val="center"/>' +
+    (i === 1 ? extra : "") + "</w:tcPr><w:p/></w:tc></w:tr>");
+  return docx(p("before") + '<w:tbl><w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid>' +
+    cells.join("") + "</w:tbl><w:p/>");
+}
+
+it("streams styled vertical merge continuations with matching and independent shading", async () => {
+  const trace = traceStream();
+  const result = await equivalent(mergedTable(300), 32);
+  expect(trace.tables).toEqual([300]);
+  const table = (await result.view("s0.c1")).records.find(r => r.field === "tables")!.value;
+  const formats = core.WordMetadataSchema.shape.tables.element.parse(table).continuationFormats!;
+  expect(formats).toHaveLength(200);
+  expect(formats[0]!.cellCssClass).toBeUndefined();
+  expect(formats[1]).toMatchObject({ row: 2, cellCssClass: expect.any(String) });
+});
+
+it.each(["<w:unknown/>", '<other:shd xmlns:other="urn:other"/>'])(
+  "recovers a merge continuation with %s locally at table level", async (extra) => {
+    const trace = traceStream();
+    await equivalent(mergedTable(3, extra));
+    expect(trace.tables).toEqual([]);
+  },
+);
 
 it("keeps a range open through its later reference and excludes revision display marks", async () => {
   const bytes = mutateDocx("08-comments-revisions.docx", {

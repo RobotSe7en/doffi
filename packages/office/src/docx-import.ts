@@ -151,7 +151,8 @@ const blockArrays = ["stories", "hyperlinks", "bookmarks", "fields", "tabs", "re
 class Importer {
   private serial = 0;
   private streamRules?: string[];
-  private streamTargets?: Set<string>;
+  private streamTargets: Set<string> | undefined;
+  private streamComments: Set<string> | undefined;
   private generatedNodes = 0;
   private generatedBytes = 0;
   private readonly textLengths = new WeakMap<Html, number>();
@@ -459,7 +460,10 @@ class Importer {
       if (!comment)
         throw new DocumentError("InvalidDocument", "A comment range refers to a missing comment.");
       this.trackComment(comment);
-      this.streamTargets?.add(this.id(node));
+      if (!comment.parentId) {
+        this.streamTargets?.add(this.id(node));
+        this.streamComments?.add("comment-" + id);
+      }
       const previous = comment.ranges[comment.ranges.length - 1];
       const extend = previous?.nodeId === this.id(node) && previous.to === from;
       // Six bytes per UTF-16 unit bounds JSON escaping and UTF-8. The fixed
@@ -789,14 +793,11 @@ class Importer {
         scratch.register(asset, this.files.get(asset.path));
       }
     };
-    const beginSection = () => {
-      const properties = scan.sections[this.sections.length]?.properties;
-      output.section(section, !!properties && (!!properties.attrs.size || !!child(properties, "sectPrChange")));
-    };
-    beginSection();
+    output.section(section);
     const available = () => wordSectionTableWidth(scan.sections[this.sections.length]?.properties,
       this.sections.at(-1)?.pageSetup);
     const targets = this.streamTargets = new Set<string>();
+    const commentIds = this.streamComments = new Set<string>();
     const rules: string[] = this.streamRules = [];
     let cssStart = this.styles.css.length, connectionStart = 0;
     const commit = () => {
@@ -812,6 +813,7 @@ class Importer {
     };
     const release = (boundary: boolean) => {
       targets.clear();
+      commentIds.clear();
       for (const { id, position } of closing.get(index) ?? []) {
         const state = this.comments.get(id)!;
         if (!state.ranges.length && !state.point) continue;
@@ -832,6 +834,7 @@ class Importer {
       body.content.push(item);
       native?.startBlock(body, item);
       let blocks: Html[], next: Html | undefined;
+      const previousFinal = final;
       for (;;) {
         const rollback = native && this.checkpoint();
         const current = body.content[0] as XmlNode;
@@ -851,8 +854,11 @@ class Importer {
         } catch (error) {
           if (!rollback || !unsupportedSource(error)) throw error;
           rollback();
+          next = undefined;
+          final = previousFinal;
           rules.length = 0;
           targets.clear();
+          commentIds.clear();
           if (!native!.recoverBlock(current, error)) throw error;
         }
       }
@@ -860,10 +866,10 @@ class Importer {
       fragments?.capture(body.content[0] as XmlNode);
       body.content.length = 0;
       commit();
-      for (const block of blocks) output.append(block, targets);
+      for (const block of blocks) output.append(block, targets, commentIds);
       if (next) {
         section = next;
-        beginSection();
+        output.section(section);
       }
       release(!!next);
     };
@@ -887,8 +893,9 @@ class Importer {
       native?.endBlock();
       fragments?.capture(node);
       commit();
-      table!.append(html, targets);
+      table!.append(html, targets, commentIds);
       targets.clear();
+      commentIds.clear();
     };
     await documentPass(opc, part, control, "content", {
       open(node, parent) {
@@ -1319,7 +1326,14 @@ class Importer {
           covered.add(id!);
         } else if (kind === "commentRangeEnd") {
           if (!active.delete(id!)) fail(node, "A native comment range end has no start.");
-        } else { this.trackComment(comment); comment.point = this.id(object); }
+        } else {
+          this.trackComment(comment);
+          comment.point = this.id(object);
+          if (!comment.parentId) {
+            this.streamTargets?.add(comment.point);
+            this.streamComments?.add("comment-" + id);
+          }
+        }
       }
       const children =
         node.uri === MC && node.name === "AlternateContent"
@@ -1738,7 +1752,10 @@ class Importer {
         parent.children.push(marker);
         this.trackComment(state);
         state.point = this.id(marker);
-        this.streamTargets?.add(state.point);
+        if (!state.parentId) {
+          this.streamTargets?.add(state.point);
+          this.streamComments?.add("comment-" + id);
+        }
         break;
       }
       case "moveFromRangeStart":
@@ -2056,6 +2073,8 @@ class Importer {
       currentStory,
       fieldStack,
       activeComments,
+      streamTargets,
+      streamComments,
       bookmarkStarts,
       currentRun,
       paragraphRunClasses,
@@ -2068,6 +2087,8 @@ class Importer {
     this.moves = new WordMoveReader(this.word);
     this.fieldStack = [];
     this.activeComments = new Set();
+    this.streamTargets = undefined;
+    this.streamComments = undefined;
     this.bookmarkStarts = new Map();
     this.currentRun = undefined;
     this.paragraphRunClasses = ["word-default-run"];
@@ -2088,6 +2109,8 @@ class Importer {
       this.currentStory = currentStory;
       this.fieldStack = fieldStack;
       this.activeComments = activeComments;
+      this.streamTargets = streamTargets;
+      this.streamComments = streamComments;
       this.bookmarkStarts = bookmarkStarts;
       this.currentRun = currentRun;
       this.paragraphRunClasses = paragraphRunClasses;
