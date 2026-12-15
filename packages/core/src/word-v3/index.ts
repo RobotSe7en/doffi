@@ -1,6 +1,6 @@
 export * from "./node-chunk-index.js";
 export * from "./types.js";
-export { createWordChunkPlan, wordCssProperties, wordSequenceInstruction } from "./chunk-model.js";
+export { createWordChunkStream, createWordChunkPlan, wordCssProperties, wordSequenceInstruction } from "./chunk-model.js";
 export { projectWordChunk, wordChunkHtml, wordNodeHtml, wordSourceHtml, wordNativeText, WordTextIndex } from "./block-projection.js";
 export { assembleWordPackage } from "./package-assembly.js";
 export { readWordStyles, setWordStyles } from "./storage.js";

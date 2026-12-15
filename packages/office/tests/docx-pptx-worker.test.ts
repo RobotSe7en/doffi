@@ -41,6 +41,8 @@ function launch(format: "docx" | "pptx", failure = false) {
     start: format === "docx" ? "startDocxCodecWorker" : "startPptxCodecWorker", failure,
   } });
   const listeners = new Map<string, (event: { data: unknown }) => void>();
+  let progressMessages = 0;
+  worker.on("message", message => { if (message.kind === "progress") progressMessages++; });
   const exit = new Promise<void>(resolve => worker.on("exit", () => resolve()));
   for (const name of ["message", "error", "messageerror"])
     worker.on(name, (data: unknown) => listeners.get(name)?.({ data }));
@@ -55,6 +57,7 @@ function launch(format: "docx" | "pptx", failure = false) {
   } satisfies KernelMessageEndpoint & { onerror: null };
   return {
     endpoint,
+    get progressMessages() { return progressMessages; },
     async closed() {
       expect(endpoint.terminate).toHaveBeenCalledTimes(1);
       expect(listeners.size).toBe(0);
@@ -75,6 +78,7 @@ for (const format of ["docx", "pptx"] as const) {
       expect(bytes.buffer.byteLength).toBe(0);
       const { manifest, chunkIds } = await result;
       await importing.closed();
+      expect(importing.progressMessages).toBe(0);
       expect(chunkIds.length).toBeGreaterThan(0);
       expect(Object.keys(manifest.assetIndex).length).toBeGreaterThan(0);
       const exporting = launch(format), read = store.readChunk.bind(store);
@@ -206,4 +210,15 @@ it("indexes linked revisions and multi-chunk comment fragments before releasing 
   const model = core.openDocument(assembled, { kind: "document" });
   const anchor = model.snapshot().annotations[0]!.anchor;
   expect(anchor.kind === "text-set" && anchor.ranges.map(range => range.quote)).toEqual(["第三季度", "完成项目"]);
+});
+
+it("relays DOCX progress without cloning the callback or abort signal", async () => {
+  const worker = launch("docx"), controller = new AbortController(), progress = vi.fn();
+  const store = empty("document");
+  await importDocxInWorker(worker.endpoint, source("docx/03-images.docx"), store, {
+    documentId, streamThresholdBytes: 1, signal: controller.signal, onProgress: progress,
+  });
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "content" }));
+  await worker.closed();
+  expect(worker.progressMessages).toBe(progress.mock.calls.length);
 });

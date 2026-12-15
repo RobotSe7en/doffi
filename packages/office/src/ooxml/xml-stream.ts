@@ -7,7 +7,11 @@ import type { XmlBudget, XmlNode } from "./xml.js";
 import { ImportControl } from "../import-control.js";
 import type { OfficeImportProgress } from "../import-control.js";
 
+/** A format adapter can restart on the same authorized bytes. */
+export class RestartXmlStream extends Error {}
+
 interface XmlStreamOptions {
+  readonly countTextEvents?: boolean;
   readonly limits: DocumentReadLimits;
   readonly budget: XmlBudget;
   readonly maxRetainedNodes: number;
@@ -141,6 +145,8 @@ export async function streamXml(
   const addText = (value: string): void => {
     const parent = stack[stack.length - 1];
     if (!parent || !value) return;
+    if (options.countTextEvents && ++budget.nodes > limits.maxNodes)
+      throw new DocumentError("ResourceLimitExceeded", "XML exceeds its cumulative node budget.");
     if (options.ignoreWhitespace && isAsciiWhitespace(value) && options.ignoreWhitespace(parent.node))
       return;
     const content = parent.node.content;
@@ -151,7 +157,10 @@ export async function streamXml(
       throw new DocumentError("ResourceLimitExceeded", "An XML text record exceeds its budget.");
     if (typeof last === "string") content[lastIndex] = last + value;
     else {
-      allocate();
+      if (options.countTextEvents) {
+        if (++retained > options.maxRetainedNodes)
+          throw new DocumentError("ResourceLimitExceeded", "XML exceeds its retained node budget.");
+      } else allocate();
       parent.retained++;
       content.push(value);
     }
@@ -193,7 +202,7 @@ export async function streamXml(
     if (pending) parser.write(pending);
     parser.close();
   } catch (error) {
-    if (error instanceof DocumentError) throw error;
+    if (error instanceof DocumentError || error instanceof RestartXmlStream) throw error;
     return fail({ part, name: "XML" }, "An XML part could not be parsed.");
   }
   if (!root) return fail({ part, name: "XML" }, "An XML part has no root.");

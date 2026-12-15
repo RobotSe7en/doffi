@@ -445,7 +445,9 @@ function higher(next: Entry, previous: Entry | undefined): boolean {
 /** Portable cascade for the validated document CSS subset. This resolves
  * authored values; it does not measure layout or substitute fonts. */
 export class SourceStyleResolver {
-  private indexed: ReadonlyMap<string, readonly Rule[]>;
+  private indexed = new Map<string, Rule[]>();
+  private shared = false;
+  private nextOrder = 0;
   private readonly cache = new WeakMap<SourceStyleNode, Css>();
   private readonly resolvedStyles = new WeakMap<Css, Map<string, {
     readonly entries: readonly CascadeRule[];
@@ -467,7 +469,7 @@ export class SourceStyleResolver {
   private readonly initial: Css;
   private readonly resolvingNodes = new Set<SourceStyleNode>();
   private readonly limits: DocumentReadLimits;
-  private readonly revisionIds: ReadonlySet<string>;
+  private readonly revisionIds: Set<string>;
   private readonly combineDecorations: boolean;
   private readonly cssBudget: CssBudget = { nodes: 0 };
   private sourceBytes = 0;
@@ -484,56 +486,74 @@ export class SourceStyleResolver {
     this.combineDecorations = options.combineDecorations !== false;
     this.initial = Object.freeze({ ...initial, ...options.initial });
     checkLimit(styles.length, this.limits.maxFiles);
-    let order = 0;
-    const indexed = new Map<string, Rule[]>();
     for (const [index, source] of [
       'p,h1,h2,h3,h4,h5,h6{margin:0;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}',
       ...styles,
     ].entries()) {
-      const ast = parse(index === 0 ? source : this.validated(source, "stylesheet"), {
-        context: "stylesheet",
-        parseCustomProperty: true,
-      });
-      if (ast.type !== "StyleSheet") continue;
-      for (const item of ast.children) {
-        if (item.type !== "Rule" || item.prelude?.type !== "SelectorList")
-          throw new DocumentError(
-            "UnsupportedFeature",
-            "Only validated source styles can be compiled to Office.",
-          );
-        const rawDeclarations = item.block.children
-          .toArray()
-          .filter((node): node is Declaration => node.type === "Declaration");
-        const compiledDeclarations = compileDeclarations(rawDeclarations);
-        for (const choice of item.prelude.children) {
-          if (choice.type !== "Selector") continue;
-          const compiled = selector(choice),
-            description = generate(choice);
-          const revisionDisplay =
-            [".word-main ins", ".word-main del"].includes(description) &&
-            compiledDeclarations.every((decl) => {
-              const value = decl.value.toLowerCase();
-              return (
-                (decl.property === "color" && ["#006400", "#a00000"].includes(value)) ||
-                (decl.property === "text-decoration" &&
-                  ["underline", "line-through"].includes(value))
-              );
-            });
-          const rule = {
-            ...compiled,
-            declarations: compiledDeclarations,
-            order: order++,
-            revisionDisplay,
-          };
-          const list = indexed.get(rule.key) ?? [];
-          list.push(rule);
-          indexed.set(rule.key, list);
-        }
-      }
+      this.compile(index === 0 ? source : this.validated(source, "stylesheet"));
     }
-    this.indexed = indexed;
     this.stylesheetBytes = this.sourceBytes;
     this.stylesheetNodes = this.cssBudget.nodes;
+  }
+
+  addRevisionId(nodeId: string): void {
+    this.revisionIds.add(nodeId);
+  }
+
+  /** Append disjoint, newly allocated table classes only after block commit. */
+  appendRules(cssText: string, limits: DocumentReadLimits, cssBudget: CssBudget): void {
+    if (this.shared) throw new DocumentError("InvalidOperation", "Cannot append to a shared cascade.");
+    if (!cssText) return;
+    const css = normalizeCss(cssText, "stylesheet", limits, cssBudget);
+    const bytes = encode(css).length;
+    checkLimit(this.stylesheetBytes += bytes, this.limits.maxFileBytes);
+    checkLimit(this.sourceBytes += bytes, this.limits.maxPackageBytes);
+    this.compile(css, true);
+  }
+
+  private compile(source: string, dynamic = false): void {
+    const ast = parse(source, {
+      context: "stylesheet",
+      parseCustomProperty: true,
+    });
+    if (ast.type !== "StyleSheet") return;
+    for (const item of ast.children) {
+      if (item.type !== "Rule" || item.prelude?.type !== "SelectorList")
+        throw new DocumentError(
+          "UnsupportedFeature",
+          "Only validated source styles can be compiled to Office.",
+        );
+      const rawDeclarations = item.block.children
+        .toArray()
+        .filter((node): node is Declaration => node.type === "Declaration");
+      const compiledDeclarations = compileDeclarations(rawDeclarations);
+      for (const choice of item.prelude.children) {
+        if (choice.type !== "Selector") continue;
+        const compiled = selector(choice),
+          description = generate(choice);
+        if (dynamic && !/^(?:\.wt-c\d+|\.word-(?:row-exception|continuation-cell|empty-continuation)-[a-zA-Z0-9-]+)+$/.test(description))
+          throw new DocumentError("InvalidOperation", "Only new table classes may be appended.");
+        const revisionDisplay =
+          [".word-main ins", ".word-main del"].includes(description) &&
+          compiledDeclarations.every((decl) => {
+            const value = decl.value.toLowerCase();
+            return (
+              (decl.property === "color" && ["#006400", "#a00000"].includes(value)) ||
+              (decl.property === "text-decoration" &&
+                ["underline", "line-through"].includes(value))
+            );
+          });
+        const rule = {
+          ...compiled,
+          declarations: compiledDeclarations,
+          order: this.nextOrder++,
+          revisionDisplay,
+        };
+        const list = this.indexed.get(rule.key) ?? [];
+        list.push(rule);
+        this.indexed.set(rule.key, list);
+      }
+    }
   }
   /** Share compiled rules with a new cascade, with independent nodes and work budgets. */
   fork(revisionIds: ReadonlySet<string> = new Set()): SourceStyleResolver {
@@ -541,6 +561,7 @@ export class SourceStyleResolver {
       initial: this.initial,
       combineDecorations: this.combineDecorations,
     });
+    this.shared = resolver.shared = true;
     resolver.indexed = this.indexed;
     resolver.sourceBytes = resolver.stylesheetBytes = this.stylesheetBytes;
     resolver.cssBudget.nodes = resolver.stylesheetNodes = this.stylesheetNodes;

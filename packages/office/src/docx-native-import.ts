@@ -1,7 +1,8 @@
+import { RestartXmlStream } from "./ooxml/xml-stream.js";
 import { NativeRangeIndex, nativeRangeControl, visitNativeRanges } from "./docx-native-ranges.js";
 import { wordCompatibilityKey, wordCompatibilityNames } from "./ooxml/word-compatibility.js";
 import { wordTypographySettings } from "./ooxml/word-typography.js";
-import { createTreeAssetDescriptor, DocumentError } from "@doffi/core";
+import { createAssetDescriptor, createTreeAssetDescriptor, DocumentError } from "@doffi/core";
 import type { ContentDocumentManifest, WordMetadata } from "@doffi/core";
 import { encodeUtf8 } from "./ooxml/codecs.js";
 import type { OpcPackage } from "./ooxml/package.js";
@@ -125,7 +126,7 @@ const unknownAlternative = (node: XmlNode): boolean =>
         .some((prefix) => !supported.has(child.namespaces[prefix] ?? "")),
   );
 
-export class RestartWordImport extends Error {}
+export class RestartWordImport extends RestartXmlStream {}
 
 interface RecoveryRule {
   key: string;
@@ -144,9 +145,9 @@ export class DocxNativeImport {
   private readonly bodyOrdinals = new Map<string, number>();
   private writes: (() => void)[] | undefined;
   private readonly pending: Pending[] = [];
-  private readonly bindings = new Map<XmlNode, string>();
-  private readonly placeholders = new Map<XmlNode, Pending>();
-  private readonly parents = new Map<XmlNode, XmlNode>();
+  private bindings = new WeakMap<XmlNode, string>();
+  private readonly placeholders = new WeakMap<XmlNode, Pending>();
+  private readonly parents = new WeakMap<XmlNode, XmlNode>();
   private readonly roots = new Map<string, XmlNode>();
   private readonly suppressed = new Set<string>();
   private readonly recovered = new WeakMap<XmlNode, Set<string>>();
@@ -247,7 +248,7 @@ export class DocxNativeImport {
     this.rangeIndex.begin(this.pending.filter((p) => p.kind !== "property").map((p) => p.original));
     this.preservedMoves = new WeakSet();
     for (const root of this.roots.values()) this.scanMoves(root);
-    this.bindings.clear();
+    this.bindings = new WeakMap();
     this.identities.clear();
     this.markerAttributes.clear();
   }
@@ -282,7 +283,7 @@ export class DocxNativeImport {
   isPlaceholder(node: XmlNode): boolean {
     return this.placeholders.has(node);
   }
-  private record<K, V>(map: Map<K, V>, key: K, value: V): void {
+  private record<K, V>(map: { set(k: K, v: V): unknown; get(k: K): V | undefined; delete(k: K): boolean }, key: K, value: V): void {
     if (this.writes) {
       const previous = map.get(key);
       this.writes.push(() => previous === undefined ? map.delete(key) : map.set(key, previous));
@@ -305,6 +306,7 @@ export class DocxNativeImport {
   startBlock(body: XmlNode, item: XmlNode): void {
     this.blockStart = this.pending.length;
     this.localNodes = [];
+    if (item.uri === W && item.name === "tbl") this.bodyOrdinals.delete(W + " tr");
     const key = item.uri + " " + item.name;
     const ordinal = this.bodyOrdinals.get(key) ?? 0;
     this.bodyOrdinals.set(key, ordinal + 1);
@@ -678,6 +680,11 @@ export class DocxNativeImport {
     this.index(replacement);
     return true;
   }
+  registerMain(root: XmlNode): void {
+    this.roots.set(this.main, root);
+    this.index(root);
+  }
+
   finish(
     files: Map<string, Uint8Array>,
     manifest: ContentDocumentManifest,
@@ -695,6 +702,10 @@ export class DocxNativeImport {
         if (attrs) attrs["data-word-native-object"] = item.id;
       }
     }
+    this.fragmentWriter(files, manifest, word).finish();
+  }
+
+  captureSubtree(source: XmlNode): void {
     // Settings outside the editable model still belong to the native package.
     // Capture them directly once, rather than requiring one recovery pass per
     // harmless producer preference or compatibility flag.
@@ -802,7 +813,11 @@ export class DocxNativeImport {
       }
       for (const child of node.content) if (typeof child !== "string") capture(child);
     };
-    for (const root of this.roots.values()) capture(root);
+    capture(source);
+  }
+
+  private captureGlobals(word: WordMetadata): void {
+    for (const root of this.roots.values()) this.captureSubtree(root);
     const writtenSettings = new Set([
       "bordersDoNotSurroundHeader",
       "bordersDoNotSurroundFooter",
@@ -857,6 +872,12 @@ export class DocxNativeImport {
           });
         }
 
+  }
+
+  /** Streaming IDs are immutable once a source node has been encoded. The
+   * relationship/numbering graph is shared across all fragment shards. */
+  fragmentWriter(files: Map<string, Uint8Array>, manifest: ContentDocumentManifest, word: WordMetadata,
+    stage?: (path: string, bytes: Uint8Array) => void): { capture(item: XmlNode): void; flush(): void; finish(): void } {
     const native: Native = { mainPart: this.main, fragments: [], parts: [], relationships: [] },
       customXml = indexNativeCustomXml(this.original, this.main);
     const customXmlByPart = new Map<string, { storeItemId: string; propertiesPart: string }>();
@@ -970,7 +991,8 @@ export class DocxNativeImport {
       return undefined;
     };
     const fragmentXml: [string, string][] = [];
-    const fragmentAssetPath = "assets/native-fragments.json";
+    let shard = 0, size = 0;
+    const path = () => stage ? `assets/native-fragments-${shard}.json` : "assets/native-fragments.json";
     const rawNumbering = new Map<string, string>();
     let numberingRoot: XmlNode | undefined;
     const preserveNumbering = (
@@ -1025,182 +1047,212 @@ export class DocxNativeImport {
       "commentsIds",
       "people",
     ]);
-    for (const item of this.pending) {
-      // Previous sectPr owners are XML nodes without an independent HTML node.
-      // Anchor their complete path at the current bound owner instead of
-      // accidentally restoring their children at the document root.
-      if (
-        item.kind === "property" &&
-        item.owner &&
-        !this.bindings.has(item.owner) &&
-        !globals.has(item.owner.name)
-      ) {
-        const path: XmlNode[] = [];
-        let owner: XmlNode | undefined = item.owner;
-        while (owner && !this.bindings.has(owner) && !globals.has(owner.name)) {
-          path.unshift(owner);
-          owner = this.parents.get(owner);
-        }
-        if (owner) {
-          item.owner = owner;
-          item.path = [...path.map((node) => node.uri + " " + node.name), ...item.path];
-          item.indices = [
-            ...path.map((node) => this.ordinals.get(node) ?? 0),
-            ...(item.indices ?? []),
-          ];
-        }
-      }
-      const nodeId = item.owner ? this.bindings.get(item.owner) : undefined;
-      if (!nodeId && item.kind !== "property")
-        throw new DocumentError(
-          "InvalidDocument",
-          "A native content placeholder is not bound to the document.",
+    const flush = () => {
+      if (fragmentXml.length) {
+        const bytes = encodeUtf8(
+          JSON.stringify({
+            format: "doffi-word-native-fragments",
+            version: 1,
+            fragments: Object.fromEntries(fragmentXml),
+          }),
         );
-      const assetPath = fragmentAssetPath,
-        cached = item.kind !== "property" ? preview(item.original) : undefined;
-      fragmentXml.push([item.id, serializeXml(item.original, undefined, undefined, { pruneUnusedNamespaces: true })]);
-      native.fragments.push({
-        nativeId: item.id,
-        ...(item.styleRegion ? { styleRegion: item.styleRegion } : {}),
-        ...(cached ? { preview: cached } : {}),
-        ...(nodeId ? { nodeId } : {}),
-        kind: item.kind,
-        ...(item.runChild ? { runChild: true } : {}),
-        ...(item.rangeBoundary ? { rangeBoundary: true } : {}),
-        ...(item.kind !== "property"
-          ? { rangeBoundaries: this.rangeIndex.index(item.original) }
-          : {}),
-        sourcePart: item.original.part,
-        assetPath,
-        fragmentKey: item.id,
-        propertyPath: item.path,
-        ...(item.indices
-          ? { propertyIndices: item.indices, propertyIndex: item.propertyIndex }
-          : {}),
-        ownerName: item.owner?.name ?? "document",
-        ...(item.owner?.name === "style" && item.owner.attrs.get(W + " styleId")
-          ? { styleId: item.owner.attrs.get(W + " styleId")! }
-          : {}),
-        label: item.label,
-        propertyName: item.original.uri + " " + item.original.name,
-        ...(item.revisionSourceId
-          ? { revisionSourceId: item.revisionSourceId, revisionPrevious: item.revisionPrevious }
-          : {}),
-      });
-      const binding = native.fragments[native.fragments.length - 1]!;
-      if (
-        item.owner === numberingRoot &&
-        ["num", "abstractNum", "numPicBullet"].includes(item.original.name)
-      ) {
-        binding.numberingKind = item.original.name as "num" | "abstractNum" | "numPicBullet";
-        binding.numberingSourceId = item.original.attrs.get(
-          W +
-            " " +
-            (item.original.name === "num"
-              ? "numId"
-              : item.original.name === "abstractNum"
-                ? "abstractNumId"
-                : "numPicBulletId"),
-        )!;
+        const fragmentAssetPath = path();
+        if (stage) stage(fragmentAssetPath, bytes);
+        else files.set(fragmentAssetPath, bytes);
+        fragmentXml.length = 0;
+        shard++;
+        size = 0;
+        manifest.assets.push((stage ? createAssetDescriptor : createTreeAssetDescriptor)(fragmentAssetPath, "application/json", bytes));
       }
-      if (item.kind === "block" && nodeId) {
-        const insertion = nativeBlockInsertion(item.original);
-        if (insertion) {
-          binding.insertionSourceId = insertion.id;
-          word.revisions.push({
-            nodeId,
-            sourceId: insertion.id,
-            revisionId: nodeId + "-native-insert",
-            kind: "nativeInsert",
-            author: insertion.author,
-            ...(insertion.date ? { date: insertion.date } : {}),
-          });
-        }
-      }
-      binding.fragmentFormat = "json";
-      binding.relationshipIds = [];
-      Object.assign(binding, nativeSemanticReferences(item.original));
-      for (const id of Object.keys(binding.numberingReferences ?? {})) {
-        const definition = preserveNumbering("num", id);
-        if (definition) binding.numberingReferences![id] = definition;
-      }
-      if (binding.numberingKind) {
-        const collect = (node: XmlNode): void => {
-          const kind =
-              node.uri === W && node.name === "abstractNumId"
-                ? "abstractNum"
-                : node.uri === W && node.name === "lvlPicBulletId"
-                  ? "numPicBullet"
-                  : undefined,
-            id = node.attrs.get(W + " val");
-          if (kind && id) {
-            const definition = preserveNumbering(kind, id);
-            if (definition) (binding.numberingReferences ??= {})[kind + ":" + id] = definition;
+    };
+    const consume = (start: number) => {
+      for (let index = start; index < this.pending.length; index++) {
+        const item = this.pending[index]!;
+        this.order.delete(item);
+        this.markerAttributes.delete(item);
+        // Previous sectPr owners are XML nodes without an independent HTML node.
+        // Anchor their complete path at the current bound owner instead of
+        // accidentally restoring their children at the document root.
+        if (
+          item.kind === "property" &&
+          item.owner &&
+          !this.bindings.has(item.owner) &&
+          !globals.has(item.owner.name)
+        ) {
+          const path: XmlNode[] = [];
+          let owner: XmlNode | undefined = item.owner;
+          while (owner && !this.bindings.has(owner) && !globals.has(owner.name)) {
+            path.unshift(owner);
+            owner = this.parents.get(owner);
           }
-          for (const child of node.content) if (typeof child !== "string") collect(child);
+          if (owner) {
+            item.owner = owner;
+            item.path = [...path.map((node) => node.uri + " " + node.name), ...item.path];
+            item.indices = [
+              ...path.map((node) => this.ordinals.get(node) ?? 0),
+              ...(item.indices ?? []),
+            ];
+          }
+        }
+        const nodeId = item.owner ? this.bindings.get(item.owner) : undefined;
+        if (!nodeId && item.kind !== "property")
+          throw new DocumentError(
+            "InvalidDocument",
+            "A native content placeholder is not bound to the document.",
+          );
+        const assetPath = path(),
+          cached = item.kind !== "property" ? preview(item.original) : undefined;
+        fragmentXml.push([item.id, serializeXml(item.original, undefined, undefined, { pruneUnusedNamespaces: true })]);
+        native.fragments.push({
+          nativeId: item.id,
+          ...(item.styleRegion ? { styleRegion: item.styleRegion } : {}),
+          ...(cached ? { preview: cached } : {}),
+          ...(nodeId ? { nodeId } : {}),
+          kind: item.kind,
+          ...(item.runChild ? { runChild: true } : {}),
+          ...(item.rangeBoundary ? { rangeBoundary: true } : {}),
+          ...(item.kind !== "property"
+            ? { rangeBoundaries: this.rangeIndex.index(item.original) }
+            : {}),
+          sourcePart: item.original.part,
+          assetPath,
+          fragmentKey: item.id,
+          propertyPath: item.path,
+          ...(item.indices
+            ? { propertyIndices: item.indices, propertyIndex: item.propertyIndex }
+            : {}),
+          ownerName: item.owner?.name ?? "document",
+          ...(item.owner?.name === "style" && item.owner.attrs.get(W + " styleId")
+            ? { styleId: item.owner.attrs.get(W + " styleId")! }
+            : {}),
+          label: item.label,
+          propertyName: item.original.uri + " " + item.original.name,
+          ...(item.revisionSourceId
+            ? { revisionSourceId: item.revisionSourceId, revisionPrevious: item.revisionPrevious }
+            : {}),
+        });
+        if (stage) {
+          size += fragmentXml.at(-1)![1].length;
+          if (size >= 1024 * 1024) flush();
+        }
+        const binding = native.fragments[native.fragments.length - 1]!;
+        if (
+          item.owner === numberingRoot &&
+          ["num", "abstractNum", "numPicBullet"].includes(item.original.name)
+        ) {
+          binding.numberingKind = item.original.name as "num" | "abstractNum" | "numPicBullet";
+          binding.numberingSourceId = item.original.attrs.get(
+            W +
+              " " +
+              (item.original.name === "num"
+                ? "numId"
+                : item.original.name === "abstractNum"
+                  ? "abstractNumId"
+                  : "numPicBulletId"),
+          )!;
+        }
+        if (item.kind === "block" && nodeId) {
+          const insertion = nativeBlockInsertion(item.original);
+          if (insertion) {
+            binding.insertionSourceId = insertion.id;
+            word.revisions.push({
+              nodeId,
+              sourceId: insertion.id,
+              revisionId: nodeId + "-native-insert",
+              kind: "nativeInsert",
+              author: insertion.author,
+              ...(insertion.date ? { date: insertion.date } : {}),
+            });
+          }
+        }
+        binding.fragmentFormat = "json";
+        binding.relationshipIds = [];
+        Object.assign(binding, nativeSemanticReferences(item.original));
+        for (const id of Object.keys(binding.numberingReferences ?? {})) {
+          const definition = preserveNumbering("num", id);
+          if (definition) binding.numberingReferences![id] = definition;
+        }
+        if (binding.numberingKind) {
+          const collect = (node: XmlNode): void => {
+            const kind =
+                node.uri === W && node.name === "abstractNumId"
+                  ? "abstractNum"
+                  : node.uri === W && node.name === "lvlPicBulletId"
+                    ? "numPicBullet"
+                    : undefined,
+              id = node.attrs.get(W + " val");
+            if (kind && id) {
+              const definition = preserveNumbering(kind, id);
+              if (definition) (binding.numberingReferences ??= {})[kind + ":" + id] = definition;
+            }
+            for (const child of node.content) if (typeof child !== "string") collect(child);
+          };
+          collect(item.original);
+        }
+        // Relationships are package-local data; preserving never follows external links.
+        const visit = (node: XmlNode): void => {
+          for (const [key, id] of node.attrs)
+            if (key.startsWith(R + " ")) {
+              const rel = this.original.relationships(node.part).get(id);
+              if (!rel)
+                throw new DocumentError(
+                  "InvalidDocument",
+                  "A native fragment refers to a missing relationship.",
+                );
+              if (!binding.relationshipIds!.includes(id)) binding.relationshipIds!.push(id);
+              addRelationship(node.part, rel);
+              if (!rel.external) part(rel.target);
+            }
+          for (const child of node.content) if (typeof child !== "string") visit(child);
         };
-        collect(item.original);
+        visit(item.original);
+        binding.dependencyParts = [];
+        for (const id of nativeDataBindings(item.original)) {
+          const item = customXml.get(id);
+          if (!item) continue; // Preserve a genuinely unresolved native binding.
+          binding.dependencyParts.push(item.sourcePart);
+          part(item.sourcePart);
+        }
       }
-      // Relationships are package-local data; preserving never follows external links.
-      const visit = (node: XmlNode): void => {
-        for (const [key, id] of node.attrs)
-          if (key.startsWith(R + " ")) {
-            const rel = this.original.relationships(node.part).get(id);
-            if (!rel)
-              throw new DocumentError(
-                "InvalidDocument",
-                "A native fragment refers to a missing relationship.",
-              );
-            if (!binding.relationshipIds!.includes(id)) binding.relationshipIds!.push(id);
-            addRelationship(node.part, rel);
-            if (!rel.external) part(rel.target);
-          }
-        for (const child of node.content) if (typeof child !== "string") visit(child);
-      };
-      visit(item.original);
-      binding.dependencyParts = [];
-      for (const id of nativeDataBindings(item.original)) {
-        const item = customXml.get(id);
-        if (!item) continue; // Preserve a genuinely unresolved native binding.
-        binding.dependencyParts.push(item.sourcePart);
-        part(item.sourcePart);
+      this.pending.length = start;
+      if (native.fragments.length) word.nativeContent = native;
+    };
+    const finish = () => {
+      this.captureGlobals(word);
+      consume(0);
+      this.rangeIndex.validate();
+      const pairs = new Map<string, string[]>();
+      for (const fragment of native.fragments)
+        for (const boundary of fragment.rangeBoundaries ?? []) {
+          const sides = pairs.get(boundary.rangeId) ?? [];
+          sides.push(boundary.side);
+          pairs.set(boundary.rangeId, sides);
+        }
+      for (const sides of pairs.values())
+        if (sides.length !== 2 || sides[0] === sides[1])
+          throw new DocumentError(
+            "InvalidDocument",
+            "A preserved native range is unpaired or repeated.",
+          );
+      flush();
+      for (const rel of this.original.relationships(this.main).values()) {
+        const short = rel.type.slice(rel.type.lastIndexOf("/") + 1);
+        if (!generatedRelationships.has(short)) {
+          addRelationship(this.main, rel, true);
+          if (!rel.external) part(rel.target);
+        }
       }
-    }
-    this.rangeIndex.validate();
-    const pairs = new Map<string, string[]>();
-    for (const fragment of native.fragments)
-      for (const boundary of fragment.rangeBoundaries ?? []) {
-        const sides = pairs.get(boundary.rangeId) ?? [];
-        sides.push(boundary.side);
-        pairs.set(boundary.rangeId, sides);
+      if (native.fragments.length || native.parts.length || native.relationships.length) {
+        native.identities = [...this.identities.values()];
+        word.nativeContent = native;
       }
-    for (const sides of pairs.values())
-      if (sides.length !== 2 || sides[0] === sides[1])
-        throw new DocumentError(
-          "InvalidDocument",
-          "A preserved native range is unpaired or repeated.",
-        );
-    if (fragmentXml.length) {
-      const bytes = encodeUtf8(
-        JSON.stringify({
-          format: "doffi-word-native-fragments",
-          version: 1,
-          fragments: Object.fromEntries(fragmentXml),
-        }),
-      );
-      files.set(fragmentAssetPath, bytes);
-      manifest.assets.push(createTreeAssetDescriptor(fragmentAssetPath, "application/json", bytes));
-    }
-    for (const rel of this.original.relationships(this.main).values()) {
-      const short = rel.type.slice(rel.type.lastIndexOf("/") + 1);
-      if (!generatedRelationships.has(short)) {
-        addRelationship(this.main, rel, true);
-        if (!rel.external) part(rel.target);
-      }
-    }
-    if (native.fragments.length || native.parts.length || native.relationships.length) {
-      native.identities = [...this.identities.values()];
-      word.nativeContent = native;
-    }
+    };
+    return {
+      capture: (item: XmlNode) => {
+        this.captureSubtree(item);
+        consume(this.blockStart);
+      },
+      flush, finish,
+    };
   }
 }

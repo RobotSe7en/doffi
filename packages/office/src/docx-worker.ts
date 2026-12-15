@@ -1,3 +1,4 @@
+import type { OfficeImportProgress, OfficeImportControl } from "./import-control.js";
 import { DocumentError } from "@doffi/core";
 import type { ChunkPackageStore, KernelAbortSignal, KernelMessageEndpoint } from "@doffi/core";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "./docx-chunk-codec.js";
@@ -6,10 +7,11 @@ import type { DocxExportResult } from "./docx-export.js";
 
 const protocol = "doffi/docx/1";
 type Protocol = typeof protocol | "doffi/pptx/1";
-type Request = { kind: "import"; bytes: Uint8Array; options: object } | { kind: "export"; options: object };
+type Request = { kind: "import"; bytes: Uint8Array; options: object; reportProgress?: boolean } | { kind: "export"; options: object };
 type Message = { protocol: Protocol } & (Request
   | { kind: "store"; id: number; method: keyof ChunkPackageStore; args: unknown[] }
   | { kind: "reply"; id: number; value: unknown }
+  | { kind: "progress"; value: OfficeImportProgress }
   | { kind: "complete"; value: unknown }
   | { kind: "failure"; error: ReturnType<DocumentError["toJSON"]> });
 
@@ -22,7 +24,7 @@ function transfer(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 
 /** DOCX and PPTX each use one dedicated endpoint per operation. The host
  * supplies a private import target and publishes it only after completion. */
-export function runNativeCodec<T>(endpoint: KernelMessageEndpoint, protocol: Protocol, store: ChunkPackageStore, request: Request, signal?: KernelAbortSignal): Promise<T> {
+export function runNativeCodec<T>(endpoint: KernelMessageEndpoint, protocol: Protocol, store: ChunkPackageStore, request: Request, signal?: KernelAbortSignal, onProgress?: OfficeImportControl["onProgress"]): Promise<T> {
   return new Promise((resolve, reject) => {
     let closed = false;
     const errors = "onerror" in endpoint ? endpoint as unknown as {
@@ -59,6 +61,10 @@ export function runNativeCodec<T>(endpoint: KernelMessageEndpoint, protocol: Pro
       if (closed || message?.protocol !== protocol) return;
       try {
         if (message.kind === "store") void handle(message).catch(stop);
+        else if (message.kind === "progress" && protocol === "doffi/docx/1") {
+          try { onProgress?.(Object.freeze(message.value)); }
+          catch { stop(new DocumentError("HostSubmissionFailed", "The host import progress callback failed.")); }
+        }
         else if (message.kind === "complete") { close(); resolve(message.value as T); }
         else if (message.kind === "failure") stop(new DocumentError(message.error.code, message.error.message, message.error.details));
         else failed();
@@ -125,14 +131,19 @@ export function startNativeCodec(endpoint: KernelMessageEndpoint, protocol: Prot
 }
 
 /** Transfers an owned buffer. Partial views are copied to isolate the file. */
-export function importDocxInWorker(endpoint: KernelMessageEndpoint, bytes: Uint8Array, store: ChunkPackageStore, { signal, ...options }: DocxChunkImportOptions & { signal?: KernelAbortSignal }): Promise<DocxChunkImportResult> {
-  return runNativeCodec(endpoint, protocol, store, { kind: "import", bytes, options }, signal);
+export function importDocxInWorker(endpoint: KernelMessageEndpoint, bytes: Uint8Array, store: ChunkPackageStore, { signal, onProgress, ...options }: DocxChunkImportOptions & { signal?: KernelAbortSignal }): Promise<DocxChunkImportResult> {
+  return runNativeCodec(endpoint, protocol, store, {
+    kind: "import", bytes, options, ...(onProgress ? { reportProgress: true } : {}),
+  }, signal, onProgress);
 }
 export function exportDocxInWorker(endpoint: KernelMessageEndpoint, store: ChunkPackageStore, { signal, ...options }: DocxChunkExportOptions & { signal?: KernelAbortSignal } = {}): Promise<DocxExportResult> {
   return runNativeCodec(endpoint, protocol, store, { kind: "export", options }, signal);
 }
 export function startDocxCodecWorker(endpoint: KernelMessageEndpoint): void {
   startNativeCodec(endpoint, protocol, (store, message) => message.kind === "import"
-    ? importDocxToChunkedPackage(message.bytes, store, message.options as DocxChunkImportOptions)
+    ? importDocxToChunkedPackage(message.bytes, store, { ...message.options as DocxChunkImportOptions,
+      ...(message.reportProgress ? {
+        onProgress: value => endpoint.postMessage({ protocol, kind: "progress", value }),
+      } : {}) })
     : exportChunkedPackageToDocx(store, message.options));
 }

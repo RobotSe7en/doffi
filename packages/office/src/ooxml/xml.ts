@@ -257,7 +257,7 @@ export function text(node: XmlNode | undefined): string {
   return out;
 }
 
-export function number(value: string | undefined, node: XmlNode, fallback?: number): number {
+export function number(value: string | undefined, node: Pick<XmlNode, "part" | "name">, fallback?: number): number {
   if (value === undefined && fallback !== undefined) return fallback;
   if (value === undefined || !/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
     fail(node, "An OOXML numeric value is invalid.");

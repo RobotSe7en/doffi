@@ -1,11 +1,11 @@
 import type { Annotation, TextRange } from "../contracts/annotations.js";
 import type { ContentDocumentManifest } from "../contracts/document.js";
-import type { ParsedHtml } from "./html.js";
+import type { WordValidationIndex } from "./html.js";
 import { isTextBoundary } from "./text.js";
 import { invalid } from "./validation.js";
 
 /** A text-set denotes one ordered selection, including ranges on nested source nodes. */
-export function validTextRanges(ranges: readonly TextRange[], html: ParsedHtml): boolean {
+export function validTextRanges(ranges: readonly TextRange[], html: WordValidationIndex): boolean {
   let order: Map<string, number> | undefined;
   const ancestorOf = (ancestor: string, id: string): boolean => {
     for (let current: string | null = id; current !== null; current = html.peekNode(current)!.parentNodeId) {
@@ -33,7 +33,7 @@ export function validTextRanges(ranges: readonly TextRange[], html: ParsedHtml):
 }
 
 /** Validate source anchors, independent of native Word comment metadata. */
-export function validateAnnotations(annotations: readonly Annotation[], manifest: ContentDocumentManifest, html: ParsedHtml): void {
+export function validateAnnotations(annotations: readonly Annotation[], manifest: ContentDocumentManifest, html: WordValidationIndex): void {
   const identities = new Set<string>();
   const inside = (id: string, surface: string): boolean => {
     for (let current: string | null = id; current !== null; current = html.peekNode(current)!.parentNodeId) {

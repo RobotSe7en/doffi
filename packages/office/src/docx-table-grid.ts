@@ -15,6 +15,14 @@ export function readEditableWordGrid(
   available: number,
   maxCells: number,
 ): number[] {
+  const grid = wordGridReader(source, styles, maxCells);
+  for (const row of elements(source, "tr")) grid.append(row);
+  return grid.finish(available);
+}
+
+/** Width constraints are independent of text and may be resolved once the
+ * enclosing section width is known. Never retain a physical source row. */
+export function wordGridReader(source: XmlNode, styles: DocxStyles, maxCells: number): { append(row: XmlNode): void; finish(available: number): number[] } {
   const properties = child(source, "tblPr"),
     gridNode = child(source, "tblGrid");
   check(gridNode, ["gridCol", "tblGridChange"]);
@@ -23,27 +31,21 @@ export function readEditableWordGrid(
     if (width < 0) fail(node, "A native table grid width cannot be negative.");
     return width;
   });
-  const tableWidth = child(properties, "tblW"),
-    preferred = tableWidth ? styles.width(tableWidth, "width").width : undefined;
-  const requested =
-    preferred && preferred !== "auto"
-      ? resolveSourceCssLength(preferred, { font: 12, percent: available })
-      : available;
-  const target = requested > 0 ? requested : available;
-  const rows = elements(source, "tr"),
-    constraints: { start: number; span: number; width: number }[] = [];
+  const constraints: { start: number; span: number; css: string }[] = [];
+  let rowCount = 0;
   let columns = declared.length;
   const addWidth = (node: XmlNode | undefined, start: number, span: number) => {
     if (!node || !span) return;
     const css = styles.width(node, "width").width;
-    if (css)
+    if (css && (start + span > declared.length || declared.slice(start, start + span).some(w => !w)))
       constraints.push({
         start,
         span,
-        width: resolveSourceCssLength(css, { font: 12, percent: target }),
+        css,
       });
   };
-  for (const row of rows) {
+  function append(row: XmlNode) {
+    rowCount++;
     const props = child(row, "trPr"),
       before = readWordRowGapCount(props, "before"),
       after = readWordRowGapCount(props, "after");
@@ -59,38 +61,48 @@ export function readEditableWordGrid(
     }
     addWidth(child(props, "wAfter"), column, after);
     columns = Math.max(columns, column + after);
-    if (columns > maxCells || columns * Math.max(1, rows.length) > maxCells)
+    if (columns > maxCells || columns * Math.max(1, rowCount) > maxCells)
       throw new DocumentError(
         "ResourceLimitExceeded",
         "Inferred table geometry exceeds its cell budget.",
       );
   }
-  if (!columns) fail(source, "A table requires a nonempty cell grid.");
-  if (declared.length === columns && declared.every((width) => width > 0)) return declared;
-  const grid = Array.from({ length: columns }, (_, index) => declared[index] ?? 0),
-    inferred = grid.map((width) => width === 0);
-  for (const item of constraints) {
-    let fixed = 0,
-      missing = 0;
-    for (let c = item.start; c < item.start + item.span; c++)
-      if (inferred[c]) missing++;
-      else fixed += grid[c]!;
-    if (!missing) continue;
-    const width = Math.max(0, item.width - fixed) / missing;
-    for (let c = item.start; c < item.start + item.span; c++)
-      if (inferred[c]) grid[c] = Math.max(grid[c]!, width);
+  function finish(available: number): number[] {
+    const tableWidth = child(properties, "tblW"),
+      preferred = tableWidth ? styles.width(tableWidth, "width").width : undefined;
+    const requested =
+      preferred && preferred !== "auto"
+        ? resolveSourceCssLength(preferred, { font: 12, percent: available })
+        : available;
+    const target = requested > 0 ? requested : available;
+    if (!columns) fail(source, "A table requires a nonempty cell grid.");
+    if (declared.length === columns && declared.every((width) => width > 0)) return declared;
+    const grid = Array.from({ length: columns }, (_, index) => declared[index] ?? 0),
+      inferred = grid.map((width) => width === 0);
+    for (const item of constraints) {
+      let fixed = 0,
+        missing = 0;
+      for (let c = item.start; c < item.start + item.span; c++)
+        if (inferred[c]) missing++;
+        else fixed += grid[c]!;
+      if (!missing) continue;
+      const width = Math.max(0, resolveSourceCssLength(item.css, { font: 12, percent: target }) - fixed) / missing;
+      for (let c = item.start; c < item.start + item.span; c++)
+        if (inferred[c]) grid[c] = Math.max(grid[c]!, width);
+    }
+    const empty = grid.filter((width) => !width).length,
+      sum = grid.reduce((a, b) => a + b, 0);
+    const fallback = Math.max(1, (Math.max(target, sum) - sum) / (empty || 1));
+    for (let c = 0; c < grid.length; c++) if (!grid[c]) grid[c] = fallback;
+    // A fixed preferred table width distributes unresolved grid hints. The
+    // resulting positive grid is editable and stable after native compilation.
+    if (preferred && target > 0) {
+      const total = grid.reduce((a, b) => a + b, 0);
+      for (let c = 0; c < grid.length; c++) grid[c] = (grid[c]! * target) / total;
+    }
+    return grid;
   }
-  const empty = grid.filter((width) => !width).length,
-    sum = grid.reduce((a, b) => a + b, 0);
-  const fallback = Math.max(1, (Math.max(target, sum) - sum) / (empty || 1));
-  for (let c = 0; c < grid.length; c++) if (!grid[c]) grid[c] = fallback;
-  // A fixed preferred table width distributes unresolved grid hints. The
-  // resulting positive grid is editable and stable after native compilation.
-  if (preferred && target > 0) {
-    const total = grid.reduce((a, b) => a + b, 0);
-    for (let c = 0; c < grid.length; c++) grid[c] = (grid[c]! * target) / total;
-  }
-  return grid;
+  return { append, finish };
 }
 
 export function wordSectionTableWidth(
