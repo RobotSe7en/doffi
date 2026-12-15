@@ -480,3 +480,195 @@ it("guards queued chart writes per dataset through unrelated edits, undo, duplic
     expect(reopened.getSlide(chunk)!.records.dataSets).toMatchObject([values(12),values(17)]);
     await reopened.dispose();
 });
+
+describe("Presentation v3 checkpoint storage and read leases", () => {
+    it("builds a single contiguous UTF-16 run and never replays import envelopes", async () => {
+        const source = plan(2);
+        for (const [i, snapshot] of source.snapshots.entries()) {
+            expect(snapshot.formatVersion).toBe(3);
+            expect(snapshot.operations).toEqual([]);
+            expect(snapshot.stateCheckpoint?.text?.runs).toEqual([expect.objectContaining({ start: [0, 1], text: "\u001e中文A𠀀-" + i + "\u001f" })]);
+            expect(snapshot.stateCheckpoint?.seen).toEqual([[0, 1, snapshot.versionVector["presentation-import:" + snapshot.chunkId]]]);
+        }
+        const empty = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "empty" }), { kind: "presentation" }));
+        expect(empty.snapshots[0]!.stateCheckpoint?.text).toBeUndefined();
+    });
+    it("writes only dirty snapshots and resumes at the first uncommitted boundary", async () => {
+        const target = await store(plan(100)), s = session(target);
+        await s.open({ initialChunkIds: Array.from({ length: 100 }, (_, i) => "slide." + i) });
+        const commit = vi.spyOn(target, "commitChunkSnapshot"), styles = vi.spyOn(target, "writeStyles"), manifest = vi.spyOn(target, "writeManifest");
+        try {
+            await s.flush();
+            expect(commit).not.toHaveBeenCalled();
+            expect(styles).not.toHaveBeenCalled();
+            expect(manifest).not.toHaveBeenCalled();
+            await s.insertText({ chunkId: "slide.47", nodeId: "box-47" }, 0, "a");
+            await s.flush();
+            expect(commit.mock.calls.map(c => c[0])).toEqual(["slide.47"]);
+            expect(styles).not.toHaveBeenCalled();
+            expect(manifest).not.toHaveBeenCalled();
+            const baseCommit = commit.getMockImplementation()!;
+            await s.moveObject({ chunkId: "slide.4", nodeId: "box-4" }, 2, 3);
+            await s.moveObject({ chunkId: "slide.7", nodeId: "box-7" }, 4, 5);
+            commit.mockImplementationOnce(baseCommit).mockRejectedValueOnce(new Error("interrupted"));
+            await expect(s.flush()).rejects.toThrow("interrupted");
+            await s.flush();
+            expect(commit.mock.calls.map(c => c[0])).toEqual(["slide.47", "slide.4", "slide.7", "slide.7"]);
+            const annotation = await s.addAnnotation("slide.6", { kind: "node-item", nodeId: "box-6" }, "one");
+            styles.mockRejectedValueOnce(new Error("styles interrupted"));
+            await expect(s.flush()).rejects.toThrow("styles interrupted");
+            await s.flush();
+            expect(s.getStyles().presentation.slides[6]?.commentCount).toBe(1);
+            expect(commit.mock.calls.filter(c => c[0] === "slide.6")).toHaveLength(1);
+            await s.removeAnnotation("slide.6", annotation); await s.flush();
+            expect(s.getStyles().presentation.slides[6]?.commentCount).toBe(0);
+            await s.reorderSlide("slide.8", "slide.0");
+            manifest.mockRejectedValueOnce(new Error("manifest interrupted"));
+            await expect(s.flush()).rejects.toThrow("manifest interrupted");
+            const prior = [commit.mock.calls.length, styles.mock.calls.length];
+            await s.flush(); await s.flush();
+            expect([commit.mock.calls.length, styles.mock.calls.length]).toEqual(prior);
+            expect(decodeChunkManifest(await target.readManifest()).outline[0]!.chunkId).toBe("slide.8");
+        } finally { await s.dispose(); }
+    });
+    it("retries a failed manifest refresh without resubmitting an already committed text snapshot", async () => {
+        const target = await store(), s = session(target);
+        await s.open();
+        try {
+            await s.insertText({ chunkId: "slide.0", nodeId: "box-0" }, 0, "x");
+            const commit = vi.spyOn(target, "commitChunkSnapshot");
+            const read = vi.spyOn(target, "readManifest").mockRejectedValueOnce(new Error("refresh interrupted"));
+            await expect(s.flush()).rejects.toThrow("refresh interrupted");
+            await s.flush();
+            await s.flush();
+            expect(commit).toHaveBeenCalledTimes(1);
+            expect(read).toHaveBeenCalledTimes(2);
+        } finally { await s.dispose(); }
+    });
+    it("reclaims a read pin acquired while awaiting release and rehydrates evicted clean slides", async () => {
+        const target = await store(), s = session(target), read = vi.spyOn(target, "readChunk");
+        await s.open({ initialChunkIds: ["slide.0", "slide.1", "slide.2"] });
+        const protectedIds = new Set(["slide.0"]), unpin = s.protectReadChunks(() => new Set(protectedIds), id => protectedIds.has(id));
+        const release = s.client.releaseChunk.bind(s.client);
+        const spy = vi.spyOn(s.client, "releaseChunk").mockImplementationOnce(async id => {
+            const dropped = await release(id);
+            expect(dropped).toBe(true);
+            protectedIds.add(id);
+            return dropped;
+        });
+        const view = s.getSlide("slide.1")!;
+        try {
+            await s.insertText({ chunkId: "slide.2", nodeId: "box-2" }, 0, "dirty");
+            expect(await s.releaseReadChunks(s.loadedChunkIds)).toEqual([]);
+            expect(spy.mock.calls).toEqual([["slide.1"]]);
+            expect(read.mock.calls.filter(([id]) => id === "slide.1")).toHaveLength(2);
+            expect(s.getSlide("slide.1")!.projection).toEqual(view.projection);
+            unpin();
+            expect(await s.releaseReadChunks(s.loadedChunkIds)).toEqual(["slide.0", "slide.1"]);
+            expect(s.loadedChunkIds).toEqual(["slide.2"]);
+            expect((await s.loadSlide("slide.1")).projection).toEqual(view.projection);
+            expect(s.getSlide("slide.2")?.nodes.get("box-2")?.text).toContain("dirty");
+        } finally { await s.dispose(); }
+    });
+    it("retains active comment identities and undoable deleted formatting through compaction", async () => {
+        const target = await store(), s = session(target);
+        const t = { chunkId: "slide.0", nodeId: "box-0" }, current = () => s.getSlide(t.chunkId)!;
+        await s.open();
+        try {
+            await s.formatText(t, 0, 2, { bold: true, color: "#112233" });
+            const anchor = await s.createTextAnchor(t, 0, 2);
+            await s.addAnnotation(t.chunkId, anchor, "保存格式");
+            const before = current();
+            await s.deleteText(t, 0, 2);
+            const confirmed = decodeChunkManifest(await target.readManifest()).allocationHighWater!.actors;
+            await s.compact(confirmed);
+            await s.flush();
+            expect(await s.undo()).toBe(true);
+            expect(current().nodes.get(t.nodeId)?.text).toBe(before.nodes.get(t.nodeId)?.text);
+            expect(current().projection.marks).toEqual(before.projection.marks);
+            expect(current().annotations[0]?.range).toEqual(before.annotations[0]?.range);
+            expect(await s.redo()).toBe(true);
+            expect(await s.undo()).toBe(true);
+            await s.flush();
+        } finally { await s.dispose(); }
+        const reopened = session(target); await reopened.open();
+        expect(reopened.getSlide(t.chunkId)?.annotations[0]?.range).toMatchObject({ from: 0, to: 2 });
+        expect(reopened.getSlide(t.chunkId)?.projection.marks.map(m => m.key)).toEqual(["bold", "color"]);
+        await reopened.dispose();
+    });
+    it.each([false, true])("recovers compacted edits with a cold page and concurrent local changes (flushed %s)", async flushed => {
+        const source = plan(), left = await store(source), right = await store(source), relay = new InMemorySyncRelay();
+        const ta = relay.createTransport(), tb = relay.createTransport(), sent = vi.spyOn(ta, "sendSyncFrame");
+        const a = createPresentationKernelSession({ actorId: "left", store: left, transport: ta, clientOptions: { inlineFallback: true } });
+        const b = createPresentationKernelSession({ actorId: "right", store: right, transport: tb, clientOptions: { inlineFallback: true } });
+        const hot = { chunkId: "slide.0", nodeId: "box-0" }, cold = { chunkId: "slide.2", nodeId: "box-2" };
+        const settle = async () => { for (let i = 0; i < 4; i++) { await a.idle(); await b.idle(); } };
+        await a.open(); await b.open(); await settle(); b.disconnect();
+        try {
+            await a.insertText(hot, 0, "前"); await a.insertText(cold, 0, "冷");
+            await a.editDefinition(cold.chunkId, { kind: "size", size: { width: 800, height: 600, unit: "pt" } });
+            await a.reorderSlide(cold.chunkId, hot.chunkId);
+            await b.insertText(hot, 2, "后");
+            const vector = decodeChunkManifest(await left.readManifest()).allocationHighWater!.actors;
+            await a.compact(vector);
+            if (flushed) await a.flush();
+            const load = vi.spyOn(b.client, "loadChunk"), apply = vi.spyOn(b.client, "applyRemoteFrame");
+            await b.connect(); await settle();
+            expect(sent.mock.calls.map(([bytes]) => decodeSyncFrame(bytes).kind)).toContain("chunkSnapshot");
+            expect(load).not.toHaveBeenCalled();
+            expect(apply.mock.calls.filter(([bytes]) => decodeSyncFrame(bytes).kind === "chunkSnapshot")).toHaveLength(1);
+            expect(b.loadedChunkIds).toEqual([hot.chunkId]);
+            expect(b.getSlides()[0]?.chunkId).toBe(cold.chunkId);
+            expect(b.getStyles().presentation.metadata.presentation.size.width).toBe(800);
+            await b.loadSlide(cold.chunkId);
+            for (const t of [hot, cold]) {
+                expect(b.getSlide(t.chunkId)?.projection).toEqual(a.getSlide(t.chunkId)?.projection);
+                expect(await b.client.exportChunkSnapshot(t.chunkId)).toEqual(await a.client.exportChunkSnapshot(t.chunkId));
+            }
+            expect(b.getSlide(hot.chunkId)?.nodes.get(hot.nodeId)?.text).toContain("前中文后");
+            expect(b.getSlide(cold.chunkId)?.nodes.get(cold.nodeId)?.text).toContain("冷");
+            await b.flush();
+        } finally { await a.dispose(); await b.dispose(); }
+        const reopened = session(right); await reopened.open();
+        expect(reopened.getSlides()[0]?.chunkId).toBe(cold.chunkId);
+        expect(reopened.getSlide(cold.chunkId)?.nodes.get(cold.nodeId)?.text).toContain("冷");
+        await reopened.dispose();
+    });
+    it("registers a valid new cold slide and preserves a concurrent catalog deletion at the checkpoint boundary", async () => {
+        const source = plan(), left = await store(source), right = await store(source), relay = new InMemorySyncRelay();
+        const a = createPresentationKernelSession({ actorId: "left", store: left, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        const b = createPresentationKernelSession({ actorId: "right", store: right, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        await a.open(); await b.open(); await a.idle(); await b.idle(); b.disconnect();
+        try {
+            const added = await a.duplicateSlide("slide.0");
+            await a.deleteSlide("slide.2");
+            await a.compact(decodeChunkManifest(await left.readManifest()).allocationHighWater!.actors);
+            await a.flush();
+            await b.connect(); await a.idle(); await b.idle();
+            expect(b.loadedChunkIds).toEqual(["slide.0"]);
+            expect(b.getSlides().map(s => s.chunkId)).toEqual(a.getSlides().map(s => s.chunkId));
+            expect((await b.loadSlide(added)).projection).toEqual(a.getSlide(added)?.projection);
+            expect((await b.loadSlide("slide.2")).descriptor.deleted).toBe(true);
+            await b.flush();
+        } finally { await a.dispose(); await b.dispose(); }
+    });
+    it.each(["attr:onclick", "tagName", "presentation-definition:bad", "chart-data:bad", "record:dataSets"])("rejects unsafe folded %s before publishing a new slide", async key => {
+        const { createDocumentKernel } = await import("../src/kernel/document-kernel.js");
+        const { encodeSyncFrame } = await import("../src/chunk-package/sync-codec.js");
+        const target = await store(plan(1)), relay = new InMemorySyncRelay(), sender = relay.createTransport();
+        const receiver = createPresentationKernelSession({ actorId: "receiver", store: target, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        await receiver.open(); await sender.connect("presentation-v3");
+        const before = await target.readManifest(), initial = plan(2).snapshots[1]!, k = createDocumentKernel({ actorId: "writer" });
+        k.loadChunk(initial);
+        k.applyLocalOps([k.createLocalOp("slide.1", { kind: "map-set", nodeId: "root-1", key, value: "script" })]);
+        k.compact({ confirmedVector: k.versionVector() });
+        const snapshot = k.exportChunk("slide.1");
+        expect(snapshot.operations).toHaveLength(0);
+        sender.sendSyncFrame(encodeSyncFrame({ kind: "chunkSnapshot", snapshot }));
+        await expect(receiver.idle()).rejects.toThrow();
+        expect(await target.readManifest()).toEqual(before);
+        expect(receiver.getSlides()).toHaveLength(1);
+        expect(receiver.loadedChunkIds).toEqual(["slide.0"]);
+        await expect(receiver.dispose()).rejects.toThrow();
+    });
+});

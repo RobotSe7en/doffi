@@ -41,12 +41,18 @@ export async function renderPresentationV3Print(session: PresentationKernelSessi
   root.append(style, theme); (options.container ?? document.body).append(element);
   const media = new PresentationMediaScheduler(session, options.mediaOptions), generation = media.beginSlide(), probes = new FontProbeCache();
   const pages: HTMLElement[] = [], slides: (RenderedSlide & { number: number })[] = [], fields: LayoutFieldResult[] = [], nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>, fonts: FontResolution[] = [];
+  const preloaded = new Set(session.loadedChunkIds), acquired: string[] = [];
+  const release = async () => {
+    if (acquired.length) await session.releaseReadChunks?.(acquired.splice(0));
+  };
   let disposed = false;
   const dispose = (): void => { if (disposed) return; disposed = true; media.dispose(); probes.clear(); root.replaceChildren(); element.remove(); };
   try {
     const builder = new PresentationV3SceneBuilder(styles); let totalNodes = 0, top = 0;
     for (const [index, descriptor] of descriptors.entries()) {
-      const view = await session.loadSlide(descriptor.chunkId), scene = builder.build(view);
+      const view = await session.loadSlide(descriptor.chunkId);
+      if (!preloaded.has(descriptor.chunkId)) acquired.push(descriptor.chunkId);
+      const scene = builder.build(view);
       if (scene.sources.size > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "A presentation print slide exceeds its source node budget.");
       await loadPresentationV3Fonts(document, scene, options.fonts);
       const page = document.createElement("section"), pageId = "presentation-v3-" + index;
@@ -70,7 +76,11 @@ export async function renderPresentationV3Print(session: PresentationKernelSessi
         const entries = nodePages[id] ??= []; if (!entries.includes(pageId)) entries.push(pageId);
       }
       pages.push(page);
+      if (acquired.length >= 12) await release();
     }
     return { element, pages, slides, fields, nodePages, fonts, dispose };
   } catch (error) { dispose(); throw error; }
+  finally {
+    try { await release(); } catch (error) { dispose(); throw error; }
+  }
 }
