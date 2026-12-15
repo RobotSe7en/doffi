@@ -22,7 +22,7 @@ import { inspectSlideSnapshot, validateSlidePayload } from "./remote-slide.js";
 import { observeSnapshot, respondToStateVector } from "../chunk-package/snapshot-sync.js";
 import { readIndexedChunk } from "../chunk-package/memory-store.js";
 import { BoundedSyncHistory, opEnd, vectorSeq } from "../chunk-package/sync-history.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
+import { decodeChunkManifest, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { createKernelClient } from "../worker/kernel-worker-client.js";
@@ -1852,36 +1852,37 @@ export class PresentationKernelSession {
         const candidate = createDocumentKernel({ actorId: this.options.actorId, allowDirectCommit: this.options.allowDirectCommit ?? false });
         if (!loaded && known) {
             candidate.loadDecodedChunk(await readIndexedChunk(this.store, this.manifest, id));
-            candidate.rehydrateCompactedChunk(snapshot);
+            candidate.rehydrateDecodedCompactedChunk(snapshot);
         } else candidate.loadDecodedChunk(snapshot);
         const { view, catalog, assets } = inspectSlideSnapshot(snapshot, candidate.projectChunk(id), this.baseStyles);
         // Registration, client state, persistent bytes and receipt history stay
         // untouched until validation of the entire incoming page succeeds.
         if (!known) await this.register(view.descriptor, false);
         const latest = decodeChunkManifest(await this.store.readManifest());
-        let merged: KernelChunkSnapshot, data: Uint8Array;
+        let received = snapshot, operations: readonly OpEnvelope[], data: Uint8Array;
         if (loaded) {
-            await this.client.applyRemoteFrame(bytes);
+            const result = await this.client.applyRemoteFrame(bytes);
+            operations = result.operations;
             this.dirtySnapshotChunks.add(id);
             data = await this.client.exportChunkSnapshot(id);
-            merged = decodeChunkSnapshot(data);
         } else {
-            merged = candidate.exportChunk(id);
-            data = encodeChunkSnapshot(merged);
+            received = candidate.exportChunkForCodec(id);
+            operations = received.operations;
+            data = encodeChunkSnapshot(received);
         }
-        let clock = Math.max(this.clock, latest.chunkIndex[id]?.compactedClock ?? 0, merged.stateCheckpoint?.clock ?? 0);
-        for (const op of merged.operations) clock = Math.max(clock, op.clock);
+        let clock = Math.max(this.clock, latest.chunkIndex[id]?.compactedClock ?? 0, snapshot.stateCheckpoint?.clock ?? 0);
+        for (const op of operations) clock = Math.max(clock, op.clock);
         await this.store.commitChunkSnapshot(id, data, clock);
         this.dirtySnapshotChunks.delete(id);
         this.compactedChunks.delete(id);
         this.manifest = decodeChunkManifest(await this.store.readManifest());
         this.clock = Math.max(clock, this.manifest.allocationHighWater?.clock ?? 0);
-        this.sequence = Math.max(this.sequence, vectorSeq(merged.versionVector, this.options.actorId),
+        this.sequence = Math.max(this.sequence, vectorSeq(received.versionVector, this.options.actorId),
             vectorSeq(this.manifest.allocationHighWater?.actors ?? {}, this.options.actorId));
-        observeSnapshot(this.history, merged);
+        observeSnapshot(this.history, received);
         // Compacted slide order, deletion and definition registers also drive
         // directory queries even while a page remains cold.
-        const observed = [...catalog, ...merged.operations];
+        const observed = [...catalog, ...operations];
         this.observe(observed);
         if (!loaded) {
             const shared = this.baseStyles.presentation;

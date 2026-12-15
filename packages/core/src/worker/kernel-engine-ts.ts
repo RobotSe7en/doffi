@@ -85,7 +85,7 @@ class TypeScriptKernelEngine implements KernelEngine {
     if (frame.kind === "chunkSnapshot") {
       const id = frame.snapshot.chunkId;
       if (!this.registered.has(id) || !this.loaded.has(id)) throw new DocumentError("InvalidOperation", "Resynchronization requires a registered, loaded chunk.");
-      return this.kernel.rehydrateCompactedChunk(frame.snapshot);
+      return this.kernel.rehydrateDecodedCompactedChunk(frame.snapshot);
     }
     if (frame.kind === "resyncRequired") return { ...empty, resyncChunkIds: frame.chunkIds };
     if (frame.kind === "presence") return { ...empty, presence: frame.presence };
@@ -97,7 +97,7 @@ class TypeScriptKernelEngine implements KernelEngine {
   async projectViewport(request: ViewportProjectionRequest): ReturnType<KernelEngine["projectViewport"]> {
     this.ready(); return { frame: encodeKernelValue({ chunks: this.query(request) }), chunkIds: request.chunkIds };
   }
-  async exportChunkSnapshot(chunkId: string): Promise<Uint8Array> { this.ready(); return encodeChunkSnapshot(this.kernel.exportChunk(chunkId)); }
+  async exportChunkSnapshot(chunkId: string): Promise<Uint8Array> { this.ready(); return encodeChunkSnapshot(this.kernel.exportChunkForCodec(chunkId)); }
   async compact(options?: KernelCompactionOptions): ReturnType<KernelEngine["compact"]> { this.ready(); if (options !== undefined) { validateKernelValue(options); compactionOptions.parse(options); } return this.kernel.compact(options ?? { confirmedVector: {} }); }
   async dispose(): Promise<void> { this.disposed = true; this.kernel = createDocumentKernel(this.options); this.summary = undefined; this.registered.clear(); this.loaded.clear(); }
 }

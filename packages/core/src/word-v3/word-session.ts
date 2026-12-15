@@ -44,7 +44,7 @@ import { createKernelClient } from "../worker/kernel-worker-client.js";
 import type { KernelClient, KernelClientOptions } from "../worker/kernel-worker-client.js";
 import { AssetCacheManager } from "../chunk-package/asset-cache.js";
 import type { CachedAsset } from "../chunk-package/asset-cache.js";
-import { decodeChunkManifest, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
+import { decodeChunkManifest, decodeOpLogFrame, encodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../chunk-package/sync-codec.js";
 import type { ChunkManifest } from "../chunk-package/schema.js";
 import { ItemRangeAnchorSchema } from "../chunk-package/schema.js";
@@ -4141,29 +4141,28 @@ export class WordKernelSession {
     if (!this.chunkOrder.has(id) || !Object.prototype.hasOwnProperty.call(latest.chunkIndex, id))
       fail("A remote Word snapshot must belong to a declared chunk.");
     const hot = this.loaded.has(id);
-    let saved: Uint8Array, merged: KernelChunkSnapshot, result: KernelApplyResult;
+    let saved: Uint8Array, received = snapshot, result: KernelApplyResult;
     if (hot) {
       result = await this.client.applyRemoteFrame(bytes);
       this.dirtySnapshotChunks.add(id);
       this.unflushedCheckpoints.add(id);
       saved = await this.client.exportChunkSnapshot(id);
-      merged = decodeChunkSnapshot(saved);
     } else {
       // No main-client registration or projection of an offscreen chunk.
       const temporary = createDocumentKernel({ actorId: this.options.actorId, allowDirectCommit: this.options.allowDirectCommit === true });
       temporary.loadDecodedChunk(await readIndexedChunk(this.store, latest, id));
-      result = temporary.rehydrateCompactedChunk(snapshot);
-      merged = temporary.exportChunk(id);
-      saved = encodeChunkSnapshot(merged);
+      result = temporary.rehydrateDecodedCompactedChunk(snapshot);
+      received = temporary.exportChunkForCodec(id);
+      saved = encodeChunkSnapshot(received);
     }
-    const base = merged.stateCheckpoint;
+    const base = snapshot.stateCheckpoint;
     let clock = Math.max(this.clock, latest.chunkIndex[id]!.compactedClock ?? 0, base?.clock ?? 0);
-    for (const op of merged.operations) clock = Math.max(clock, op.clock);
+    for (const op of hot ? result.operations : received.operations) clock = Math.max(clock, op.clock);
     await this.store.commitChunkSnapshot(id, saved, clock);
     this.manifest = decodeChunkManifest(await this.store.readManifest());
     this.dirtySnapshotChunks.delete(id);
     this.unflushedCheckpoints.delete(id);
-    observeSnapshot(this.syncHistory, merged);
+    observeSnapshot(this.syncHistory, received);
     this.observe(result.operations);
     for (const { payload } of result.operations) if (payload.kind === "suggestion-status")
       for (const hunk of payload.hunkIds) this.pendingOperations.delete(hunk);

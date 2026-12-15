@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as codec from "../src/chunk-package/codec.js";
+import * as values from "../src/chunk-package/kernel-value.js";
+import { decodeSyncFrame, encodeSyncFrame, KernelSyncFrameSchema } from "../src/chunk-package/sync-codec.js";
 import { KernelValueSchema, OpEnvelopeSchema, StyleTokensSchema } from "../src/chunk-package/schema.js";
 import { InMemoryChunkStore } from "../src/chunk-package/memory-store.js";
 import { createWordDocument } from "../src/word.js";
@@ -10,6 +12,21 @@ import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 const op = (value: unknown): OpEnvelope => ({ opId: { actor: "a", seq: 1 }, clock: 1, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "p", key: "origins", value: value as never } });
 const snapshot = (operation: OpEnvelope): KernelChunkSnapshot => ({ formatVersion: 3, chunkId: "one", operations: [operation], versionVector: { a: 1 } });
 describe("lightweight strict chunk values", () => {
+  it("checks opaque sync payloads once in the binary codec and keeps the public schema strict", () => {
+    const validation = vi.spyOn(values, "validateKernelValue");
+    const frame = { kind: "opBatch", operations: [op({ nested: ["value"] })] } as const;
+    try {
+      expect(decodeSyncFrame(encodeSyncFrame(frame))).toEqual(frame);
+      expect(validation).not.toHaveBeenCalled();
+      const malformed = { ...frame, operations: [op({ nested: [undefined] })] };
+      expect(KernelSyncFrameSchema.safeParse(malformed).success).toBe(false);
+      expect(validation).toHaveBeenCalledTimes(1);
+      expect(() => encodeSyncFrame(malformed)).toThrow();
+      const missing = { ...op(null), payload: { kind: "map-set", nodeId: "p", key: "missing" } };
+      const body = codec.encodeKernelValue({ kind: "opBatch", operations: [missing] });
+      expect(() => decodeSyncFrame(new Uint8Array([68, 83, 89, 50, 1, ...body]))).toThrow(/synchronization frame/);
+    } finally { validation.mockRestore(); }
+  });
   it("separates large persisted dictionaries from operation budgets and honors smaller host limits", () => {
     const data = { label: "x".repeat(32 * 1024 * 1024) };
     const tokens = { colors: {}, fonts: {}, styles: {}, numbering: {},
@@ -93,6 +110,17 @@ it("detaches opaque values at external local-op and snapshot ownership boundarie
   const loaded = createDocumentKernel({ actorId: "b" }), second = { nested: [2] };
   loaded.loadChunk(snapshot(op(second))); second.nested[0] = 88;
   expect(loaded.projectChunk("one").properties.p!.origins).toEqual({ nested: [2] });
+  loaded.compact({ confirmedVector: loaded.versionVector() });
+  const borrowed = loaded.exportChunkForCodec("one"), detached = loaded.exportChunk("one");
+  expect(loaded.exportChunkForCodec("one").stateCheckpoint).toBe(borrowed.stateCheckpoint);
+  expect(detached).toEqual(borrowed);
+  const reader = createDocumentKernel({ actorId: "reader" });
+  reader.registerChunk("one");
+  reader.rehydrateCompactedChunk(detached);
+  const value = detached.stateCheckpoint!.map![0]![1][0]![5] as { nested: number[] };
+  value.nested[0] = 33;
+  expect(loaded.projectChunk("one").properties.p!.origins).toEqual({ nested: [2] });
+  expect(reader.projectChunk("one").properties.p!.origins).toEqual({ nested: [2] });
 });
 
 it("returns independent CSS declaration views on cache hits", async () => {

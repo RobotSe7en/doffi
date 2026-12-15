@@ -11,7 +11,7 @@ import { createKernelEngine } from "../src/worker/kernel-engine-ts.js";
 import { createKernelWorkerServer } from "../src/worker/kernel-worker-server.js";
 import { DOFFI_KERNEL_PROTOCOL, checkKernelMessage, kernelTransportConfig, kernelTransferables, prepareKernelMessage, parseKernelRequest, parseKernelResponse } from "../src/worker/protocol.js";
 import type { KernelMessageEndpoint } from "../src/worker/protocol.js";
-import { createDocumentKernel } from "../src/kernel/document-kernel.js";
+import { createDocumentKernel, DocumentKernelState } from "../src/kernel/document-kernel.js";
 import { encodeChunkManifest, encodeChunkSnapshot, decodeChunkSnapshot, decodeKernelValue } from "../src/chunk-package/codec.js";
 import { encodeSyncFrame } from "../src/chunk-package/sync-codec.js";
 
@@ -34,6 +34,28 @@ function channel(): [MemoryEndpoint, MemoryEndpoint] { const a = new MemoryEndpo
 function manifest(): Uint8Array { return encodeChunkManifest({ formatVersion: 2, documentId: "test", kind: "document", outline: [{ nodeId: "p", chunkId: "one", title: "One", level: 1 }], chunkIndex: { one: { snapshotPath: "chunks/one.snap.bin" }, two: { snapshotPath: "chunks/two.snap.bin" } }, assetIndex: {}, versionVector: {} }); }
 
 describe("route C kernel engine and classic Worker", () => {
+  it("uses the decoded resync and borrowed export boundaries without exposing the server's snapshot", async () => {
+    const source = createDocumentKernel({ actorId: "author" });
+    source.insertText("one", 0, "ABC");
+    source.compact({ confirmedVector: source.versionVector() });
+    source.insertText("one", 3, "D");
+    const snapshot = source.exportChunk("one"), engine = createKernelEngine({ actorId: "reader" });
+    const exported = vi.spyOn(DocumentKernelState.prototype, "exportChunk");
+    const rehydrated = vi.spyOn(DocumentKernelState.prototype, "rehydrateCompactedChunk");
+    try {
+      await engine.openPackage(manifest());
+      const frame = encodeSyncFrame({ kind: "chunkSnapshot", snapshot });
+      await expect(engine.applyRemoteFrame(frame)).rejects.toThrow(/loaded/);
+      await engine.loadChunk("one", encodeChunkSnapshot({ formatVersion: 3, chunkId: "one", versionVector: {}, operations: [] }));
+      expect((await engine.applyRemoteFrame(frame)).operations).toEqual(snapshot.operations);
+      const bytes = await engine.exportChunkSnapshot("one");
+      expect(decodeChunkSnapshot(bytes)).toEqual(snapshot);
+      bytes.fill(0); frame.fill(0);
+      expect(decodeChunkSnapshot(await engine.exportChunkSnapshot("one"))).toEqual(snapshot);
+      expect(exported).not.toHaveBeenCalled();
+      expect(rehydrated).not.toHaveBeenCalled();
+    } finally { exported.mockRestore(); rehydrated.mockRestore(); await engine.dispose(); }
+  });
   it("rejects sparse-array lengths before schema traversal or transfer", () => {
     expect(() => checkKernelMessage(new Array(1_000_000_000), kernelTransportConfig({ maxMessageBytes: 1024 }))).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
     expect(() => checkKernelMessage(new Array(8), kernelTransportConfig())).toThrow(/dense/);

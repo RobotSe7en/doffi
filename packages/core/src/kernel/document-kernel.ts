@@ -298,9 +298,13 @@ export class DocumentKernelState implements DocumentKernel {
         ? [{ key: operation.payload.key, from: Math.max(0, from - range.from), to: Math.min(range.to, to) - range.from, opId: { ...operation.opId } }] : []);
   }
   exportChunk(chunkId: string): KernelChunkSnapshot {
+    return cloneValue(this.exportChunkForCodec(chunkId));
+  }
+  /** Internal borrowed view for immediate synchronous encoding only. */
+  exportChunkForCodec(chunkId: string): KernelChunkSnapshot {
     const state = this.chunk(chunkId);
-    return cloneValue({ formatVersion: 3, chunkId, operations: [...state.operations.values()].sort(compareOperations),
-      versionVector: this.versionVector(), ...(state.baseCheckpoint ? { stateCheckpoint: state.baseCheckpoint } : {}) });
+    return { formatVersion: 3, chunkId, operations: [...state.operations.values()].sort(compareOperations),
+      versionVector: this.versionVector(), ...(state.baseCheckpoint ? { stateCheckpoint: state.baseCheckpoint } : {}) };
   }
   loadChunk(input: KernelChunkSnapshot): void {
     this.loadDecodedChunk(ownSnapshot(input));
@@ -368,9 +372,12 @@ export class DocumentKernelState implements DocumentKernel {
     this.install(snapshot, candidate, replay);
   }
   rehydrateCompactedChunk(input: KernelChunkSnapshot): KernelApplyResult {
-    const old = this.chunks.get(input.chunkId);
-    if (!old) invalid("Compacted resynchronization requires a loaded chunk.");
-    const snapshot = ownSnapshot(input);
+    if (!this.chunks.has(input.chunkId)) invalid("Compacted resynchronization requires a loaded chunk.");
+    return this.rehydrateDecodedCompactedChunk(ownSnapshot(input));
+  }
+  /** Internal boundary for a freshly decoded frame targeting a loaded chunk. */
+  rehydrateDecodedCompactedChunk(snapshot: KernelChunkSnapshot): KernelApplyResult {
+    const old = this.chunks.get(snapshot.chunkId)!;
     return this.install(snapshot, this.prepare(snapshot, old), old.seen);
   }
   manageSuggestionBranch(command: SuggestionBranchCommand): KernelApplyResult {
