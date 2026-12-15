@@ -541,10 +541,11 @@ export class DocumentKernelState implements DocumentKernel {
       if (!base.compactedSeen.spanCount) { stats.runsAfter += state.text.runCount; continue; }
       const result = base.text.compact(options.confirmedVector, items);
       stats.tombstonesRemoved += result.tombstones;
-      base.marks.compact(base.text, options.confirmedVector, protectedIds);
       const writer = new CheckpointWriter(), seen = base.compactedSeen.spans().map(writer.span);
       const text = base.text.runCount ? writer.text(base.text.checkpoint()) : undefined;
-      const tree = base.tree.checkpoint(writer), map = base.map.fold(writer), marks = base.marks.checkpoint(writer);
+      const tree = base.tree.checkpoint(writer), map = base.map.fold(writer);
+      base.marks.compact(base.text, options.confirmedVector, protectedIds, writer);
+      const marks = base.marks.checkpoint();
       const stateCheckpoint: KernelChunkStateCheckpoint = { actors: writer.actors, clock, seen,
         ...(text ? { text } : {}), ...(tree.length ? { tree } : {}), ...(map.length ? { map } : {}), ...(marks.length ? { marks } : {}) };
       const compacted = this.prepare({ formatVersion: 3, chunkId, versionVector: {}, stateCheckpoint, operations: tail });

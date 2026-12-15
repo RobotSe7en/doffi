@@ -200,6 +200,24 @@ describe("stable four-CRDT checkpoints", () => {
   function local(k: ReturnType<typeof load>, payload: KernelOpPayload) {
     const op = k.createLocalOp("c", payload); k.applyLocalOps([op]); return op;
   }
+  it("shares checkpoint mark tuples and keeps key-specific views stable across projection and refolding", () => {
+    const base = seed().stateCheckpoint!, marks = new KernelPeritext(), k = load("writer");
+    marks.loadCheckpoint(base, "c");
+    expect(marks.checkpoint()).toBe(base.marks);
+    expect(marks.baseMarksByKey("italic")).toEqual([]);
+    const previous = marks.baseMarksByKey("bold");
+    expect(previous).toMatchObject([{ chunkId: "c", payload: mark }]);
+    marks.project(k.text("c"));
+    expect(marks.baseMarksByKey("bold")).toEqual(previous);
+    const op = local(k, { ...mark, key: "italic", expand: "both" });
+    marks.apply(op);
+    expect(marks.checkpoint()).toBe(base.marks);
+    marks.compact(k.text("c"), k.versionVector(), new Set());
+    expect(marks.checkpoint()).toHaveLength(2);
+    expect(marks.baseMarksByKey("bold")).toEqual(previous);
+    expect(marks.baseMarksByKey("italic")[0]?.payload).toEqual(op.payload);
+    expect(marks.project(k.text("c"))).toEqual(k.projectChunk("c").marks);
+  });
   it("agrees with staged operations down to register, mark, item and continuation identities", () => {
     const source = createDocumentKernel({ actorId: "seed" });
     source.insertText("c", 0, "A😀B");
