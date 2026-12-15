@@ -65,11 +65,21 @@ describe("lightweight strict chunk values", () => {
     expect(codec.decodeChunkManifest(await store.readManifest()).chunkIndex.one!.compactedClock).toBe(5);
     expect(encode).not.toHaveBeenCalled(); encode.mockRestore();
   });
-  it("validates large Word indices in one pass with strict fields, safe keys and declared chunks", () => {
-    const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "styles" }), { kind: "document" })), id = plan.styles.word.chunks[0]!.chunkId, data = { ...plan.styles.word, nodeChunks: Object.fromEntries(Array.from({ length: 75000 }, (_, i) => [`node-${i}`, id])) };
-    const tokens = { ...plan.styles.tokens, word: { format: "doffi-word-chunks" as const, version: 1 as const, data: data as never } };
-    expect(readWordStyles(tokens, "").word.nodeChunks).toBe(data.nodeChunks);
-    for (const change of [{ unknown: true }, { nodeChunks: { p: "../invalid" } }, { nodeChunks: { p: "missing" } }, { nodeChunks: JSON.parse('{"__proto__":"'+id+'"}') }, { revisionChunks: { r: ["missing"] } }, { annotationChunks: Object.create({ inherited: id }) }, { annotationFragments: { a: [null] } }]) {
+  it("validates compact Word indices with strict fields, safe keys and declared chunks", () => {
+    const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "styles" }), { kind: "document" }));
+    const id = plan.styles.word.chunks[0]!.chunkId, nodeChunkIndex = { [id]: { ranges: { "node-": [[0, 74_999]] } } };
+    const data = { ...plan.styles.word, nodeChunkIndex };
+    const tokens = { ...plan.styles.tokens, word: { format: "doffi-word-chunks" as const, version: 2 as const, data: data as never } };
+    const { word } = readWordStyles(tokens, "");
+    expect(Object.keys(word)).not.toContain("nodeChunks");
+    expect(word.nodeChunks["node-74999"]).toBe(id);
+    expect(Object.keys(word.nodeChunks)).toHaveLength(75_000);
+    expect(word.nodeChunks).toBe(word.nodeChunks);
+    expect(() => readWordStyles({ ...tokens, word: { ...tokens.word, version: 1 as never } }, "")).toThrow();
+    for (const change of [{ unknown: true }, { nodeChunks: {} }, { nodeChunkIndex: { "../invalid": {} } }, { nodeChunkIndex: { missing: {} } },
+      { nodeChunkIndex: JSON.parse('{"__proto__":{}}') }, { nodeChunkIndex: { [id]: { ranges: { n: [[0, 1e9]] } } } },
+      { nodeChunkIndex: { [id]: { ranges: { n1: [[0, 1]] } } } }, { revisionChunks: { r: ["missing"] } },
+      { annotationChunks: Object.create({ inherited: id }) }, { annotationFragments: { a: [null] } }]) {
       expect(() => readWordStyles({ ...tokens, word: { ...tokens.word, data: { ...data, ...change } as never } }, "")).toThrow();
     }
   });

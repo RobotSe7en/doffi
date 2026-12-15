@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import {
   cleanWordClipboardText,
   portableWordField,
@@ -26,7 +27,7 @@ function storyText(node: WordNodeView): string {
 }
 function storyOwner(session: WordKernelSession, rootId: string): string | undefined {
   const shared = session.getStyles().word;
-  const existing = shared.nodeChunks[rootId];
+  const existing = wordNodeChunk(shared, rootId);
   if (existing) return existing;
   const story = shared.metadata.word?.stories.find((item) => item.rootNodeId === rootId);
   return story && shared.chunks.find((c) => c.storyIds.includes(story.storyId))?.chunkId;

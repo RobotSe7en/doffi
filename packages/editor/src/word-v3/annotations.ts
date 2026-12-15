@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { WordAnnotationView, WordKernelSession, WordNodeView, WordSourceNode } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
@@ -136,7 +137,7 @@ export class WordV3Annotations {
     const thread = all.filter(value => this.root(value, all) === this.selected), bodyIds = thread.flatMap(value => [value.original && "bodyNodeId" in value.original ? value.original.bodyNodeId : undefined, ...(value.original?.replies ?? []).map(reply => "bodyNodeId" in reply ? reply.bodyNodeId : undefined)]).filter((id): id is string => !!id);
     const shared = this.session.getStyles().word, chunks = new Set<string>();
     for (const id of bodyIds) {
-      const story = shared.metadata.word?.stories.find(value => value.rootNodeId === id), chunkId = shared.nodeChunks[id] ?? (story ? shared.chunks.find(value => value.storyIds.includes(story.storyId))?.chunkId : undefined);
+      const story = shared.metadata.word?.stories.find(value => value.rootNodeId === id), chunkId = wordNodeChunk(shared, id) ?? (story ? shared.chunks.find(value => value.storyIds.includes(story.storyId))?.chunkId : undefined);
       if (!chunkId) throw new DocumentError("InvalidDocument", "The stored comment body is not indexed.");
       this.bodyChunks.set(id, chunkId); chunks.add(chunkId);
     }

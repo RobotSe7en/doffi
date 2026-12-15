@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { WordChartDialog } from "./WordChartDialog.js";
 import { WordEquationDialog } from "./WordEquationDialog.js";
 import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
@@ -436,7 +437,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     if (storyId) {
       const story = shared.metadata.word?.stories.find(value => value.storyId === storyId);
       if (story) for (const descriptor of shared.chunks) {
-        if (shared.nodeChunks[story.rootNodeId] !== descriptor.chunkId && !descriptor.storyIds.includes(storyId)) continue;
+        if (wordNodeChunk(shared, story.rootNodeId) !== descriptor.chunkId && !descriptor.storyIds.includes(storyId)) continue;
         await e.session.ensureChunksLoaded([descriptor.chunkId]);
         const root = e.session.getChunk(descriptor.chunkId)?.nodes.get(story.rootNodeId);
         const paragraph = root && firstWordWorkbenchParagraph(root);

@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { countWordBody, DocumentError, wordNativeText } from "@doffi/core";
 import type { WordChunkDescriptor, WordChunkView, WordKernelSession, WordNodeView, WordSourceNode, WordStyles } from "@doffi/core";
 import type { WordWebFont } from "../fonts.js";
@@ -376,7 +377,7 @@ export class WordPagePainter {
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
     for (const label of page.querySelectorAll<HTMLElement>(".sdk-field-page[data-word-toc-target],[data-word-toc-target] .sdk-field-page,[data-word-toc-target] .sdk-field-line-page")) {
       const target = label.dataset.wordTocTarget ?? label.closest<HTMLElement>("[data-word-toc-target]")?.dataset.wordTocTarget;
-      const chunkId = target ? this.session.getStyles().word.nodeChunks[target] : undefined;
+      const chunkId = target ? wordNodeChunk(this.session.getStyles().word, target) : undefined;
       if (target && chunkId) {
         const view = this.session.getChunk(chunkId), block = view?.blocks.find(node => node.nodeId === target) ?? view?.blocks.find(node => containsSourceNode(node, target));
         label.textContent = wordV3PageLabel(this.session, this.index, wordV3NodePage(this.index, chunkId, target, block?.nodeId));
@@ -398,7 +399,7 @@ export class WordPagePainter {
     const presentIds = new Set([...page.querySelectorAll<HTMLElement>("[data-node-id]")].map(node => node.dataset.nodeId!));
     let citationOrder: ReturnType<typeof buildWordV3CitationOrder> | undefined;
     const pageForField = (fieldId: string): { number: number; label: string } => {
-      const chunkId = owners?.get(fieldId) ?? this.session.getStyles().word.nodeChunks[fieldId];
+      const chunkId = owners?.get(fieldId) ?? wordNodeChunk(this.session.getStyles().word, fieldId);
       if (!chunkId || !this.index.hasChunk(chunkId)) return { number: band.pageIndex + 1, label: wordV3PageLabel(this.session, this.index, band.pageIndex) };
       const measured = this.pool.get(chunkId);
       if (owners && measured && measured.metrics.pageCount > 1) {

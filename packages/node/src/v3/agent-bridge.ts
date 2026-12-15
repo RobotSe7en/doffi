@@ -1,3 +1,4 @@
+import { wordNodeChunk } from "@doffi/core";
 import { presentationDefinition, type PresentationDefinitionKind } from "./presentation-definitions.js";
 import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
 import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
@@ -273,7 +274,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
         if (!Array.isArray(selector.nodeIds) || selector.nodeIds.length > 256 || selector.nodeIds.some(id => typeof id !== "string" || !id))
             fail("Invalid Word node selection.");
         const word = readWordStyles(shared.tokens, shared.themeCss).word;
-        ids = selector.nodeIds.map(id => word.nodeChunks[id] ?? fail("Unknown Word node identity."));
+        ids = selector.nodeIds.map(id => wordNodeChunk(word, id) ?? fail("Unknown Word node identity."));
     }
     else if ("sectionRange" in selector) {
         if (manifest.kind !== "document")
@@ -557,7 +558,7 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
         for (const change of changes) {
             if (manifest.kind === "document") {
                 const word = session as ReturnType<typeof createWordKernelSession>;
-                if ((change.op === "replaceText" || change.op === "formatText") && change.chunkId && word.getStyles().word.nodeChunks[change.nodeId] !== change.chunkId)
+                if ((change.op === "replaceText" || change.op === "formatText") && change.chunkId && wordNodeChunk(word.getStyles().word, change.nodeId) !== change.chunkId)
                     fail("The Word patch node belongs to another chunk.");
                 if (change.op === "replaceText")
                     await word.replaceTextRanges([{ target: change.nodeId, from: change.from, to: change.to, text: change.text }]);

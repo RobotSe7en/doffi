@@ -162,7 +162,7 @@ export type ChunkManifest = z.infer<typeof ChunkManifestSchema>;
 function styleTokensSchema(sharedDataSchema: z.ZodType<KernelValue>) { return z.strictObject({
   workbook: z.strictObject({ format: z.literal("doffi-workbook-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
   presentation: z.strictObject({ format: z.literal("doffi-presentation-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
-  word: z.strictObject({ format: z.literal("doffi-word-chunks"), version: z.literal(1), data: sharedDataSchema }).optional(),
+  word: z.strictObject({ format: z.literal("doffi-word-chunks"), version: z.literal(2), data: sharedDataSchema }).optional(),
   colors: z.record(id, z.string().max(1024)),
   fonts: z.record(id, z.strictObject({ ascii: id.optional(), hAnsi: id.optional(), eastAsia: id.optional(), cs: id.optional() })),
   styles: z.record(id, z.strictObject({ basedOn: id.optional(), properties: z.record(id, KernelValueSchema) })),
