@@ -1,6 +1,7 @@
-import { DocumentError, validatePresentationMedia } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, validatePresentationMedia } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
-import { openOpc } from "../ooxml/package.js";
+import { pptxMain } from "../pptx-import.js";
+import { openOpc, type OpcPackage } from "../ooxml/package.js";
 import { A, P, R, PKG, attr, child, elements, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
@@ -21,9 +22,12 @@ export function detachPptxMedia(bytes: Uint8Array, options: PptxImportOptions): 
     readonly bytes: Uint8Array;
     readonly media: readonly PptxNativeMedia[];
 } {
-    const opc = openOpc(bytes, options), main = opc.related("", "officeDocument"), media: PptxNativeMedia[] = [], files = new Map(opc.files);
-    if (!main)
-        return { bytes, media };
+    const opc = openOpc(bytes, options), files = new Map(opc.files);
+    const media = detachPptxMediaFromOpc(opc, options, files);
+    return { bytes: media.length ? writeOpcZip(files, options) : bytes, media };
+}
+export function detachPptxMediaFromOpc(opc: OpcPackage, options: PptxImportOptions, files?: Map<string, Uint8Array>): PptxNativeMedia[] {
+    const main = pptxMain(opc, options), media: PptxNativeMedia[] = [];
     const slides = elements(child(opc.read(main), "sldIdLst", P), "sldId", P);
     for (const [slideIndex, slide] of slides.entries()) {
         const relation = opc.relationships(main).get(attr(slide, "id", R) ?? "");
@@ -68,10 +72,10 @@ export function detachPptxMedia(bytes: Uint8Array, options: PptxImportOptions): 
                     visit(item);
         };
         visit(root);
-        if (changed)
+        if (changed && files)
             files.set(part, encodeUtf8(serializeXml(root)));
     }
-    return { bytes: media.length ? writeOpcZip(files, options) : bytes, media };
+    return media;
 }
 export function mediaOwner(model: ContentDocumentModel, item: PptxNativeMedia): string {
     const p = model.snapshot().metadata.presentation!, root = p.slides[item.slideIndex]?.rootNodeId;
@@ -88,10 +92,17 @@ export function mediaOwner(model: ContentDocumentModel, item: PptxNativeMedia): 
 }
 /** Reattach playback data to the current editable picture, using current IDs. */
 export function attachPptxMedia(bytes: Uint8Array, model: ContentDocumentModel, options: PptxExportOptions): Uint8Array {
+    if (!model.snapshot().metadata.presentation!.objects.some(o => model.getNode(o.nodeId)?.attributes["data-office-media-src"])) return bytes;
+    const files = new Map(readDocumentZip(bytes, options));
+    attachPptxMediaInParts(files, model, options);
+    return writeOpcZip(files, options);
+}
+export function attachPptxMediaInParts(files: Map<string, Uint8Array>, model: ContentDocumentModel, options: PptxExportOptions): void {
     const p = model.snapshot().metadata.presentation!, sources = p.objects.filter(o => model.getNode(o.nodeId)?.attributes["data-office-media-src"]);
     if (!sources.length)
-        return bytes;
-    const files = new Map(readDocumentZip(bytes, options)), limits = { ...openOpc(bytes, options).limits }, budget = { nodes: 0 }, parsed = new Map<string, XmlNode>();
+        return;
+    const objectIds = new Set(p.objects.map(o => o.nodeId));
+    const limits = { ...DEFAULT_DOCUMENT_READ_LIMITS, ...options.limits }, budget = { nodes: 0 }, parsed = new Map<string, XmlNode>();
     let serial = 0;
     const read = (part: string): XmlNode => { let root = parsed.get(part); if (!root) {
         root = xml(files.get(part)!, part, limits, budget);
@@ -109,7 +120,7 @@ export function attachPptxMedia(bytes: Uint8Array, model: ContentDocumentModel, 
         const part = `ppt/slides/slide${slideIndex + 1}.xml`, ids = new Map<string, number>();
         let next = 1;
         const visit = (id: string): void => { const node = model.getNode(id); if (!node)
-            return; if (p.objects.some(o => o.nodeId === id))
+            return; if (objectIds.has(id))
             ids.set(id, ++next); for (const child of node.childNodeIds)
             visit(child); };
         visit(slide.rootNodeId);
@@ -135,5 +146,4 @@ export function attachPptxMedia(bytes: Uint8Array, model: ContentDocumentModel, 
     }
     for (const [part, root] of parsed)
         files.set(part, encodeUtf8(serializeXml(root)));
-    return writeOpcZip(files, options);
 }

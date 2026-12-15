@@ -1,4 +1,4 @@
-import { createAssetDescriptor, DocumentError } from "@doffi/core";
+import { createTreeAssetDescriptor, DocumentError } from "@doffi/core";
 import type { Annotation, ContentDocumentManifest, PresentationMetadata } from "@doffi/core";
 import { openOpc } from "../ooxml/package.js";
 import type { OpcPackage } from "../ooxml/package.js";
@@ -104,7 +104,7 @@ export class Context {
   private storeAsset(path: string, mime: string, data: Uint8Array): string {
     if (!this.files.has(path)) {
       this.bytes(data.byteLength);
-      this.assets.push(createAssetDescriptor(path, mime, data));
+      this.assets.push(createTreeAssetDescriptor(path, mime, data));
       this.files.set(path, data);
     }
     return path;
