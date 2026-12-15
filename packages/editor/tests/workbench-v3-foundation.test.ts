@@ -41,7 +41,7 @@ it("keeps native size ranges and primitive advanced marks backward compatible", 
   }
   expect(KernelOpPayloadSchema.safeParse({ ...mark, key: "color", value: { wordReset: true } }).success).toBe(true);
   const operation = { opId: { actor: "a", seq: 3 }, clock: 1, chunkId: "c", branchId: "main", actorKind: "human", payload: { ...mark, key: "charPosition", value: -3170 } } as const;
-  const snapshot = { formatVersion: 2, chunkId: "c", operations: [operation], versionVector: { a: 3 } } as const;
+  const snapshot = { formatVersion: 3, chunkId: "c", operations: [operation], versionVector: { a: 3 } } as const;
   expect(decodeChunkSnapshot(encodeChunkSnapshot(snapshot))).toEqual(snapshot);
   expect(decodeSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: [operation] }))).toEqual({ kind: "opBatch", operations: [operation] });
 });

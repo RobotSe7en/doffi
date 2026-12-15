@@ -258,6 +258,7 @@ export type { WordInlineContentSemantics, WordContentSemantics } from "./contrac
 // Shared v3 chunked kernel and storage.
 export { assetDigest } from "./document/assets.js";
 export * from "./kernel/types.js";
+export { createInitialChunkSnapshotBuilder } from "./kernel/initial-snapshot.js";
 export { createDocumentKernel, DocumentKernelState } from "./kernel/document-kernel.js";
 export { FugueText } from "./kernel/fugue-text.js";
 export { KernelPeritext } from "./kernel/peritext.js";
@@ -266,7 +267,7 @@ export { KernelLwwMap } from "./kernel/lww-map.js";
 export { KernelSuggestionOverlay } from "./kernel/suggestion-overlay.js";
 export { utf16RangeToItemAnchor, itemAnchorToUtf16Range } from "./kernel/anchors.js";
 export type { KernelTextBlock, ItemAnchorProjection } from "./kernel/anchors.js";
-export { ChunkIdSchema, SuggestionBranchIdSchema, ItemIdSchema, VersionVectorSchema, KernelValueSchema, KernelOpPayloadSchema, OpEnvelopeSchema, KernelChunkSnapshotSchema, KernelOutlineEntrySchema, ChunkIndexEntrySchema, ChunkManifestSchema, StyleTokensSchema, SuggestionOverlaySchema, ItemRangeAnchorSchema, ActorPresenceSchema } from "./chunk-package/schema.js";
+export { ChunkIdSchema, SuggestionBranchIdSchema, ItemIdSchema, ItemSpanSchema, VersionVectorSchema, KernelValueSchema, KernelOpPayloadSchema, OpEnvelopeSchema, KernelChunkSnapshotSchema, KernelOutlineEntrySchema, ChunkIndexEntrySchema, ChunkManifestSchema, StyleTokensSchema, SuggestionOverlaySchema, ItemRangeAnchorSchema, ActorPresenceSchema } from "./chunk-package/schema.js";
 export type { ChunkManifest, ChunkStyleTokens } from "./chunk-package/schema.js";
 export {
   validateKernelValue, type ChunkCodecBudgets, encodeKernelValue, decodeKernelValue,
@@ -277,6 +278,7 @@ export {
 export * from "./chunk-package/asset-cache.js";
 export * from "./chunk-package/sync-codec.js";
 export * from "./chunk-package/memory-store.js";
+export { filterSnapshotTail } from "./chunk-package/snapshot-history.js";
 export { createKernelEngine } from "./worker/kernel-engine-ts.js";
 export type { KernelEngineOptions } from "./worker/kernel-engine-ts.js";
 export { createKernelClient, DEFAULT_KERNEL_WORKER_URL, resolveDefaultKernelWorkerUrl } from "./worker/kernel-worker-client.js";

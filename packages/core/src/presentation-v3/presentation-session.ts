@@ -292,7 +292,7 @@ export class PresentationKernelSession {
             const stored = await this.store.readChunk(chunkId), tail = stored.opLog?.length ? decodeOpLogFrame(stored.opLog) : [];
             if (tail.some(op => op.chunkId !== chunkId)) fail("The slide delta has another chunk identity.");
             for (const op of tail) if (op.payload.kind === "mark") slideMarkStyle(op.payload.key, op.payload.value);
-            const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+            const projection = await this.client.loadChunk(chunkId, stored.snapshot ?? encodeChunkSnapshot({ formatVersion: 3, chunkId, operations: [], versionVector: {} }));
             for (const hunk of projection.suggestions) if (hunk.status === "pending") { this.reviews.observe(hunk.operation); this.observeDefinition(hunk.operation); }
             this.observe(tail);
             for (const op of tail) this.history.observe(op);

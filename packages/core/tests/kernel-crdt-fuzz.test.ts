@@ -165,7 +165,7 @@ describe("first-party run-compressed FugueMax kernel", () => {
     k.compact({ confirmedVector: k.versionVector() });
     const bytes = encodeChunkSnapshot(k.exportChunk("c")), snapshot = decodeChunkSnapshot(bytes), clone = createDocumentKernel({ actorId: "clone", allowDirectCommit: true });
     expect(new TextDecoder().decode(bytes)).not.toContain(token); expect(JSON.stringify(snapshot)).not.toContain(token);
-    expect(bytes.length).toBeLessThan(before.length / 10); expect(snapshot.textCheckpoint!.runs.some(run => run.text === "" && run.length === secret.length)).toBe(true);
+    expect(bytes.length).toBeLessThan(before.length / 10); expect(snapshot.stateCheckpoint!.text!.runs.some(run => run.text === "" && run.length === secret.length)).toBe(true);
     clone.loadChunk(snapshot);
     const offline = createDocumentKernel({ actorId: "offline" }); offline.applyRemoteOps([base]); const insertion = offline.insertText("c", 127, "并发");
     k.applyRemoteOps([insertion]); clone.applyRemoteOps([insertion]); expect(k.projectChunk("c").text).toBe("并发keep"); expect(clone.projectChunk("c").text).toBe("并发keep");
@@ -174,4 +174,142 @@ describe("first-party run-compressed FugueMax kernel", () => {
     console.info(`kernel erasedBytes=51200 snapshotBefore=${before.length} snapshotAfter=${bytes.length}`);
   });
 
+});
+
+import { createInitialChunkSnapshotBuilder } from "../src/kernel/initial-snapshot.js";
+import type { KernelChunkSnapshot, KernelOpPayload } from "../src/kernel/types.js";
+
+describe("stable four-CRDT checkpoints", () => {
+  const id = (seq: number) => ({ actor: "seed", seq });
+  const mark = { kind: "mark", start: id(1), end: id(4), key: "bold", value: true, expand: "none" } as const;
+  function seed() {
+    const builder = createInitialChunkSnapshotBuilder({ chunkId: "c", actorId: "seed" });
+    expect(builder.appendText("A😀")).toEqual({ startSeq: 1, chunkTextOffset: 0 });
+    builder.addTreeNode("n", null, "1", "p");
+    builder.setProperty("n", "attr", 0);
+    builder.setProperty("n", "attr", { x: 1 });
+    expect(builder.appendText("B")).toEqual({ startSeq: 4, chunkTextOffset: 3 });
+    builder.addTreeNode("child", "n", "2", "p");
+    builder.addMark(1, 4, "bold", true);
+    return builder.build();
+  }
+  function load(actorId: string, snapshot = seed()) {
+    const k = createDocumentKernel({ actorId, allowDirectCommit: true });
+    k.loadChunk(snapshot); return k;
+  }
+  function local(k: ReturnType<typeof load>, payload: KernelOpPayload) {
+    const op = k.createLocalOp("c", payload); k.applyLocalOps([op]); return op;
+  }
+  it("agrees with staged operations down to register, mark, item and continuation identities", () => {
+    const source = createDocumentKernel({ actorId: "seed" });
+    source.insertText("c", 0, "A😀B");
+    local(source, { kind: "tree-create", nodeId: "n", parentId: null, position: "1", nodeKind: "p" });
+    local(source, { kind: "tree-create", nodeId: "child", parentId: "n", position: "2", nodeKind: "p" });
+    local(source, { kind: "map-set", nodeId: "n", key: "attr", value: { x: 1 } });
+    local(source, mark);
+    source.compact({ confirmedVector: source.versionVector() });
+    const direct = load("writer"), replay = load("writer", source.exportChunk("c"));
+    for (const phase of [0, 1]) {
+      if (phase) for (const k of [direct, replay]) {
+        k.insertText("c", 1, "续"); local(k, { ...mark, value: false });
+        local(k, { kind: "map-delete", key: "attr", nodeId: "n" });
+      }
+      expect(direct.versionVector()).toEqual(replay.versionVector());
+      expect(direct.projectChunk("c")).toEqual(replay.projectChunk("c"));
+      expect(direct.registerVersions("c", "n")).toEqual(replay.registerVersions("c", "n"));
+      expect(direct.markVersions("c", id(1), id(4))).toEqual(replay.markVersions("c", id(1), id(4)));
+    }
+    expect(createInitialChunkSnapshotBuilder({ actorId: "a", chunkId: "c" }).build()).not.toHaveProperty("stateCheckpoint");
+  });
+  it("preserves local offline inserts, deletes, moves, marks and registers under duplicate resync and reordering", () => {
+    const rand = random(0xc0ffee);
+    for (let i = 0; i < 24; i++) {
+      const a = load("a"), b = load("b");
+      const anchor = utf16RangeToItemAnchor({ chunkId: "c", text: a.text("c") }, 1, 3);
+      for (const [k, actor] of [[a, "a"], [b, "b"]] as const) {
+        k.deleteText("c", actor === "a" ? 0 : 3, actor === "a" ? 1 : 4);
+        k.insertText("c", rand() > 0.5 ? 0 : 3, actor);
+        local(k, { kind: "map-set", nodeId: "n", key: "attr", value: actor });
+        local(k, { kind: "tree-move", nodeId: "child", parentId: null, position: actor });
+        local(k, { ...mark, value: actor === "a" });
+      }
+      const offline = b.exportChunk("c").operations;
+      a.compact({ confirmedVector: a.versionVector(), activeAnchors: [anchor] });
+      const wire = decodeChunkSnapshot(encodeChunkSnapshot(a.exportChunk("c")));
+      b.rehydrateCompactedChunk(wire); b.rehydrateCompactedChunk(wire);
+      a.applyRemoteOps(shuffle([...offline, ...offline], rand));
+      expect(a.projectChunk("c")).toEqual(b.projectChunk("c"));
+      expect(itemAnchorToUtf16Range(b.text("c"), anchor).status).toBe("ok");
+      expect(encodeChunkSnapshot(a.exportChunk("c"))).toEqual(encodeChunkSnapshot(b.exportChunk("c")));
+    }
+  });
+  it("protects Agent predecessors, the ordered tree suffix, parent touches and hidden descendants", () => {
+    const human = load("h");
+    local(human, { kind: "tree-delete", nodeId: "n", deleted: true });
+    human.compact({ confirmedVector: human.versionVector() });
+    const base = human.exportChunk("c");
+    const ops: KernelOpPayload[] = [
+      { kind: "tree-delete", nodeId: "n", deleted: false },
+      { kind: "tree-move", nodeId: "n", parentId: null, position: "0" },
+      { kind: "map-set", nodeId: "n", key: "attr", value: 22 }, { ...mark, value: false },
+      { kind: "tree-create", nodeId: "agent", parentId: null, nodeKind: "p", position: "a" },
+    ];
+    const agent = createDocumentKernel({ actorId: "agent", actorKind: "agent", allowDirectCommit: true });
+    agent.loadChunk(base);
+    const direct = ops.map(p => agent.createLocalOp("c", p, { agentRunId: "run", branchId: "main" }));
+    human.applyRemoteOps(direct);
+    expect(human.projectChunk("c").nodes.find(n => n.nodeId === "child")?.deleted).toBe(false);
+    const later = local(human, { kind: "tree-move", nodeId: "child", parentId: "agent", position: "c" });
+    human.compact({ confirmedVector: human.versionVector() });
+    const snapshot = human.exportChunk("c");
+    expect(snapshot.operations).toContainEqual(later);
+    const fresh = load("reviewer", base);
+    fresh.rehydrateCompactedChunk(snapshot); fresh.rehydrateCompactedChunk(snapshot);
+    expect(fresh.revertAgentRun("run").operations).toHaveLength(4);
+    const v = fresh.projectChunk("c");
+    expect(v.properties.n?.attr).toEqual({ x: 1 });
+    expect(v.marks).toEqual([{ from: 0, to: 4, key: "bold", value: true }]);
+    expect(v.nodes.find(n => n.nodeId === "n")).toMatchObject({ deleted: true, position: "1" });
+    expect(v.nodes.find(n => n.nodeId === "agent")?.deleted).toBe(false);
+  });
+  it("retains protected deleted formatting, expandable marks and dependent unconfirmed tails after release", () => {
+    const k = load("h");
+    const deletion = k.deleteText("c", 0, 4);
+    if (deletion.payload.kind !== "text-delete") throw Error();
+    k.compact({ confirmedVector: k.versionVector(), protectedSpans: deletion.payload.spans });
+    const r = load("r", k.exportChunk("c"));
+    local(r, { kind: "text-restore", deletion: deletion.opId, spans: deletion.payload.spans });
+    expect(r.projectChunk("c").marks[0]?.value).toBe(true);
+    local(r, { ...mark, expand: "both" }); local(r, { ...mark, value: false });
+    r.compact({ confirmedVector: r.versionVector() });
+    expect(r.exportChunk("c").stateCheckpoint!.marks!.some(m => m[9] === 3)).toBe(true);
+    const u = load("u"); u.insertText("c", 4, "X");
+    const dependent = load("d", u.exportChunk("c")); dependent.insertText("c", 5, "Y");
+    dependent.compact({ confirmedVector: { d: 1, seed: 8 } });
+    const saved = dependent.exportChunk("c");
+    expect(saved.operations).toHaveLength(2);
+    const reader = load("read", saved);
+    expect(reader.releaseChunk("c")).toBe(true); reader.loadChunk(saved);
+    expect(reader.projectChunk("c").text).toEqual("A😀BXY");
+  });
+  it("rejects corrupt checkpoints before publishing any receipt, allocator, branch, or state change", () => {
+    const s = seed(), k = load("k"), before = k.exportChunk("c");
+    const c = s.stateCheckpoint!;
+    for (const bad of [
+      { ...s, formatVersion: 2 }, { ...s, stateCheckpoint: { ...c, seen: [[1, 1, 8]] } },
+      { ...s, stateCheckpoint: { ...c, seen: [[0, 1, 8], [0, 7, 1]] } },
+      { ...s, stateCheckpoint: { ...c, marks: [[0, 8, 1, 0, 1, 0, 4, "unknown", true]] } },
+      { ...s, stateCheckpoint: { ...c, marks: [[0, 8, 1, 0, 1, 0, 4, "kerning", {}]] } },
+      { ...s, stateCheckpoint: { ...c, tree: [["n", "n", "1", "p", 0, 0, 5, 1]] } },
+      { ...s, stateCheckpoint: { ...c, tree: [["n", null, "1", "p", 0, 0, 5, 1, undefined]] } },
+      { ...s, operations: [{ opId: id(3), chunkId: "c", branchId: "main", actorKind: "human", clock: 99,
+        payload: { kind: "text-insert", left: null, right: null, text: "overlapping" } }] },
+    ]) {
+      expect(() => k.rehydrateCompactedChunk(bad as KernelChunkSnapshot)).toThrow();
+      expect(k.exportChunk("c")).toEqual(before);
+    }
+    expect(k.insertText("c", 0, "ok").clock).toBe(2);
+    const cold = createDocumentKernel({ actorId: "c" });
+    expect(() => cold.rehydrateCompactedChunk(s)).toThrow(); expect(cold.chunkIds()).toEqual([]);
+  });
 });

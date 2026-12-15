@@ -45,7 +45,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
         let defaults: ReturnType<typeof loadWordV3DefaultTemplate>;
         try { defaults = loadWordV3DefaultTemplate(window.localStorage); } catch (failure) { if (token === generation.current) report(failure); }
         const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId, ...(defaults ? {pageSetup: defaults.pageSetup} : {}) }), { kind: "document" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
-        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock), snapshot.textCheckpoint?.clock ?? 0));
+        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock), snapshot.stateCheckpoint?.clock ?? 0));
         if (defaults?.theme && !controller.signal.aborted) {
           const initializer = createWordKernelSession({actorId:"playground-default-template",store,clientOptions:{inlineFallback:true}});
           try { await initializer.open(); await initializer.setWordOptions({theme: defaults.theme}); await initializer.flush(); }

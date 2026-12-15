@@ -1,16 +1,20 @@
 import { z } from "zod";
-import type { ActorPresence, OpEnvelope, VersionVector } from "../kernel/types.js";
+import type { ActorPresence, KernelChunkSnapshot, OpEnvelope, VersionVector } from "../kernel/types.js";
 import { DocumentError } from "../errors.js";
-import { ActorPresenceSchema, ChunkIdSchema, OpEnvelopeSchema, VersionVectorSchema } from "./schema.js";
+import { ActorPresenceSchema, ChunkIdSchema, KernelChunkSnapshotShapeSchema, OpEnvelopeSchema, VersionVectorSchema } from "./schema.js";
 import { decodeKernelValue, encodeKernelValue, validateKernelValue } from "./codec.js";
 import type { ChunkCodecBudgets } from "./codec.js";
 
 export type KernelSyncFrame =
+  | { readonly kind: "chunkSnapshot"; readonly snapshot: KernelChunkSnapshot }
+  | { readonly kind: "resyncRequired"; readonly chunkIds: readonly string[]; readonly compactedVector: VersionVector }
   | { readonly kind: "opBatch"; readonly operations: readonly OpEnvelope[] }
   | { readonly kind: "stateVector"; readonly versionVector: VersionVector }
   | { readonly kind: "chunkRequest"; readonly chunkIds: readonly string[] }
   | { readonly kind: "presence"; readonly presence: ActorPresence };
 export const KernelSyncFrameSchema: z.ZodType<KernelSyncFrame> = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("chunkSnapshot"), snapshot: KernelChunkSnapshotShapeSchema }),
+  z.strictObject({ kind: z.literal("resyncRequired"), chunkIds: z.array(ChunkIdSchema).min(1).max(100_000), compactedVector: VersionVectorSchema }),
   z.strictObject({ kind: z.literal("opBatch"), operations: z.array(OpEnvelopeSchema).max(100_000) }),
   z.strictObject({ kind: z.literal("stateVector"), versionVector: VersionVectorSchema }),
   z.strictObject({ kind: z.literal("chunkRequest"), chunkIds: z.array(ChunkIdSchema).max(100_000) }),

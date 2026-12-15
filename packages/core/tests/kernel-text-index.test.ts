@@ -150,3 +150,19 @@ it("matches every UTF-16 item and anchor across padded tree growth, middle split
   expect(reader.checkpoint()).toEqual(saved);
   verify(reader);
 });
+
+it("detaches compacted opaque register and mark values on load", () => {
+  const source = createDocumentKernel({ actorId: "a" });
+  const { opId } = source.insertText("c", 0, "z");
+  source.applyLocalOps([
+    source.createLocalOp("c", { kind: "map-set", nodeId: "n", key: "data", value: { key: "stored" } }),
+    source.createLocalOp("c", { kind: "mark", start: opId, end: opId, key: "hyperlink", value: { key: "stored" }, expand: "none" }),
+  ]);
+  source.compact({ confirmedVector: source.versionVector() });
+  const next = createDocumentKernel({ actorId: "reader" }), snapshot = source.exportChunk("c");
+  next.loadChunk(snapshot);
+  const base = snapshot.stateCheckpoint!;
+  (base.map![0]![1][0]![5] as { key: string }).key = "mutated";
+  (base.marks![0]![8] as { key: string }).key = "mutated";
+  expect(next.projectChunk("c")).toEqual(source.projectChunk("c"));
+});

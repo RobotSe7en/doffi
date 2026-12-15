@@ -458,6 +458,7 @@ export class WordKernelSession {
     this.outline = this.manifest.outline;
     this.sequence = Math.max(this.options.initialSequence ?? 0, this.manifest.versionVector[this.options.actorId] ?? 0, this.manifest.allocationHighWater?.actors[this.options.actorId] ?? 0);
     this.clock = Math.max(this.options.initialClock ?? 0, this.manifest.allocationHighWater?.clock ?? 0);
+    for (const entry of Object.values(this.manifest.chunkIndex)) this.clock = Math.max(this.clock, entry.compactedClock ?? 0);
     await this.client.openPackage(bytes);
     this.opened = true;
     const first = this.styles.word.chunks.find(d => d.sectionIndex === 0), ids = options.initialChunkIds ?? (first ? [first.chunkId] : []);
@@ -653,7 +654,7 @@ export class WordKernelSession {
       const bytes = await this.store.readChunk(chunkId);
       const tail = bytes.opLog?.length ? decodeOpLogFrame(bytes.opLog) : [];
       if (tail.some(op => op.chunkId !== chunkId)) fail("Word delta identity does not match its chunk.");
-      let projection = await this.client.loadChunk(chunkId, bytes.snapshot ?? encodeChunkSnapshot({ formatVersion: 2, chunkId, operations: [], versionVector: {} }));
+      let projection = await this.client.loadChunk(chunkId, bytes.snapshot ?? encodeChunkSnapshot({ formatVersion: 3, chunkId, operations: [], versionVector: {} }));
       for (const hunk of projection.suggestions) if (hunk.status === "pending") this.observe([hunk.operation]);
       this.observe(tail);
       for (const op of tail) this.syncHistory.observe(op);

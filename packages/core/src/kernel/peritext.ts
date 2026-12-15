@@ -1,15 +1,56 @@
-import type { KernelMarkProjection, OpEnvelope } from "./types.js";
+import { expansions, readSpan, readStamp, type CheckpointWriter } from "./checkpoint.js";
+import type { KernelMarkProjection, OpEnvelope, KernelPeritextMarkTuple, KernelChunkStateCheckpoint, VersionVector } from "./types.js";
 import { compareOperations, FugueText, itemKey } from "./fugue-text.js";
 
 /** Item-bound marks resolve per property and per interval using timestamp order. */
 export class KernelPeritext {
-  private readonly operations = new Map<string, OpEnvelope>();
+  private readonly tailOps = new Map<string, OpEnvelope>();
+  private readonly baseMarks: OpEnvelope[] = [];
+  loadCheckpoint({ actors, marks }: KernelChunkStateCheckpoint, chunkId: string): void {
+    for (const [i, seq, clock, a, start, b, end, key, value, expand, context] of marks ?? []) {
+      this.baseMarks.push({ ...readStamp(actors, i, seq, clock), actorKind: "system", branchId: "main", chunkId,
+        payload: { kind: "mark", start: { actor: actors[a]!, seq: start }, end: { actor: actors[b]!, seq: end },
+          key, value, expand: expansions[expand ?? 0], ...(context ? { context: context.map(s => readSpan(actors, s)) } : {}) } });
+    }
+    this.marksVersion++;
+  }
+  baseMarksByKey(key: string): readonly OpEnvelope[] {
+    return this.baseMarks.filter(op => op.payload.kind === "mark" && op.payload.key === key);
+  }
+  compact(text: FugueText, confirmed: VersionVector, protectedIds: ReadonlySet<string>): void {
+    // Project only the stable set. A pending or reversible winner cannot retire
+    // a predecessor that may be needed when that winner is removed.
+    const stable = new KernelPeritext();
+    for (const op of this.baseMarks) stable.apply(op);
+    for (const [id, op] of this.tailOps) {
+      if (protectedIds.has(id) || (confirmed[op.opId.actor] ?? 0) < op.opId.seq) continue;
+      stable.apply(op); this.tailOps.delete(id);
+    }
+    const winners = new Set(stable.segments(text).map(s => s.operation));
+    this.baseMarks.length = 0;
+    for (const op of stable.tailOps.values()) {
+      const p = op.payload;
+      if (p.kind !== "mark") continue;
+      if (p.expand !== "none" || protectedIds.has(itemKey(op.opId)) || winners.has(op) ||
+          text.intervalState(p.start, p.end) === "mixed") this.baseMarks.push(op);
+    }
+    this.baseMarks.sort(compareOperations);
+    this.marksVersion++;
+  }
+  checkpoint(writer: CheckpointWriter): KernelPeritextMarkTuple[] {
+    return this.baseMarks.map(op => {
+      const p = op.payload as Extract<OpEnvelope["payload"], { kind: "mark" }>;
+      const row = [...writer.stamp(op), ...writer.id(p.start), ...writer.id(p.end), p.key, p.value] as const;
+      const expand = expansions.indexOf(p.expand) as 0 | 1 | 2 | 3;
+      return p.context ? [...row, expand, p.context.map(writer.span)] : expand ? [...row, expand] : row;
+    });
+  }
   private marksVersion = 0;
   private readonly cache = new WeakMap<FugueText, { revision: number; version: number; segments: readonly { readonly from: number; readonly to: number; readonly operation: OpEnvelope }[]; projection?: readonly KernelMarkProjection[] }>();
-  apply(op: OpEnvelope): void { if (op.payload.kind === "mark" && !this.operations.has(itemKey(op.opId))) { this.operations.set(itemKey(op.opId), op); this.marksVersion++; } }
+  apply(op: OpEnvelope): void { if (op.payload.kind === "mark" && !this.tailOps.has(itemKey(op.opId))) { this.tailOps.set(itemKey(op.opId), op); this.marksVersion++; } }
   segments(text: FugueText): readonly { readonly from: number; readonly to: number; readonly operation: OpEnvelope }[] {
     const cached = this.cache.get(text); if (cached?.revision === text.revision && cached.version === this.marksVersion) return cached.segments;
-    const ordered = this.operations.values(), result: { from: number; to: number; operation: OpEnvelope }[] = [];
+    const ordered = this.baseMarks.length ? this.tailOps.size ? [...this.baseMarks, ...this.tailOps.values()] : this.baseMarks : this.tailOps.values(), result: { from: number; to: number; operation: OpEnvelope }[] = [];
     // Sweep sparse interval boundaries rather than allocating a mark object for every character.
     const byKey = new Map<string, { op: OpEnvelope; from: number; to: number }[]>();
     for (const op of ordered) {

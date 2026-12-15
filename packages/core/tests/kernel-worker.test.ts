@@ -272,7 +272,7 @@ it("evicts only clean bases, keeps received identities and rehydrates exactly on
     expect(await client.releaseChunk("one")).toBe(false);
     expect((await client.applyLocalOps([])).versionVector).toEqual({ source: 3 });
     await expect(client.querySemanticSlice({ chunkIds: ["one"] })).rejects.toThrow();
-    await expect(client.loadChunk("one", encodeChunkSnapshot({ formatVersion: 2, chunkId: "one", operations: [], versionVector: {} }))).rejects.toThrow();
+    await expect(client.loadChunk("one", encodeChunkSnapshot({ formatVersion: 3, chunkId: "one", operations: [], versionVector: {} }))).rejects.toThrow();
     expect((await client.loadChunk("one", bytes())).text).toBe("甲乙");
     expect(save).not.toHaveBeenCalled();
     await client.applyRemoteFrame(encodeSyncFrame({ kind: "opBatch", operations: [base.insertText("one", 1, "编")] }));

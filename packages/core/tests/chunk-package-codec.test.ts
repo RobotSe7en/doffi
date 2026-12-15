@@ -8,7 +8,7 @@ import { createWordChunkPlan, readWordStyles } from "../src/word-v3/index.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 
 const op = (value: unknown): OpEnvelope => ({ opId: { actor: "a", seq: 1 }, clock: 1, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "p", key: "origins", value: value as never } });
-const snapshot = (operation: OpEnvelope): KernelChunkSnapshot => ({ formatVersion: 2, chunkId: "one", operations: [operation], versionVector: { a: 1 } });
+const snapshot = (operation: OpEnvelope): KernelChunkSnapshot => ({ formatVersion: 3, chunkId: "one", operations: [operation], versionVector: { a: 1 } });
 describe("lightweight strict chunk values", () => {
   it("separates large persisted dictionaries from operation budgets and honors smaller host limits", () => {
     const data = { label: "x".repeat(32 * 1024 * 1024) };

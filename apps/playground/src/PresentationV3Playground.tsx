@@ -41,7 +41,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
         else await importPptxInWorker(codecWorker(), bytes, store, { ...options, signal: controller.signal });
       } else {
         const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId }), { kind: "presentation" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
-        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock)));
+        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(snapshot.stateCheckpoint?.clock ?? 0, ...snapshot.operations.map(op => op.clock)));
       }
       if (token !== generation.current) return;
       next = { store, session: createPresentationKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();

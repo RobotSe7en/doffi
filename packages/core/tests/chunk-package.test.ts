@@ -11,7 +11,7 @@ import { decodeSyncFrame, encodeSyncFrame } from "../src/chunk-package/sync-code
 
 function manifest(): ChunkManifest { return { formatVersion: 2, documentId: "test", kind: "document", outline: [{ nodeId: "p", chunkId: "one", title: "中文", level: 0 }], chunkIndex: { one: { snapshotPath: "chunks/one.snap.bin", opLogPath: "chunks/one.oplog.bin" }, two: { snapshotPath: "chunks/two.snap.bin" } }, assetIndex: {}, versionVector: {} }; }
 function op(seq = 1, text = "文😀\ud800"): OpEnvelope { return { opId: { actor: "a", seq }, clock: seq, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "text-insert", left: null, right: null, text } }; }
-function snapshot(): KernelChunkSnapshot { return { formatVersion: 2, chunkId: "one", operations: [op()], versionVector: { a: 4 } }; }
+function snapshot(): KernelChunkSnapshot { return { formatVersion: 3, chunkId: "one", operations: [op()], versionVector: { a: 4 } }; }
 
 describe("formatVersion 2 chunk package", () => {
   it("round trips strict manifests, UTF-16 snapshots, appended op frames and compact run checkpoints", () => {
@@ -19,7 +19,7 @@ describe("formatVersion 2 chunk package", () => {
     expect(decodeChunkSnapshot(encodeChunkSnapshot(snapshot()))).toEqual(snapshot());
     const first = encodeOpLogFrame([op(1)]), second = encodeOpLogFrame([op(5, "后")]), joined = new Uint8Array(first.length + second.length); joined.set(first); joined.set(second, first.length);
     expect(decodeOpLogFrame(joined)).toEqual([op(1), op(5, "后")]);
-    const checkpoint: KernelChunkSnapshot = { ...snapshot(), operations: [], textCheckpoint: { clock: 8, runs: [{ start: { actor: "a", seq: 1 }, text: "中😀", parent: null, side: "right", rightOrigin: null, leftOrigin: null, deletions: [], compacted: true }], restoredDeletions: [], restoredRanges: [{ deletion: { actor: "b", seq: 7 }, spans: [{ start: { actor: "a", seq: 1 }, length: 1 }] }], seen: [{ start: { actor: "a", seq: 1 }, length: 3 }] } };
+    const checkpoint: KernelChunkSnapshot = { ...snapshot(), operations: [], stateCheckpoint: { actors: ["a", "b"], seen: [[0, 1, 3]], clock: 8, text: { runs: [{ start: [0, 1], text: "中😀", parent: null, side: "right", rightOrigin: null, leftOrigin: null, deletions: [], compacted: true }], restoredDeletions: [], restoredRanges: [{ deletion: [1, 7], spans: [[0, 1, 1]] }] } } };
     expect(decodeChunkSnapshot(encodeChunkSnapshot(checkpoint))).toEqual(checkpoint);
     expect(encodeKernelValue({ b: 2, a: 1 })).toEqual(encodeKernelValue({ a: 1, b: 2 }));
     const mark: OpEnvelope = { ...op(5), payload: { kind: "mark", start: { actor: "a", seq: 1 }, end: { actor: "a", seq: 4 }, key: "bold", value: true, expand: "both", context: [{ start: { actor: "a", seq: 1 }, length: 4 }] } };
@@ -158,4 +158,46 @@ describe("CAS asset resident budget", () => {
 it("budgets sparse array lengths before recursive operation schemas", () => {
   expect(() => encodeOpLogFrame(new Array(1_000_000_000), { maxBytes: 1024, maxValues: 100 })).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
   expect(() => encodeOpLogFrame(new Array(8))).toThrow(/dense/);
+});
+
+import { BoundedSyncHistory } from "../src/chunk-package/sync-history.js";
+import { respondToStateVector } from "../src/chunk-package/snapshot-sync.js";
+import { createDocumentKernel } from "../src/kernel/document-kernel.js";
+import { createInitialChunkSnapshotBuilder } from "../src/kernel/initial-snapshot.js";
+
+describe("S05 checkpoint high-water recovery", () => {
+  it("sends a snapshot across the retained accepted copy at 1 and folded interval 2..20", async () => {
+    const store = new InMemoryChunkStore(manifest()), k = createDocumentKernel({ actorId: "system" });
+    const copy = op(1, "a"), folded = op(2, "b".repeat(19));
+    const status: OpEnvelope = { ...op(), opId: { actor: "review", seq: 1 }, clock: 30,
+      payload: { kind: "suggestion-status", status: "accepted", branchId: "sug:run", hunkIds: ["h"], acceptedOps: [{ hunkId: "h", opId: copy.opId }] } };
+    k.applyRemoteOps([copy, folded, status]); k.compact({ confirmedVector: k.versionVector() });
+    const compacted = k.exportChunk("one");
+    expect(compacted.stateCheckpoint?.seen).toEqual([[0, 2, 19]]);
+    expect(compacted.operations).toContainEqual(copy);
+    await store.writeChunkDelta("one", encodeOpLogFrame([copy, folded]));
+    await store.commitChunkSnapshot("one", encodeChunkSnapshot(compacted), 0);
+    await store.writeManifest(encodeChunkManifest(manifest()));
+    const m = decodeChunkManifest(await store.readManifest());
+    expect(m.chunkIndex.one!.compactedVector).toEqual({ a: 20 });
+    expect(m.allocationHighWater?.clock).toBe(30);
+    expect((await store.readChunk("one")).opLog).toBeUndefined();
+    await store.writeChunkDelta("one", encodeOpLogFrame([folded]));
+    const history = new BoundedSyncHistory(), frames: Uint8Array[] = [];
+    history.observeSpan("a", 21, 1); history.observeSpan("a", 2, 19);
+    expect(history.vector().a).toBeUndefined();
+    await respondToStateVector({ store, history, peer: { a: 1 }, importPrefix: "word-import:", unflushed: new Set(),
+      loadedSnapshot: () => undefined, send: bytes => frames.push(bytes) });
+    expect(history.vector().a).toBe(21);
+    expect(frames.map(bytes => decodeSyncFrame(bytes))).toEqual([{ kind: "chunkSnapshot", snapshot: compacted }]);
+  });
+  it("explicitly requests resynchronization when a valid durable snapshot exceeds 32 MiB", async () => {
+    const store = new InMemoryChunkStore(manifest()), builder = createInitialChunkSnapshotBuilder({ actorId: "a", chunkId: "one" });
+    builder.setProperty("n", "large", "x".repeat(32 * 1024 * 1024));
+    await store.commitChunkSnapshot("one", encodeChunkSnapshot(builder.build()), 0);
+    const frames: Uint8Array[] = [];
+    await respondToStateVector({ store, history: new BoundedSyncHistory(), peer: {}, importPrefix: "presentation-import:", unflushed: new Set(),
+      loadedSnapshot: () => undefined, send: bytes => frames.push(bytes) });
+    expect(frames.map(bytes => decodeSyncFrame(bytes))).toEqual([{ kind: "resyncRequired", chunkIds: ["one"], compactedVector: { a: 1 } }]);
+  });
 });

@@ -1,3 +1,4 @@
+import { checkpointVector, filterSnapshotTail, mergeVector } from "./snapshot-history.js";
 import { decodeText } from "../document/package.js";
 import { assetDigest } from "../document/assets.js";
 import { DocumentError } from "../errors.js";
@@ -31,7 +32,11 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     const next = decodeChunkManifest(bytes);
     if (next.documentId !== this.manifest.documentId || next.kind !== this.manifest.kind) throw new DocumentError("RevisionConflict", "A store cannot change document identity or kind.");
     const chunkIndex = { ...next.chunkIndex };
-    for (const [id, entry] of Object.entries(this.manifest.chunkIndex)) if (chunkIndex[id]) chunkIndex[id] = { ...chunkIndex[id], ...entry };
+    for (const [id, entry] of Object.entries(this.manifest.chunkIndex)) if (chunkIndex[id]) {
+      const update = chunkIndex[id]!;
+      chunkIndex[id] = { ...update, ...entry, ...(entry.compactedVector || update.compactedVector
+        ? { compactedVector: mergeVector(entry.compactedVector, update.compactedVector) } : {}) };
+    }
     const versionVector = { ...this.manifest.versionVector }, highWater = this.allocationHighWater([]);
     for (const [actor, seq] of Object.entries(next.versionVector)) versionVector[actor] = Math.max(versionVector[actor] ?? 0, seq);
     for (const [actor, seq] of Object.entries(next.allocationHighWater?.actors ?? {})) highWater.actors[actor] = Math.max(highWater.actors[actor] ?? 0, seq);
@@ -60,13 +65,13 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     const old = this.manifest.chunkIndex[chunkId]!;
     if (compactedClock < (old.compactedClock ?? 0)) throw new DocumentError("RevisionConflict", "Snapshot would move the compaction clock backwards.");
     // Exactly one digest at the durable snapshot boundary, never on reads or edits.
-    const sha256 = assetDigest(snapshot), represented = new Map<string, Set<number>>();
-    for (const op of decoded.operations) { const seqs = represented.get(op.opId.actor) ?? new Set<number>(); seqs.add(op.opId.seq); represented.set(op.opId.actor, seqs); }
-    const tail = (this.deltas.get(chunkId) ?? []).flatMap(frame => decodeOpLogFrame(frame)).filter(op => op.clock > compactedClock || !represented.get(op.opId.actor)?.has(op.opId.seq) && !decoded.textCheckpoint?.seen.some(span => span.start.actor === op.opId.actor && op.opId.seq >= span.start.seq && op.opId.seq < span.start.seq + span.length));
+    const tail = filterSnapshotTail(decoded, (this.deltas.get(chunkId) ?? []).flatMap(frame => decodeOpLogFrame(frame)));
+    const frames = tail.length ? [encodeOpLogFrame(tail)] : [];
+    const sha256 = assetDigest(snapshot), compactedVector = checkpointVector(decoded.stateCheckpoint, old.compactedVector);
     const versionVector: Record<string, number> = Object.assign(Object.create(null) as Record<string, number>, this.manifest.versionVector);
     for (const [actor, seq] of Object.entries(decoded.versionVector)) versionVector[actor] = Math.max(versionVector[actor] ?? 0, seq);
-    const next: ChunkManifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [chunkId]: { ...old, sha256, byteLength: snapshot.length, compactedClock } }, versionVector, allocationHighWater: this.allocationHighWater(decoded.operations, decoded) };
-    this.snapshots.set(chunkId, snapshot.slice()); this.deltas.set(chunkId, tail.length ? [encodeOpLogFrame(tail)] : []); this.manifest = next; this.manifestDirty = true;
+    const next: ChunkManifest = { ...this.manifest, chunkIndex: { ...this.manifest.chunkIndex, [chunkId]: { ...old, sha256, byteLength: snapshot.length, compactedClock, ...(Object.keys(compactedVector).length ? { compactedVector } : {}) } }, versionVector, allocationHighWater: this.allocationHighWater(decoded.operations, decoded) };
+    this.snapshots.set(chunkId, snapshot.slice()); this.deltas.set(chunkId, frames); this.manifest = next; this.manifestDirty = true;
   }
   async listOverlays(): Promise<readonly string[]> { return [...this.overlays.keys()].sort(); }
   async readOverlay(branchId: string): Promise<Uint8Array | undefined> { if (!SuggestionBranchIdSchema.safeParse(branchId).success) throw new DocumentError("InvalidOperation", "Invalid overlay identity."); return this.overlays.get(branchId)?.slice(); }
@@ -91,9 +96,12 @@ export class InMemoryChunkStore implements ChunkStore, AssetStreamProvider {
     for (const op of operations) { add(op.opId.actor, op.opId.seq + (op.payload.kind === "text-insert" ? op.payload.text.length - 1 : 0)); clock = Math.max(clock, op.clock); }
     if (snapshot) {
       for (const [actor, seq] of Object.entries(snapshot.versionVector)) add(actor, seq);
-      for (const span of snapshot.textCheckpoint?.seen ?? []) add(span.start.actor, span.start.seq + span.length - 1);
-      for (const run of snapshot.textCheckpoint?.runs ?? []) add(run.start.actor, run.start.seq + (run.length ?? run.text.length) - 1);
-      clock = Math.max(clock, snapshot.textCheckpoint?.clock ?? 0);
+      const base = snapshot.stateCheckpoint;
+      if (base) {
+        for (const [i, seq, length] of base.seen) add(base.actors[i]!, seq + length - 1);
+        for (const r of base.text?.runs ?? []) add(base.actors[r.start[0]]!, r.start[1] + (r.length ?? r.text.length) - 1);
+        clock = Math.max(clock, base.clock ?? 0);
+      }
     }
     return this.lastAllocation = { actors, clock };
   }
@@ -109,14 +117,16 @@ export async function readChunkPackage(store: ChunkStore, chunkIds: readonly str
  * its full index per chunk. The host store still authorizes each read. */
 export async function readIndexedChunk(store: Pick<ChunkStore, "readChunk">, manifest: Pick<ChunkManifest, "chunkIndex">, chunkId: string): Promise<KernelChunkSnapshot> {
     if (!Object.prototype.hasOwnProperty.call(manifest.chunkIndex, chunkId)) throw new DocumentError("InvalidOperation", "Requested chunk is not indexed.");
-    const bytes = await store.readChunk(chunkId), snapshot = bytes.snapshot === undefined ? { formatVersion: 2 as const, chunkId, operations: [], versionVector: {} } : decodeChunkSnapshot(bytes.snapshot);
+    const bytes = await store.readChunk(chunkId), snapshot = bytes.snapshot === undefined ? { formatVersion: 3 as const, chunkId, operations: [], versionVector: {} } : decodeChunkSnapshot(bytes.snapshot);
     if (snapshot.chunkId !== chunkId) throw new DocumentError("InvalidDocument", "Loaded snapshot identity mismatch.");
-    const operations = bytes.opLog ? decodeOpLogFrame(bytes.opLog) : [];
-    if (operations.some(op => op.chunkId !== chunkId)) throw new DocumentError("InvalidDocument", "Loaded delta identity mismatch.");
+    const deltas = bytes.opLog ? decodeOpLogFrame(bytes.opLog) : [];
+    if (deltas.some(op => op.chunkId !== chunkId)) throw new DocumentError("InvalidDocument", "Loaded delta identity mismatch.");
+    const operations = filterSnapshotTail(snapshot, deltas);
     const versionVector: Record<string, number> = Object.assign(Object.create(null) as Record<string, number>, snapshot.versionVector), intervals = new Map<string, [number, number][]>();
     const interval = (actor: string, from: number, length: number): void => { const ranges = intervals.get(actor) ?? []; ranges.push([from, from + length - 1]); intervals.set(actor, ranges); };
     for (const op of [...snapshot.operations, ...operations]) interval(op.opId.actor, op.opId.seq, op.payload.kind === "text-insert" ? op.payload.text.length : 1);
-    for (const span of snapshot.textCheckpoint?.seen ?? []) interval(span.start.actor, span.start.seq, span.length);
+    const base = snapshot.stateCheckpoint;
+    if (base) for (const [i, seq, length] of base.seen) interval(base.actors[i]!, seq, length);
     for (const [actor, ranges] of intervals) { let confirmed = versionVector[actor] ?? 0; for (const [from, to] of ranges.sort(([a], [b]) => a - b)) { if (from > confirmed + 1) break; confirmed = Math.max(confirmed, to); } if (confirmed > 0) versionVector[actor] = confirmed; }
     return { ...snapshot, operations: [...snapshot.operations, ...operations], versionVector };
 

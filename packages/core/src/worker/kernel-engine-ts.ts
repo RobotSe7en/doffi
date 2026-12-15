@@ -5,7 +5,7 @@ import { createDocumentKernel } from "../kernel/document-kernel.js";
 import type { ChunkProjectionSnapshot, KernelActorOptions, KernelCodecKind, KernelCompactionOptions, KernelEngine, KernelApplyResult, OpEnvelope, SemanticSliceQuery, SuggestionBranchCommand, ViewportProjectionRequest } from "../kernel/types.js";
 import { decodeChunkManifest, decodeChunkSnapshot, encodeChunkSnapshot, encodeKernelValue, validateKernelValue } from "../chunk-package/codec.js";
 import { decodeSyncFrame } from "../chunk-package/sync-codec.js";
-import { ChunkIdSchema, SuggestionBranchIdSchema, VersionVectorSchema, ItemRangeAnchorSchema } from "../chunk-package/schema.js";
+import { ChunkIdSchema, SuggestionBranchIdSchema, VersionVectorSchema, ItemSpanSchema, ItemRangeAnchorSchema } from "../chunk-package/schema.js";
 import { plain, consumeKernelInputBudget, checkKernelMessage, kernelTransportConfig } from "./protocol.js";
 
 export interface KernelEngineOptions extends KernelActorOptions { readonly codecKind?: KernelCodecKind; readonly wasmFactory?: () => KernelEngine }
@@ -15,7 +15,7 @@ const suggestionCommand = z.union([
   z.strictObject({ kind: z.enum(["acceptHunk", "rejectHunk"]), branchId: SuggestionBranchIdSchema, hunkId: z.string().min(1), itemAliases }),
   z.strictObject({ kind: z.enum(["acceptHunk", "rejectHunk"]), branchId: SuggestionBranchIdSchema, hunkIds: z.array(z.string().min(1)).min(1).max(100_000), itemAliases }),
 ]);
-const compactionOptions = z.strictObject({ confirmedVector: VersionVectorSchema, activeAnchors: z.array(ItemRangeAnchorSchema).optional() });
+const compactionOptions = z.strictObject({ confirmedVector: VersionVectorSchema, protectedSpans: z.array(ItemSpanSchema).optional(), activeAnchors: z.array(ItemRangeAnchorSchema).optional() });
 export function createKernelEngine(options: KernelEngineOptions = { actorId: "kernel" }): KernelEngine {
   if (options.codecKind === "wasm-single-thread") {
     if (!options.wasmFactory) throw new DocumentError("UnsupportedFeature", "The single-thread WASM kernel has not been loaded.");
@@ -82,6 +82,12 @@ class TypeScriptKernelEngine implements KernelEngine {
     this.ready(); const frame = decodeSyncFrame(bytes);
     if (frame.kind === "opBatch") return this.kernel.applyDecodedRemoteOps(frame.operations);
     const empty = { applied: 0, changedChunkIds: [], versionVector: this.kernel.versionVector(), operations: [] };
+    if (frame.kind === "chunkSnapshot") {
+      const id = frame.snapshot.chunkId;
+      if (!this.registered.has(id) || !this.loaded.has(id)) throw new DocumentError("InvalidOperation", "Resynchronization requires a registered, loaded chunk.");
+      return this.kernel.rehydrateCompactedChunk(frame.snapshot);
+    }
+    if (frame.kind === "resyncRequired") return { ...empty, resyncChunkIds: frame.chunkIds };
     if (frame.kind === "presence") return { ...empty, presence: frame.presence };
     if (frame.kind === "chunkRequest") return { ...empty, requestedChunkIds: frame.chunkIds };
     return empty;

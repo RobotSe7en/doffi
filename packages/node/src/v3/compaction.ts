@@ -1,4 +1,4 @@
-import { DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
+import { filterSnapshotTail, DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
 import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData } from "@doffi/core";
 
 // A persisted 96 MiB snapshot can arrive together with a 32 MiB delta.
@@ -117,8 +117,8 @@ function mergeSnapshotWithOps(snapshotBytes: Uint8Array, all: readonly OpEnvelop
     const snapshot = decodeChunkSnapshot(snapshotBytes);
     if (chunkId && snapshot.chunkId !== chunkId)
         throw new DocumentError("InvalidDocument", "Snapshot chunk identity mismatch.");
-    const ops = unique(all, snapshot.operations);
-    if (ops.some(op => op.chunkId !== snapshot.chunkId))
+    const ops = filterSnapshotTail(snapshot, unique(all, snapshot.operations));
+    if (all.some(op => op.chunkId !== snapshot.chunkId))
         throw new DocumentError("InvalidDocument", "A merged log belongs to another chunk.");
     const kernel = createDocumentKernel({ actorId: "node-merge", allowDirectCommit: true });
     kernel.loadChunk(snapshot);
@@ -192,7 +192,8 @@ export async function compactChunkSnapshot(store: ChunkPackageStore, confirmedVe
             const merged = isTile(source.snapshot)
                 ? ctx ? mergeTileWithContext(source.snapshot, sorted, ctx, id, manifest.versionVector, vector) : (() => { throw new DocumentError("InvalidOperation", "A Tile merge needs its chunk identity and shared pools."); })()
                 : mergeSnapshotWithOps(source.snapshot, sorted, id, vector, options.activeAnchors);
-            const clock = ops.reduce((clock, op) => confirmed(op, vector) ? Math.max(clock, op.clock) : clock, manifest.chunkIndex[id]!.compactedClock ?? 0);
+            const baseClock = isTile(merged.snapshotBytes) ? 0 : decodeChunkSnapshot(merged.snapshotBytes).stateCheckpoint?.clock ?? 0;
+            const clock = ops.reduce((clock, op) => confirmed(op, vector) ? Math.max(clock, op.clock) : clock, Math.max(baseClock, manifest.chunkIndex[id]!.compactedClock ?? 0));
             await store.commitChunkSnapshot(id, merged.snapshotBytes, clock);
             committedAny = true;
             if (merged.retainedOperations.length) {
