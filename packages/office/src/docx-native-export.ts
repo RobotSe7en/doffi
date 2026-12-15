@@ -1,3 +1,4 @@
+import { sourceAssets } from "./export/source.js";
 import { BIB, BIB_STORE_ITEM_ID } from "./docx-bibliography.js";
 import { nativeRangeControl, visitNativeRanges } from "./docx-native-ranges.js";
 import { NativeWordComments } from "./docx-native-comments.js";
@@ -64,7 +65,7 @@ export function restoreDocxNative(
   limits: DocumentReadLimits,
   commentBindings: readonly NativeCommentBinding[] = [],
   unexportedNativeRevisionIds: string[] = [],
-  sourceFilesInput?: ReadonlyMap<string, Uint8Array>,
+  sourceFilesInput?: Pick<ReadonlyMap<string, Uint8Array>, "get">,
   preParsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>,
 ): ReadonlyMap<string, Uint8Array> {
   const snapshot = model.snapshot(),
@@ -78,7 +79,7 @@ export function restoreDocxNative(
   if (word?.compatibilityMode !== undefined) mappedCompatibility.add("compatibilityMode");
   if (!native) return generated;
   const files = new Map(generated),
-    sourceFiles = sourceFilesInput ?? model.serialize();
+    sourceFiles = sourceFilesInput ?? sourceAssets(model);
   const budget = { nodes: 0 },
     parsed = new Map<string, XmlNode>(),
     dirtyParts = new Set<string>();

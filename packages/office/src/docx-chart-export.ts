@@ -180,7 +180,7 @@ export class WordChartWriter {
   private readonly workLimits: DocumentReadLimits;
   constructor(
     private readonly opc: OutputOpc,
-    private readonly files: DocumentPackage,
+    private readonly files: Pick<DocumentPackage, "get">,
     private readonly limits: DocumentReadLimits,
     private readonly budget: XmlPartBudget,
   ) {

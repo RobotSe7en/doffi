@@ -1,7 +1,7 @@
 import { createOpaqueId, DocumentError } from "@doffi/core";
 import type { DeepReadonly, ContentDocumentModel, DocumentPackage, DocumentReadLimits, ContentDocumentSnapshot, PresentationMetadata, PresentationObject } from "@doffi/core";
 import { OutputOpc } from "../export/opc.js";
-import { children, parseSource } from "../export/source.js";
+import { children, sourceAssets, sourceTreeFromModel } from "../export/source.js";
 import type { SourceElement, SourceTree } from "../export/source.js";
 import { XmlParts } from "../export/xml.js";
 import type { XmlPartBudget } from "../export/xml.js";
@@ -28,7 +28,7 @@ type FormatKind = "fill" | "line" | "effect" | "background";
 export class PresentationExportContext {
     readonly snapshot: ContentDocumentSnapshot;
     readonly p: DeepReadonly<PresentationMetadata>;
-    readonly files: DocumentPackage;
+    readonly files: Pick<DocumentPackage, "get">;
     readonly tree: SourceTree;
     readonly styles: PresentationExportStyles;
     readonly budget: XmlPartBudget = { bytes: 0, nodes: 0, files: 0 };
@@ -58,8 +58,8 @@ export class PresentationExportContext {
         if (!p)
             throw new DocumentError("UnsupportedFormat", "PPTX export requires a presentation package.");
         this.p = p;
-        this.files = files ?? (this.snapshot.manifest.assets.length > 0 ? model.serialize() : new Map());
-        this.tree = parseSource(this.snapshot.html, limits, "presentation");
+        this.files = files ?? sourceAssets(model);
+        this.tree = sourceTreeFromModel(model, limits, "presentation");
         this.styles = new PresentationExportStyles(p, this.tree, this.snapshot.styles.map(style => style.css), limits);
         this.objects = new Map(p.objects.map(object => [object.nodeId, object]));
         this.hyperlinksByNodeId = new Map(p.hyperlinks.map(link => [link.nodeId, link]));
@@ -191,9 +191,12 @@ export class PresentationExportContext {
             const extension = ({ "image/png": "png", "image/jpeg": "jpeg", "image/webp": "webp" } as Readonly<Record<string, string>>)[descriptor.mimeType];
             if (!extension)
                 throw new DocumentError("UnsupportedFeature", "This image container is outside the PPTX export profile.");
+            const bytes = this.files.get(source);
+            if (!bytes)
+                throw new DocumentError("AssetUnavailable", "An exported presentation image is missing.");
             target = "ppt/media/image" + (this.media.size + 1) + "." + extension;
             this.media.set(source, target);
-            this.opc.binary(target, descriptor.mimeType, this.files.get(source)!);
+            this.opc.binary(target, descriptor.mimeType, bytes);
         }
         return this.opc.relate(part, "image", relativePart(part, target));
     }

@@ -1,7 +1,7 @@
 import { parse } from "parse5";
 import type { DefaultTreeAdapterTypes as Tree } from "parse5";
-import { DocumentError } from "@doffi/core";
-import type { DocumentReadLimits } from "@doffi/core";
+import { DocumentError, walkContentDocumentTree } from "@doffi/core";
+import type { ContentDocumentModel, ContentTreeVisitor, DocumentReadLimits } from "@doffi/core";
 
 export interface SourceElement {
   readonly tag: string;
@@ -30,28 +30,78 @@ export function sourceText(node: SourceNode): string {
   if (node.tag === "br") return "\n"; if (node.tag === "img") return "\ufffc";
   return node.children.map(sourceText).join("");
 }
-/** Only validated, normalized source reaches this adapter. The second parse never
- * introduces DOM, browser layout, runtime font substitutions or an authority. */
-export function parseSource(html: string, limits: DocumentReadLimits, kind: "document" | "presentation" | "workbook-content" = "document"): SourceTree {
+
+type SourceKind = "document" | "presentation" | "workbook-content";
+
+function buildSource(limits: DocumentReadLimits, kind: SourceKind, walk: (visitor: ContentTreeVisitor) => void): SourceTree {
   const byId = new Map<string, SourceElement>(), elements: SourceElement[] = [];
-  let offset = 0, count = 0;
-  function visit(node: Tree.Node, parent: SourceElement | undefined, depth: number): SourceNode | undefined {
-    if (++count > limits.maxNodes || depth > limits.maxDepth) throw new DocumentError("ResourceLimitExceeded", "Office source tree exceeds its budget.");
-    if (node.nodeName === "#text" && "value" in node) {
-      if (!parent) return;
-      const from = offset; offset += node.value.length; return { text: node.value, parent, from, to: offset };
-    }
-    if (!("childNodes" in node)) return;
-    const tag = "tagName" in node ? node.tagName : "#document";
-    const attrs = "attrs" in node ? Object.fromEntries(node.attrs.map((attr) => [attr.name, attr.value])) : {};
-    const result: SourceElement = { tag, attrs, children: [], parent, from: offset, to: offset }; elements.push(result);
-    if (attrs["data-node-id"]) byId.set(attrs["data-node-id"], result);
-    if (tag === "br" || tag === "img") offset++;
-    else for (const child of node.childNodes) { const parsed = visit(child, result, depth + 1); if (parsed) result.children.push(parsed); }
-    result.to = offset; return result;
+  let parent: SourceElement | undefined, depth = 0, offset = 0, count = 0;
+  function check() {
+    if (++count > limits.maxNodes || depth > limits.maxDepth)
+      throw new DocumentError("ResourceLimitExceeded", "Office source tree exceeds its budget.");
   }
-  const document = visit(parse(html), undefined, 0) as SourceElement;
-  const root = elements.find((node) => node.attrs["data-office-kind"] === kind && node.parent?.tag === "body");
+  walk({
+    enter(tag, attrs) {
+      check();
+      const result: SourceElement = { tag, attrs, children: [], parent, from: offset, to: offset };
+      elements.push(result);
+      parent?.children.push(result);
+      if (attrs["data-node-id"]) byId.set(attrs["data-node-id"], result);
+      if (tag === "br" || tag === "img") offset++;
+      parent = result;
+      depth++;
+    },
+    text(text) {
+      check();
+      if (parent) parent.children.push({ text, parent, from: offset, to: offset += text.length });
+    },
+    other: check,
+    leave() {
+      depth--;
+      parent!.to = offset;
+      parent = parent!.parent;
+    },
+  });
+  const root = elements.find(node => node.attrs["data-office-kind"] === kind && node.parent?.tag === "body");
   if (!root) throw new DocumentError("UnsupportedFormat", "The native exporter requires the matching Office source kind.");
-  return { document, root, byId, elements };
+  return { document: elements[0]!, root, byId, elements };
+}
+
+function walkSource(html: string, visitor: ContentTreeVisitor): void {
+  function visit(node: Tree.Node): void {
+    if ("childNodes" in node) {
+      visitor.enter("tagName" in node ? node.tagName : "#document",
+        "attrs" in node ? Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value])) : {});
+      for (const child of node.childNodes) visit(child);
+      visitor.leave();
+    } else if ("value" in node) visitor.text(node.value);
+    else visitor.other();
+  }
+  visit(parse(html));
+}
+
+export function parseSource(html: string, limits: DocumentReadLimits, kind: SourceKind = "document"): SourceTree {
+  return buildSource(limits, kind, visitor => walkSource(html, visitor));
+}
+
+export function sourceTreeFromModel(model: ContentDocumentModel, limits: DocumentReadLimits, kind: SourceKind = "document"): SourceTree {
+  return buildSource(limits, kind, visitor => {
+    if (!walkContentDocumentTree(model, visitor)) walkSource(model.snapshot().html, visitor);
+  });
+}
+
+/** Prefer individual resources. Each exporter decides which parts are required. */
+export function sourceAssets(model: ContentDocumentModel): Pick<ReadonlyMap<string, Uint8Array>, "get"> {
+  if (!model.getAsset) return model.serialize();
+  const cache = new Map<string, Uint8Array>();
+  return {
+    get(path) {
+      let bytes = cache.get(path);
+      if (!bytes) {
+        bytes = model.getAsset?.(path);
+        if (bytes) cache.set(path, bytes);
+      }
+      return bytes;
+    },
+  };
 }

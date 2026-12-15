@@ -55,7 +55,7 @@ import {
   tableProperties,
   unsupported,
 } from "./export/properties.js";
-import { children, contains, element, parseSource } from "./export/source.js";
+import { children, contains, element, sourceAssets, sourceTreeFromModel } from "./export/source.js";
 import type { SourceElement, SourceNode, SourceTree } from "./export/source.js";
 import type { HtmlNumbering } from "./export/styles.js";
 import { ExportStyles } from "./export/styles.js";
@@ -149,7 +149,7 @@ const date = (raw: string | undefined): string | undefined => {
 const revisionDate = (raw: string | undefined): string | undefined =>
   date(raw)?.replace(/\.\d+(?=(?:Z|[+-]\d\d:\d\d)$)/, "");
 class Exporter {
-  private readonly files: DocumentPackage;
+  private readonly files: Pick<DocumentPackage, "get">;
   private readonly snapshot: ContentDocumentSnapshot & {
     readonly metadata: DeepReadonly<WordDocumentMetadata>;
   };
@@ -252,14 +252,14 @@ class Exporter {
   constructor(
     document: ContentDocumentModel,
     private readonly limits: DocumentReadLimits,
-    files?: DocumentPackage,
+    files: Pick<DocumentPackage, "get">,
   ) {
     const snapshot = document.snapshot();
     if (snapshot.metadata.presentation !== undefined)
       unsupported("PPT sources cannot be exported as DOCX.");
-    this.files = files ?? (snapshot.manifest.assets.length > 0 ? document.serialize() : new Map());
+    this.files = files;
     this.snapshot = { ...snapshot, metadata: snapshot.metadata };
-    this.tree = parseSource(this.snapshot.html, limits);
+    this.tree = sourceTreeFromModel(document, limits);
     const word = this.snapshot.metadata.word;
     this.hasNative = Boolean(word?.nativeContent);
     this.dnNs = this.hasNative ? ' xmlns:dn="' + NATIVE_MARKER + '"' : "";
@@ -1370,9 +1370,12 @@ class Exporter {
       };
       if (!ext[descriptor.mimeType])
         unsupported("An image container is outside the native DOCX export profile.");
+      const bytes = this.files.get(src);
+      if (!bytes)
+        throw new DocumentError("AssetUnavailable", "An exported image resource is missing.");
       path = "word/media/image" + (this.media.size + 1) + "." + ext[descriptor.mimeType];
       this.media.set(src, path);
-      this.opc.binary(path, descriptor.mimeType, this.files.get(src)!);
+      this.opc.binary(path, descriptor.mimeType, bytes);
     }
     return this.opc.relate(targetPart, "image", path.slice(5));
   }
@@ -2764,7 +2767,7 @@ export function exportDocx(
     snapshot = model.snapshot();
   if (snapshot.manifest.kind !== "document")
     throw new DocumentError("UnsupportedFormat", "DOCX export requires a Word document package.");
-  const sourceFiles = snapshot.manifest.assets.length > 0 ? model.serialize() : new Map<string, Uint8Array>();
+  const sourceFiles = sourceAssets(model);
   const output = new Exporter(model, limits, sourceFiles).write(),
     unexportedNativeRevisionIds: string[] = [],
     nativeFiles = restoreDocxNative(

@@ -49,7 +49,7 @@ export function readChartGraph(
 export function writeChartGraph(
   opc: OutputOpc,
   graph: DeepReadonly<Graph>,
-  source: DocumentPackage,
+  source: Pick<DocumentPackage, "get">,
   chartPart: string,
   overrides: ReadonlyMap<string, Uint8Array>,
   limits: DocumentReadLimits,
