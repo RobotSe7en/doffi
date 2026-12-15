@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, decodeWorkbookTile, encodeWorkbookTile, InMemoryWorkbookChunkStore, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
+import { ColumnarWorkbookStore, decodeWorkbookTile, encodeWorkbookTile, InMemoryWorkbookChunkStore, createInitialChunkSnapshotBuilder, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
 import type { WorkbookV3SharedData } from "@doffi/core";
 import * as digest from "../../core/dist/document/assets.js";
 import { mergeOpLogs, compactChunkSnapshot } from "../src/v3/compaction.js";
@@ -149,4 +149,23 @@ it("preserves the pre-agent value through confirmed compaction after its style i
     await reader.flush();
     expect(reader.getStyles().workbook.retiredAgentStyles).toBeUndefined();
     await reader.dispose();
+});
+
+it("does not fold a confirmed move across an earlier unconfirmed move in a separate delta", () => {
+    const builder = createInitialChunkSnapshotBuilder({ actorId: "seed", chunkId: "c" });
+    for (const id of ["a", "b"]) builder.addTreeNode(id, null, id, "p");
+    const base = builder.build();
+    const move = (actor: string, clock: number, nodeId: string, parentId: string) => ({
+        chunkId: "c", actorKind: "human", branchId: "main", clock, opId: { actor, seq: 1 },
+        payload: { kind: "tree-move", nodeId, parentId, position: nodeId },
+    } as const);
+    const first = move("offline", 2, "a", "b"), last = move("online", 3, "b", "a");
+    const result = mergeOpLogs(encodeChunkSnapshot(base), [encodeOpLogFrame([last]), encodeOpLogFrame([first])],
+        { confirmedVector: { seed: 2, online: 1 } });
+    expect(result.retainedOperations).toEqual([first]);
+    expect(result.versionVector).toEqual({ seed: 2, online: 1 });
+    const kernel = createDocumentKernel({ actorId: "reader" });
+    kernel.loadChunk(decodeChunkSnapshot(result.snapshotBytes));
+    kernel.applyRemoteOps(result.retainedOperations);
+    expect(kernel.projectChunk("c").nodes.map(n => [n.nodeId, n.parentId])).toEqual([["a", "b"], ["b", null]]);
 });

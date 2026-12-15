@@ -121,12 +121,23 @@ function mergeSnapshotWithOps(snapshotBytes: Uint8Array, all: readonly OpEnvelop
     if (all.some(op => op.chunkId !== snapshot.chunkId))
         throw new DocumentError("InvalidDocument", "A merged log belongs to another chunk.");
     const kernel = createDocumentKernel({ actorId: "node-merge", allowDirectCommit: true });
-    kernel.loadChunk(snapshot);
-    const included = confirmation ? ops.filter(op => confirmed(op, confirmation)) : ops, retained = confirmation ? ops.filter(op => !confirmed(op, confirmation)) : [];
-    kernel.applyRemoteOps(included);
+    kernel.loadDecodedChunk(snapshot);
+    // Even a delta that stays in the store constrains the stable tree prefix,
+    // pending reviews and restore protection. Remove it only after the fold.
+    const retained = confirmation ? ops.filter(op => !confirmed(op, confirmation)) : [];
+    kernel.applyDecodedRemoteOps(ops);
     if (confirmation)
         kernel.compact({ confirmedVector: confirmation, ...activeAnchors ? { activeAnchors } : {} });
-    return { snapshotBytes: encodeChunkSnapshot(kernel.exportChunk(snapshot.chunkId)), versionVector: kernel.versionVector(), retainedOperations: retained };
+    let merged = kernel.exportChunk(snapshot.chunkId);
+    if (retained.length) {
+        const excluded = new Set(retained.map(key));
+        const operations = merged.operations.filter(op => !excluded.has(key(op)));
+        const receipts = new BoundedSyncHistory(), base = merged.stateCheckpoint;
+        if (base) for (const [i, seq, length] of base.seen) receipts.observeSpan(base.actors[i]!, seq, length);
+        for (const op of operations) receipts.observeSpan(op.opId.actor, op.opId.seq, opEnd(op) - op.opId.seq + 1);
+        merged = { ...merged, operations, versionVector: receipts.vector() };
+    }
+    return { snapshotBytes: encodeChunkSnapshot(merged), versionVector: merged.versionVector, retainedOperations: retained };
 }
 /** Deterministic merge has no store, digest, network, timers or host state. */
 export function mergeOpLogs(snapshotBytes: Uint8Array, opLogFrames: readonly Uint8Array[], options: MergeOpLogOptions = {}): MergedOpLogs {
