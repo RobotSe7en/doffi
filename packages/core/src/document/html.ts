@@ -77,6 +77,8 @@ export interface ParsedHtmlStats {
   readonly imageNodeIds: readonly string[];
 }
 
+export type WordValidationIndex = Pick<ParsedHtml, "nodeIds" | "peekNode" | "getNode" | "isContainer" | "hasNode" | "textOffset" | "textScope">;
+
 export interface ParsedHtml {
   readonly html: string;
   readonly stats?: ParsedHtmlStats | undefined;
@@ -171,17 +173,36 @@ export interface InlineCssEntry {
   readonly nodes: number;
 }
 
-/** Validate an edited AST without tokenizing the complete serialized document again. */
-export function buildParsedHtmlFromTree(
-  tree: DefaultTreeAdapterTypes.Document,
-  manifest: HtmlSourceDescriptor,
-  files: DocumentPackage,
-  limits: DocumentReadLimits,
-  cssBudget: CssBudget,
-  inlineCssCache?: WeakMap<Element, InlineCssEntry>,
-  preSerializedHtml?: string,
+interface HtmlIndexEntry {
+  element: Element;
+  parentId: string | null;
+  children: string[];
+  signature?: string;
+  text?: string;
+  html?: string;
+  peek?: Omit<DocumentNode, "text" | "html">;
+  view?: DocumentNode;
+}
+
+export interface HtmlStreamBudget {
+  count: number;
+  assets?: Map<string, HtmlSourceDescriptor["assets"][number]>;
+  domIds: Set<string>;
+  inlineStyles: Map<string, { css: string; nodes: number }>;
+  start?: { node: Node; depth: number; inBody: boolean; parentId: null };
+}
+
+/** One traversal and one CSS policy for both complete trees and detached subtrees. */
+export function validateTree(
+  tree: DefaultTreeAdapterTypes.Document, manifest: HtmlSourceDescriptor, files: DocumentPackage,
+  limits: DocumentReadLimits, cssBudget: CssBudget, inlineCssCache?: WeakMap<Element, InlineCssEntry>,
   normalizedSize?: { normalized: number; attributeBytes: (value: string) => number },
-): ParsedHtml {
+  stream?: HtmlStreamBudget,
+): {
+  root: Element; index: Map<string, HtmlIndexEntry>; styleMutated: boolean; paragraphCount: number;
+  paragraphMarkIds: string[]; resetTextIds: string[]; imageNodeIds: string[];
+  inlineCssStyles: Map<string, { nodes: number; uses: number }>;
+} {
   const cssCache = inlineCssCache ?? new WeakMap<Element, InlineCssEntry>();
   let styleMutated = false;
   const inlineCssStyles = new Map<string, { nodes: number; uses: number }>();
@@ -208,29 +229,24 @@ export function buildParsedHtmlFromTree(
   ) {
     invalid("The body must contain one document root container.");
   }
-  interface HtmlIndexEntry {
-    element: Element;
-    parentId: string | null;
-    children: string[];
-    signature?: string;
-    text?: string;
-    html?: string;
-    peek?: Omit<DocumentNode, "text" | "html">;
-    view?: DocumentNode;
-  }
   const index = new Map<string, HtmlIndexEntry>();
-  const domIds = new Set<string>();
+  const domIds = stream?.domIds ?? new Set<string>();
   const stylePaths: string[] = [];
-  const assets = new Map(manifest.assets.map((asset) => [asset.path, asset]));
-  const inlineStyles = new Map<string, { css: string; nodes: number }>();
+  const assets = stream?.assets ?? new Map<string, HtmlSourceDescriptor["assets"][number]>();
+  for (let i = assets.size; i < manifest.assets.length; i++) {
+    const asset = manifest.assets[i]!;
+    assets.set(asset.path, asset);
+  }
+  if (stream) stream.assets = assets;
+  const inlineStyles = stream?.inlineStyles ?? new Map<string, { css: string; nodes: number }>();
   let paragraphCount = 0;
   const paragraphMarkIds: string[] = [];
   const resetTextIds: string[] = [];
   const imageNodeIds: string[] = [];
   const stack: { node: Node; depth: number; inBody: boolean; parentId: string | null }[] = [
-    { node: tree, depth: 0, inBody: false, parentId: null },
+    stream?.start ?? { node: tree, depth: 0, inBody: false, parentId: null },
   ];
-  let count = 0;
+  let count = stream?.count ?? 0;
   let charsets = 0;
   let titles = 0;
   while (stack.length) {
@@ -240,6 +256,10 @@ export function buildParsedHtmlFromTree(
     let childParentId = parentId;
     if (isElement(node)) {
       const tag = node.tagName;
+      if (stream && tag === "a") {
+        for (let p = node.parentNode; p && isElement(p); p = p.parentNode)
+          if (p.tagName === "a") invalid("Links cannot nest.");
+      }
       if (node.namespaceURI !== "http://www.w3.org/1999/xhtml")
         unsupported("Foreign HTML namespaces are not supported.");
       if (inBody ? !bodyTags.has(tag) : !shellTags.has(tag)) {
@@ -376,14 +396,33 @@ export function buildParsedHtmlFromTree(
       }
     }
   }
-  if (charsets !== 1 || titles > 1)
-    invalid("The HTML head requires one UTF-8 charset and at most one title.");
-  if (
-    stylePaths.length !== manifest.styles.length ||
-    stylePaths.some((path, order) => path !== manifest.styles[order])
-  ) {
-    invalid("HTML stylesheet links must match the manifest order exactly.");
+  if (stream) stream.count = count;
+  if (!stream?.start) {
+    if (charsets !== 1 || titles > 1)
+      invalid("The HTML head requires one UTF-8 charset and at most one title.");
+    if (
+      stylePaths.length !== manifest.styles.length ||
+      stylePaths.some((path, order) => path !== manifest.styles[order])
+    ) {
+      invalid("HTML stylesheet links must match the manifest order exactly.");
+    }
   }
+  return { root, index, styleMutated, paragraphCount, paragraphMarkIds, resetTextIds, imageNodeIds, inlineCssStyles };
+}
+
+/** Validate an edited AST without tokenizing the complete serialized document again. */
+export function buildParsedHtmlFromTree(
+  tree: DefaultTreeAdapterTypes.Document,
+  manifest: HtmlSourceDescriptor,
+  files: DocumentPackage,
+  limits: DocumentReadLimits,
+  cssBudget: CssBudget,
+  inlineCssCache?: WeakMap<Element, InlineCssEntry>,
+  preSerializedHtml?: string,
+  normalizedSize?: { normalized: number; attributeBytes: (value: string) => number },
+): ParsedHtml {
+  let { root, index, styleMutated, paragraphCount, paragraphMarkIds, resetTextIds, imageNodeIds, inlineCssStyles } =
+    validateTree(tree, manifest, files, limits, cssBudget, inlineCssCache, normalizedSize);
   // A preparation can continue mutating its private tree after this checkpoint.
   // Retain an AST snapshot so prior ParsedHtml views keep their original state.
   if (inlineCssCache) tree = cloneParse5Document(tree, (source, clone) => {

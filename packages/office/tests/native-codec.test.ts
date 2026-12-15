@@ -221,7 +221,7 @@ it("rolls back a field end, comment range and bookmark from a failing paragraph"
   expect(recover).toHaveBeenCalledTimes(1);
 });
 
-it.each(["bookmark", "moveFromRange"])("restarts once for a cross-block %s inside a native placeholder", family => {
+it.each(["bookmark", "moveFromRange"])("restarts once for a cross-block %s inside a native placeholder", async family => {
   const start = '<w:' + family + 'Start w:id="1" w:name="test" w:author="a" w:date="2025-01-01T00:00:00Z"/>';
   const end = '<w:' + family + 'End w:id="1"/>';
   const bytes = docx('<w:p>' + start + '</w:p><w:unknown><w:p>' + end + '</w:p></w:unknown>');
@@ -231,6 +231,11 @@ it.each(["bookmark", "moveFromRange"])("restarts once for a cross-block %s insid
   const boundaries = model.snapshot().metadata.word!.nativeContent!.fragments.flatMap(f => f.rangeBoundaries ?? []);
   expect(boundaries.map(b => b.side).sort()).toEqual(["end", "start"]);
   expect(boundaries[0]!.rangeId).toBe(boundaries[1]!.rangeId);
+  init.mockClear();
+  const store = empty();
+  await importDocxToChunkedPackage(bytes, store, { ...options, streamThresholdBytes: 1, blocksPerChunk: 1 });
+  expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, true, false]);
+  expect(strFromU8(unzipSync((await exportChunkedPackageToDocx(store)).bytes)["word/document.xml"]!)).toContain(family + "End");
 });
 
 it("falls back for a connector whose target in another paragraph has been degraded", async () => {
@@ -251,6 +256,10 @@ it("falls back for a connector whose target in another paragraph has been degrad
     const { model } = importDocxModel(zipSync(files), options, true);
     expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, false]);
     expect(model.snapshot().metadata.word!.nativeContent!.fragments.length).toBeGreaterThan(1);
+    init.mockClear();
+    const result = await importDocxToChunkedPackage(zipSync(files), empty(), { ...options, streamThresholdBytes: 1 });
+    expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, true, false]);
+    expect(result.report.preserved.length).toBeGreaterThan(1);
   } finally { await session.dispose(); }
 });
 

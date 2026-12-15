@@ -1,15 +1,81 @@
 import type { WordDocumentMetadata, AssetDescriptor } from "../contracts/document.js";
 import type { Annotation } from "../contracts/annotations.js";
-import type { ParsedHtml } from "./html.js";
+import type { WordValidationIndex } from "./html.js";
 import { invalid } from "./validation.js";
 import { wordDrawingTransforms } from "../word-drawing.js";
 import { validateWordMath } from "../word-math.js";
+
+type Word = NonNullable<WordDocumentMetadata["word"]>;
+
+const unique = <T>(values: readonly T[], key: (item: T) => string): Map<string, T> => {
+  const map = new Map<string, T>();
+  for (const item of values) {
+    const id = key(item);
+    if (map.has(id)) invalid("Word semantic identities must be unique.");
+    map.set(id, item);
+  }
+  return map;
+};
+
+/** All references in table contexts and tab stops close with their block. */
+export function validateTableRecords(tabs: Iterable<Word["tabs"][number]>, tables: Iterable<Word["tables"][number]>,
+  node: (id: string) => NonNullable<ReturnType<WordValidationIndex["peekNode"]>>,
+  styles: ReadonlyMap<string, Word["styles"][number]>, numberingLevels: ReadonlyMap<string, Set<number>>): void {
+  for (const tab of tabs) {
+    if (!["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node(tab.paragraphNodeId).tagName))
+      invalid("Tab stops require a paragraph.");
+    unique(tab.stops, (stop) => String(stop.position));
+  }
+  for (const table of tables) {
+    if (node(table.nodeId).tagName !== "table") invalid("A table grid requires a table node.");
+    const rowCount = node(table.nodeId).childNodeIds.flatMap((id) =>
+      node(id).tagName === "tr"
+        ? [id]
+        : node(id).childNodeIds.filter((id) => node(id).tagName === "tr"),
+    ).length;
+    for (const entry of unique(
+      table.continuationFormats ?? [],
+      (entry) => entry.row + "\n" + entry.column,
+    ).values())
+      if (entry.row >= rowCount || entry.column >= table.grid.length)
+        invalid("A continuation format marker exceeds its table grid.");
+    for (const entry of table.continuationFormats ?? [])
+      for (const paragraph of entry.emptyParagraphs ?? []) {
+        if (paragraph.styleId && styles.get(paragraph.styleId)?.kind !== "paragraph")
+          invalid("An empty continuation paragraph requires its paragraph style.");
+        for (const run of paragraph.runs)
+          if (run.styleId && styles.get(run.styleId)?.kind !== "character")
+            invalid("An empty continuation run requires its character style.");
+        if (
+          paragraph.numbering &&
+          !numberingLevels.get(paragraph.numbering.numberingId)?.has(paragraph.numbering.level)
+        )
+          invalid("An empty continuation paragraph requires its numbering level.");
+      }
+    for (const context of unique(table.styleContexts ?? [], (item) => item.nodeId).values()) {
+      const current = node(context.nodeId);
+      if (!(current.attributes.class ?? "").split(/\s+/).includes(context.cssClass))
+        invalid("A table style context must bind its source CSS class.");
+      let owner = current;
+      while (owner.tagName !== "table" && owner.parentNodeId) owner = node(owner.parentNodeId);
+      if (owner.nodeId !== table.nodeId)
+        invalid("A table style context must belong to its table.");
+      if (
+        (context.kind === "table" && current.nodeId !== table.nodeId) ||
+        (context.kind === "row" && current.tagName !== "tr") ||
+        (context.kind === "cell" && !["td", "th"].includes(current.tagName)) ||
+        (context.kind === "paragraph" && !/^p$|^h[1-6]$/.test(current.tagName))
+      )
+        invalid("A table style context has an inconsistent source kind.");
+    }
+  }
+}
 
 /** Validate native semantic references against the same HTML source, never an XML copy. */
 export function validateWord(
   metadata: WordDocumentMetadata,
   annotations: readonly Annotation[],
-  html: ParsedHtml,
+  html: WordValidationIndex,
   assets: readonly AssetDescriptor[] = [],
 ): void {
   const word = metadata.word;
@@ -17,15 +83,6 @@ export function validateWord(
     const result = html.peekNode(id);
     if (!result) invalid("A Word semantic reference targets a missing node.");
     return result;
-  };
-  const unique = <T>(values: readonly T[], key: (item: T) => string): Map<string, T> => {
-    const map = new Map<string, T>();
-    for (const item of values) {
-      const id = key(item);
-      if (map.has(id)) invalid("Word semantic identities must be unique.");
-      map.set(id, item);
-    }
-    return map;
   };
   if (word) {
     const assetsByPath = new Map(assets.map((asset) => [asset.path, asset]));
@@ -810,54 +867,7 @@ export function validateWord(
         if (style && !styles.has(style)) invalid("A previous revision style is missing.");
       }
     }
-    for (const tab of tabs.values()) {
-      if (!["p", "h1", "h2", "h3", "h4", "h5", "h6"].includes(node(tab.paragraphNodeId).tagName))
-        invalid("Tab stops require a paragraph.");
-      unique(tab.stops, (stop) => String(stop.position));
-    }
-    for (const table of unique(word.tables, (item) => item.nodeId).values()) {
-      if (node(table.nodeId).tagName !== "table") invalid("A table grid requires a table node.");
-      const rowCount = node(table.nodeId).childNodeIds.flatMap((id) =>
-        node(id).tagName === "tr"
-          ? [id]
-          : node(id).childNodeIds.filter((id) => node(id).tagName === "tr"),
-      ).length;
-      for (const entry of unique(
-        table.continuationFormats ?? [],
-        (entry) => entry.row + "\n" + entry.column,
-      ).values())
-        if (entry.row >= rowCount || entry.column >= table.grid.length)
-          invalid("A continuation format marker exceeds its table grid.");
-      for (const entry of table.continuationFormats ?? [])
-        for (const paragraph of entry.emptyParagraphs ?? []) {
-          if (paragraph.styleId && styles.get(paragraph.styleId)?.kind !== "paragraph")
-            invalid("An empty continuation paragraph requires its paragraph style.");
-          for (const run of paragraph.runs)
-            if (run.styleId && styles.get(run.styleId)?.kind !== "character")
-              invalid("An empty continuation run requires its character style.");
-          if (
-            paragraph.numbering &&
-            !numberingLevels.get(paragraph.numbering.numberingId)?.has(paragraph.numbering.level)
-          )
-            invalid("An empty continuation paragraph requires its numbering level.");
-        }
-      for (const context of unique(table.styleContexts ?? [], (item) => item.nodeId).values()) {
-        const current = node(context.nodeId);
-        if (!(current.attributes.class ?? "").split(/\s+/).includes(context.cssClass))
-          invalid("A table style context must bind its source CSS class.");
-        let owner = current;
-        while (owner.tagName !== "table" && owner.parentNodeId) owner = node(owner.parentNodeId);
-        if (owner.nodeId !== table.nodeId)
-          invalid("A table style context must belong to its table.");
-        if (
-          (context.kind === "table" && current.nodeId !== table.nodeId) ||
-          (context.kind === "row" && current.tagName !== "tr") ||
-          (context.kind === "cell" && !["td", "th"].includes(current.tagName)) ||
-          (context.kind === "paragraph" && !/^p$|^h[1-6]$/.test(current.tagName))
-        )
-          invalid("A table style context has an inconsistent source kind.");
-      }
-    }
+    validateTableRecords(tabs.values(), unique(word.tables, (item) => item.nodeId).values(), node, styles, numberingLevels);
     // Single consolidated pass over all HTML nodes for marker/attribute invariants.
     const markedParagraphs = new Set<string>();
     for (let i = 0; i < allNodeIds.length; i++) {

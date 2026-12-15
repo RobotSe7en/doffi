@@ -1,3 +1,7 @@
+import { createWordChunkStream, DEFAULT_WORD_BLOCKS_PER_CHUNK, type WordChunkModelOptions, type WordDocumentMetadata } from "@doffi/core";
+import { documentPass, scanDocument, sectionProperties, WordImportScratch } from "./docx-stream.js";
+import type { DeferredZipPart } from "./document-zip.js";
+import type { ImportControl } from "./import-control.js";
 import { readEditableWordGrid, wordSectionTableWidth } from "./docx-table-grid.js";
 import { wordRowExceptionProperties, wordRowExceptionCellProperties } from "@doffi/core";
 import { commentControl, wordScope } from "./docx-native-comments.js";
@@ -146,6 +150,8 @@ const blockArrays = ["stories", "hyperlinks", "bookmarks", "fields", "tabs", "re
 
 class Importer {
   private serial = 0;
+  private streamRules?: string[];
+  private streamTargets?: Set<string>;
   private generatedNodes = 0;
   private generatedBytes = 0;
   private readonly textLengths = new WeakMap<Html, number>();
@@ -211,7 +217,7 @@ class Importer {
     this.defaultTab =
       number(
         attr(child(this.settings, "defaultTabStop"), "val"),
-        this.settings ?? opc.read(main),
+        this.settings ?? { part: main, name: "document" },
         720,
       ) / 20;
     this.word.trackChanges = on(child(this.settings, "trackRevisions"));
@@ -307,6 +313,7 @@ class Importer {
       cssClass = "wt-c" + ++this.tableContextSerial;
       this.write(this.tableContextClasses, block, cssClass);
       this.styles.addIndependentRule(("." + cssClass).repeat(5), css);
+      this.streamRules?.push(("." + cssClass).repeat(5) + "{" + block + "}");
     }
     info.styleContexts ??= [];
     info.styleContexts.push({ nodeId: this.id(node), kind, cssClass });
@@ -452,6 +459,7 @@ class Importer {
       if (!comment)
         throw new DocumentError("InvalidDocument", "A comment range refers to a missing comment.");
       this.trackComment(comment);
+      this.streamTargets?.add(this.id(node));
       const previous = comment.ranges[comment.ranges.length - 1];
       const extend = previous?.nodeId === this.id(node) && previous.to === from;
       // Six bytes per UTF-16 unit bounds JSON escaping and UTF-8. The fixed
@@ -607,8 +615,7 @@ class Importer {
     }
     return result;
   }
-  import(directTree: boolean): { model: ContentDocumentModel; report: DocxImportReport } {
-    const source = this.opc.read(this.main);
+  private prepareSource(source: XmlNode) {
     this.native?.bind(source, this.root.attrs);
     if (source.uri !== W || source.name !== "document")
       fail(source, "The main part is not a Word document.");
@@ -624,6 +631,9 @@ class Importer {
         }
       }
     }
+  }
+
+  private prepareParts() {
     const fontTable = this.opc.related(this.main, "fontTable");
     if (fontTable) {
       const table = this.opc.read(fontTable);
@@ -639,6 +649,303 @@ class Importer {
     this.currentStory = "main";
     this.readComments();
     this.readNotes();
+    return mainStory;
+  }
+
+  private closeRanges(source: XmlNode, local?: boolean) {
+    if (
+      this.fieldStack.length ||
+      this.activeComments.size ||
+      this.bookmarkStarts.size ||
+      this.moves.pending
+    )
+      fail(source, "A field, comment range or bookmark is not closed.");
+    try {
+      this.resolveDrawingConnections();
+    } catch (error) {
+      if (local && unsupportedSource(error)) throw new RestartWordImport("connector");
+      throw error;
+    }
+  }
+
+  private metadata() {
+    const metadata: WordDocumentMetadata & { word: WordMetadata } = {
+      ...(this.styles.language ? { locale: this.styles.language } : {}),
+      pageSetup: this.sections[0]?.pageSetup ?? { unit: "pt", width: 612, height: 792, margins: { top: 72, bottom: 72, left: 72, right: 72 } },
+      sections: this.sections,
+      word: this.word,
+    };
+    const core = this.opc.related("", "metadata/core-properties");
+    if (core) {
+      const properties = this.opc.read(core);
+      const DC = "http://purl.org/dc/elements/1.1/";
+      const CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
+      const title = elements(properties, "title", DC)[0];
+      if (title) metadata.title = text(title);
+      const language = elements(properties, "language", DC)[0];
+      if (language && text(language)) metadata.locale = text(language);
+      const docProps: NonNullable<WordMetadata["properties"]> = {};
+      const creator = elements(properties, "creator", DC)[0];
+      if (creator && text(creator)) docProps.creator = text(creator);
+      const subject = elements(properties, "subject", DC)[0];
+      if (subject && text(subject)) docProps.subject = text(subject);
+      const keywords = elements(properties, "keywords", CP)[0];
+      if (keywords && text(keywords)) docProps.keywords = text(keywords);
+      const description = elements(properties, "description", DC)[0];
+      if (description && text(description)) docProps.description = text(description);
+      const category = elements(properties, "category", CP)[0];
+      if (category && text(category)) docProps.category = text(category);
+      if (Object.keys(docProps).length) this.word.properties = docProps;
+    }
+    const appProps = this.opc.related("", "extended-properties");
+    if (appProps) {
+      try {
+        const properties = this.opc.read(appProps);
+        const EP = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
+        const templateNode = elements(properties, "Template", EP)[0];
+        const templateName = templateNode ? text(templateNode).trim() : "";
+        if (templateName && templateName.length <= 256) {
+          this.word.template = { ...this.word.template, name: templateName };
+        }
+      } catch {
+        // Ignore non-standard extended properties cleanly.
+      }
+    }
+    return metadata;
+  }
+
+  private manifest() {
+    const manifest: ContentDocumentManifest = {
+      format: "doffi",
+      formatVersion: 1,
+      documentId: this.documentId,
+      kind: "document",
+      revision: 0,
+      entrypoint: "content.html",
+      styles: ["styles.css"],
+      metadata: "metadata.json",
+      annotations: "annotations.json",
+      assets: this.assets,
+    };
+    return manifest;
+  }
+
+  private stylesheet() {
+    return (
+      '.word-main{white-space:normal}.word-main p,.word-main h1,.word-main h2,.word-main h3,.word-main h4,.word-main h5,.word-main h6{white-space:pre-wrap}.word-main table{border-collapse:collapse}.word-main td{vertical-align:top}.word-main ins{text-decoration:underline;color:#006400}.word-main del{text-decoration:line-through;color:#a00000}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}\n' +
+      this.styles.stylesheet());
+  }
+
+  private scan(part: DeferredZipPart, options: WordChunkModelOptions, control: ImportControl) {
+    return scanDocument(this.opc, part, control, this.styles,
+      options.tableRowsPerChunk ?? options.blocksPerChunk ?? DEFAULT_WORD_BLOCKS_PER_CHUNK);
+  }
+
+  async stream(part: DeferredZipPart, options: WordChunkModelOptions, control: ImportControl,
+    state: { scan?: Awaited<ReturnType<typeof scanDocument>> }) {
+    const { native, opc, word } = this, scratch = new WordImportScratch();
+    const capacity = options.blocksPerChunk ?? DEFAULT_WORD_BLOCKS_PER_CHUNK;
+    const metadata = this.metadata(), manifest = this.manifest();
+    const mainStory = this.prepareParts();
+    // Metadata recovery can retry before any body block is mapped. Preserve
+    // the first scan and its recovered document-level properties across retries.
+    const scan = state.scan ??= await this.scan(part, options, control);
+    const { source } = scan;
+    native?.registerMain(source);
+    this.prepareSource(source);
+    const body = child(source, "body")!;
+    mainStory.attrs.class = "word-main";
+    this.root.children.push(mainStory);
+    if (native && scan.sections.length) {
+      const rollback = this.checkpoint();
+      for (const { properties } of scan.sections) {
+        this.storyReferences(properties);
+        this.storyReferences(child(child(properties, "sectPrChange"), "sectPr"));
+      }
+      rollback();
+    }
+    const fragments = native?.fragmentWriter(this.files, manifest, word, scratch.shard);
+    const output = createWordChunkStream({ manifest, metadata, root: this.root, files: this.files,
+      limits: opc.limits, stylesheet: this.stylesheet(), options: { ...options, assets: scratch.assets }, stage: scratch.stage });
+    // A later reference can change the associated record even after a range
+    // has closed. Threaded comments and auxiliary stories close at EOF.
+    const closing = new Map<number, { id: string; position: number }[]>();
+    let position = 0;
+    const threaded = new Set([...this.comments.values()].map(c => c.parentId));
+    for (const [id, comment] of this.comments) {
+      if (comment.parentId) continue;
+      const last = scan.lastSeen.get(id);
+      if (last !== undefined && !threaded.has(id)) {
+        const entries = closing.get(last) ?? [];
+        entries.push({ id, position });
+        closing.set(last, entries);
+      }
+      position++;
+    }
+    let registered = 0, index = 0, section = this.make("section"), final = false, sinceFlush = 0;
+    const register = () => {
+      while (registered < this.assets.length) {
+        const asset = this.assets[registered++]!;
+        scratch.register(asset, this.files.get(asset.path));
+      }
+    };
+    const beginSection = () => {
+      const properties = scan.sections[this.sections.length]?.properties;
+      output.section(section, !!properties && (!!properties.attrs.size || !!child(properties, "sectPrChange")));
+    };
+    beginSection();
+    const available = () => wordSectionTableWidth(scan.sections[this.sections.length]?.properties,
+      this.sections.at(-1)?.pageSetup);
+    const targets = this.streamTargets = new Set<string>();
+    const rules: string[] = this.streamRules = [];
+    let cssStart = this.styles.css.length, connectionStart = 0;
+    const commit = () => {
+      this.undo = undefined;
+      this.changedComments = undefined;
+      this.styles.commit();
+      register();
+      output.commit([...this.styles.css.slice(cssStart), ...rules].join("\n"),
+        this.drawingConnections.slice(connectionStart).map(item => item.nodeId));
+      connectionStart = this.drawingConnections.length;
+      cssStart = this.styles.css.length;
+      rules.length = 0;
+    };
+    const release = (boundary: boolean) => {
+      targets.clear();
+      for (const { id, position } of closing.get(index) ?? []) {
+        const state = this.comments.get(id)!;
+        if (!state.ranges.length && !state.point) continue;
+        const item = { ...word };
+        const [annotation] = wordCommentAnnotations(new Map([[id, state]]), item, this.documentId);
+        output.comment(annotation!, position, item.comments![0]!);
+      }
+      if ((++sinceFlush < capacity && !boundary) || this.fieldStack.length || this.bookmarkStarts.size ||
+          this.moves.pending || this.pendingNoteCustomMark) return;
+      fragments?.flush();
+      register();
+      output.drain();
+      sinceFlush = 0;
+    };
+    const map = (item: XmlNode) => {
+      // Recovery replaces a child in its parent. A one-item window gives the
+      // mapper the same parent and sibling ordinal without retaining the body.
+      body.content.push(item);
+      native?.startBlock(body, item);
+      let blocks: Html[], next: Html | undefined;
+      for (;;) {
+        const rollback = native && this.checkpoint();
+        const current = body.content[0] as XmlNode;
+        try {
+          this.tableAvailable = available();
+          blocks = [];
+          for (const part of this.compat(body, [current])) {
+            const properties = sectionProperties(part);
+            if (part.name !== "sectPr" || part.uri !== W) blocks.push(...this.blocks([part]));
+            if (properties) {
+              this.sections.push(this.section(properties, section));
+              if (part === properties) final = true;
+              else next = this.make("section");
+            }
+          }
+          break;
+        } catch (error) {
+          if (!rollback || !unsupportedSource(error)) throw error;
+          rollback();
+          rules.length = 0;
+          targets.clear();
+          if (!native!.recoverBlock(current, error)) throw error;
+        }
+      }
+      native?.endBlock();
+      fragments?.capture(body.content[0] as XmlNode);
+      body.content.length = 0;
+      commit();
+      for (const block of blocks) output.append(block, targets);
+      if (next) {
+        section = next;
+        beginSection();
+      }
+      release(!!next);
+    };
+    let active: XmlNode | undefined, parentBody: XmlNode | undefined, document: XmlNode | undefined;
+    let reader: ReturnType<Importer["tableReader"]> | undefined;
+    let table: ReturnType<typeof output.table> | undefined;
+    const row = (node: XmlNode) => {
+      if (!reader) {
+        const summary = scan.tables.get(index)!;
+        this.tableAvailable = available();
+        native?.startBlock(body, active!);
+        reader = this.tableReader(active!, summary.rows, summary.grid.finish(this.tableAvailable));
+        this.native?.bind(active!, reader.table.attrs);
+        native?.endBlock();
+        fragments?.capture(active!);
+        commit();
+        table = output.table(reader.table, summary.rows);
+      }
+      native?.startBlock(active!, node);
+      const html = reader.append(node, table!.rowspan);
+      native?.endBlock();
+      fragments?.capture(node);
+      commit();
+      table!.append(html, targets);
+      targets.clear();
+    };
+    await documentPass(opc, part, control, "content", {
+      open(node, parent) {
+        if (!parent) document = node;
+        else if (parent === document && node.uri === W && node.name === "body") parentBody = node;
+        else if (parent === parentBody) {
+          if (final) fail(node, "Body content follows final section properties.");
+          if (scan.tables.has(index)) active = node;
+        }
+      },
+      complete: (node, parent) => {
+        if (active && parent === active && node.uri === W && node.name === "tr") {
+          try { row(node); }
+          catch (error) {
+            if (native && unsupportedSource(error)) throw new RestartWordImport("table row");
+            throw error;
+          }
+          return false;
+        }
+        if (!parentBody || parent !== parentBody) return true;
+        if (node === active) {
+          try {
+            check(node, ["tblPr", "tblGrid", "tr"]);
+            reader!.finish();
+            table!.done();
+            commit();
+            release(true);
+          } catch (error) {
+            if (native && unsupportedSource(error)) throw new RestartWordImport("table");
+            throw error;
+          }
+          active = reader = table = undefined;
+        } else map(node);
+        index++;
+        return false;
+      },
+      drain: scratch.drain,
+    });
+    if (!final) this.sections.push(this.section(undefined, section));
+    this.closeRanges(source, !!native);
+    metadata.pageSetup = this.sections[0]!.pageSetup!;
+    const annotations = wordCommentAnnotations(this.comments, word, this.documentId);
+    fragments?.flush();
+    fragments?.finish();
+    register();
+    const result = output.finish(this.auxiliary, annotations, this.stylesheet(), scratch.lengths);
+    await scratch.drain();
+    const preserved = (word.nativeContent?.fragments ?? []).map(({ nativeId, nodeId, kind, label }) =>
+      Object.freeze({ nativeId, ...(nodeId ? { nodeId } : {}), kind, label }));
+    const report = Object.freeze({ documentId: this.documentId, preserved: Object.freeze(preserved) });
+    return { ...result, report, files: this.files, scratch };
+  }
+
+  import(directTree: boolean): { model: ContentDocumentModel; report: DocxImportReport } {
+    const source = this.opc.read(this.main);
+    this.prepareSource(source);
+    const mainStory = this.prepareParts();
     const body = child(source, "body");
     if (!body) fail(source, "A Word body is missing.");
     let section = this.make("section");
@@ -736,79 +1043,12 @@ class Importer {
       this.native!.endBlock();
     }
     if (!settings) addSection(undefined);
-    if (
-      this.fieldStack.length ||
-      this.activeComments.size ||
-      this.bookmarkStarts.size ||
-      this.moves.pending
-    )
-      fail(source, "A field, comment range or bookmark is not closed.");
-    try {
-      this.resolveDrawingConnections();
-    } catch (error) {
-      if (local && unsupportedSource(error)) throw new RestartWordImport("connector");
-      throw error;
-    }
+    this.closeRanges(source, local);
     this.root.children.push(mainStory, ...this.auxiliary);
     const annotations = wordCommentAnnotations(this.comments, this.word, this.documentId);
-    const metadata: ContentDocumentMetadata = {
-      ...(this.styles.language ? { locale: this.styles.language } : {}),
-      pageSetup: this.sections[0]!.pageSetup!,
-      sections: this.sections,
-      word: this.word,
-    };
-    const core = this.opc.related("", "metadata/core-properties");
-    if (core) {
-      const properties = this.opc.read(core);
-      const DC = "http://purl.org/dc/elements/1.1/";
-      const CP = "http://schemas.openxmlformats.org/package/2006/metadata/core-properties";
-      const title = elements(properties, "title", DC)[0];
-      if (title) metadata.title = text(title);
-      const language = elements(properties, "language", DC)[0];
-      if (language && text(language)) metadata.locale = text(language);
-      const docProps: NonNullable<WordMetadata["properties"]> = {};
-      const creator = elements(properties, "creator", DC)[0];
-      if (creator && text(creator)) docProps.creator = text(creator);
-      const subject = elements(properties, "subject", DC)[0];
-      if (subject && text(subject)) docProps.subject = text(subject);
-      const keywords = elements(properties, "keywords", CP)[0];
-      if (keywords && text(keywords)) docProps.keywords = text(keywords);
-      const description = elements(properties, "description", DC)[0];
-      if (description && text(description)) docProps.description = text(description);
-      const category = elements(properties, "category", CP)[0];
-      if (category && text(category)) docProps.category = text(category);
-      if (Object.keys(docProps).length) this.word.properties = docProps;
-    }
-    const appProps = this.opc.related("", "extended-properties");
-    if (appProps) {
-      try {
-        const properties = this.opc.read(appProps);
-        const EP = "http://schemas.openxmlformats.org/officeDocument/2006/extended-properties";
-        const templateNode = elements(properties, "Template", EP)[0];
-        const templateName = templateNode ? text(templateNode).trim() : "";
-        if (templateName && templateName.length <= 256) {
-          this.word.template = { ...this.word.template, name: templateName };
-        }
-      } catch {
-        // Ignore non-standard extended properties cleanly.
-      }
-    }
-    const manifest: ContentDocumentManifest = {
-      format: "doffi",
-      formatVersion: 1,
-      documentId: this.documentId,
-      kind: "document",
-      revision: 0,
-      entrypoint: "content.html",
-      styles: ["styles.css"],
-      metadata: "metadata.json",
-      annotations: "annotations.json",
-      assets: this.assets,
-    };
+    const metadata = this.metadata(), manifest = this.manifest();
     this.native?.finish(this.files, manifest, this.word);
-    const css =
-      '.word-main{white-space:normal}.word-main p,.word-main h1,.word-main h2,.word-main h3,.word-main h4,.word-main h5,.word-main h6{white-space:pre-wrap}.word-main table{border-collapse:collapse}.word-main td{vertical-align:top}.word-main ins{text-decoration:underline;color:#006400}.word-main del{text-decoration:line-through;color:#a00000}[data-word-script="eastAsia"]{font-family:var(--word-font-eastAsia,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="hAnsi"]{font-family:var(--word-font-hAnsi,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="cs"]{font-family:var(--word-font-cs,var(--word-font-ascii,var(--word-font-hAnsi,inherit)))}[data-word-script="ascii"]{font-family:var(--word-font-ascii,var(--word-font-hAnsi,inherit))}\n' +
-      this.styles.stylesheet();
+    const css = this.stylesheet();
     mainStory.attrs.class = "word-main";
 
     const model = directTree
@@ -1498,6 +1738,7 @@ class Importer {
         parent.children.push(marker);
         this.trackComment(state);
         state.point = this.id(marker);
+        this.streamTargets?.add(state.point);
         break;
       }
       case "moveFromRangeStart":
@@ -1972,7 +2213,7 @@ class Importer {
     const part = this.opc.related(this.main, "comments");
     if (!part) {
       if (this.opc.related(this.main, "commentsExtended"))
-        fail(this.opc.read(this.main), "Comment status requires a classic comments part.");
+        fail({ part: this.main, name: "document" }, "Comment status requires a classic comments part.");
       readWordCommentExtensions(
         this.opc,
         this.main,
@@ -2116,6 +2357,13 @@ class Importer {
   }
 
   private table(source: XmlNode): Html {
+    const rows = elements(source, "tr");
+    const reader = this.tableReader(source, rows.length);
+    for (const row of rows) reader.append(row);
+    return reader.finish();
+  }
+
+  private tableReader(source: XmlNode, total: number, streamedGrid?: number[]) {
     check(source, ["tblPr", "tblGrid", "tr"]);
     const properties = child(source, "tblPr");
     const styleId = attr(child(properties, "tblStyle"), "val") ?? this.styles.defaultTable;
@@ -2138,15 +2386,15 @@ class Importer {
       ...(styleId ? { "data-word-style": styleId, class: this.styles.styleClass(styleId) } : {}),
     });
     const gridSource = child(source, "tblGrid");
-    const grid = readEditableWordGrid(
+    const grid = streamedGrid ?? readEditableWordGrid(
       source,
       this.styles,
       this.tableAvailable,
       this.opc.limits.maxNodes,
     );
     this.word.tables.push({ nodeId: this.id(table), grid });
-    let previous = new Map<number, { cell: Html; span: number; css: Css }>();
-    const rows = elements(source, "tr");
+    type MergeHead = { nodeId: string; span: number; css: Css; textDirection: string | undefined; rowspan: number; cell?: Html };
+    let previous = new Map<number, MergeHead>();
     let rowIndex = 0;
     const look = child(properties, "tblLook");
     const rawLook = attr(look, "val");
@@ -2176,7 +2424,7 @@ class Importer {
     const rowBand = tableInfo.rowBandSize ?? this.styles.tableSetting(styleId, "rowBandSize") ?? 0;
     const columnBand =
       tableInfo.columnBandSize ?? this.styles.tableSetting(styleId, "columnBandSize") ?? 0;
-    for (const row of rows) {
+    const append = (row: XmlNode, rowspan?: (id: string, count: number) => void) => {
       check(row, ["tblPrEx", "trPr", "tc"]);
       const exceptions = child(row, "tblPrEx");
       const exceptionCss = this.styles.rowException(exceptions);
@@ -2201,7 +2449,7 @@ class Importer {
           : Number(rowExceptionProps["look-mask"]);
       const rowRegions = wordTableRowRegions(
         rowIndex,
-        rows.length,
+        total,
         grid.length,
         rowMask,
         rowBand,
@@ -2241,7 +2489,7 @@ class Importer {
       readWordFormatRevision(this.word, rowProperties, htmlRow, "row", this.styles);
       readWordFormatRevision(this.word, exceptions, htmlRow, "tableException", this.styles);
       this.native?.bind(row, htmlRow.attrs);
-      table.children.push(htmlRow);
+      if (!streamedGrid) table.children.push(htmlRow);
       const before = readWordRowGapCount(rowProperties, "before");
       readWordRowGapCount(rowProperties, "after");
       const gap = (side: "before" | "after", start: number, count: number): Html =>
@@ -2252,7 +2500,7 @@ class Importer {
         });
       if (before) htmlRow.children.push(gap("before", 0, before));
       let column = before;
-      const next = new Map<number, { cell: Html; span: number; css: Css }>();
+      const next = new Map<number, MergeHead>();
       for (const cell of elements(row, "tc")) {
         const props = child(cell, "tcPr");
         if (child(props, "cellIns") && child(props, "cellDel"))
@@ -2289,7 +2537,7 @@ class Importer {
                 JSON.stringify(Object.entries(css).sort(([a], [b]) => a.localeCompare(b))),
               independent =
                 canonical(above.css) !== canonical(cellCss) ||
-                textDirection !== above.cell.attrs["data-word-text-direction"];
+                textDirection !== above.textDirection;
             let cellCssClass: string | undefined;
             if (independent) {
               cellCssClass = "word-continuation-cell-" + this.styles.css.length;
@@ -2319,13 +2567,15 @@ class Importer {
               unsupported(cell, "A vertical merge continuation has independent native properties.");
             throw error;
           }
-          above.cell.attrs.rowspan = String(Number(above.cell.attrs.rowspan ?? 1) + 1);
+          above.rowspan++;
+          if (above.cell) above.cell.attrs.rowspan = String(above.rowspan);
+          else rowspan!(above.nodeId, above.rowspan);
           next.set(column, above);
         } else {
           const regions = wordTableRegions(
             rowIndex,
             column,
-            rows.length,
+            total,
             grid.length,
             span,
             rowMask,
@@ -2339,7 +2589,7 @@ class Importer {
             regions,
           );
           const inner: Css = {};
-          if (tableCss["--word-border-inside-h"] && table.children.length > 1)
+          if (tableCss["--word-border-inside-h"] && rowIndex > 0)
             inner["border-top"] = "var(--word-border-inside-h)";
           if (tableCss["--word-border-inside-v"] && column > 0)
             inner["border-left"] = "var(--word-border-inside-v)";
@@ -2415,111 +2665,110 @@ class Importer {
           }
           this.native?.bind(cell, htmlCell.attrs);
           htmlRow.children.push(htmlCell);
-          if (merge) next.set(column, { cell: htmlCell, span, css: cellCss });
+          if (merge) next.set(column, { nodeId: this.id(htmlCell), span, css: cellCss,
+            textDirection, rowspan: 1, ...(!streamedGrid ? { cell: htmlCell } : {}) });
         }
         column += span;
       }
       if (column < grid.length) htmlRow.children.push(gap("after", column, grid.length - column));
       previous = next;
       rowIndex++;
-    }
-    const gridChange = child(gridSource, "tblGridChange");
-    if (gridChange) {
-      check(gridChange, ["tblGrid"]);
-      const before = child(gridChange, "tblGrid"),
-        id = attr(gridChange, "id");
-      if (!before || id === undefined)
-        fail(gridChange, "A table grid revision requires its original grid and identity.");
-      check(before, ["gridCol"]);
-      const previous = elements(before, "gridCol").map((column) =>
-        measurePoints(attr(column, "w"), column, 20, 0),
-      );
-      if (!previous.length || previous.some((width) => width <= 0))
-        unsupported(gridChange, "An inferred original grid remains native.");
-      const revision: WordMetadata["revisions"][number] = {
-        nodeId: this.id(table),
-        revisionId: this.id(table) + "-format-grid",
-        sourceId: id,
-        kind: "format",
-        property: "tableGrid",
-        before: { grid: previous },
-        ...(attr(gridChange, "author") !== undefined
-          ? { author: attr(gridChange, "author")! }
-          : {}),
-        ...(attr(gridChange, "date") !== undefined ? { date: attr(gridChange, "date")! } : {}),
-      };
-      this.word.revisions.push(revision);
-      if (previous.length !== grid.length)
-        bindWordGridInsertion(this.word, table, revision, gridChange, this.opc.limits.maxNodes);
-    }
-    const currentSpans = new Map(
-      table.children.flatMap((row) =>
-        typeof row === "string"
-          ? []
-          : row.children.flatMap((cell) =>
-              typeof cell === "string"
-                ? []
-                : [[cell.attrs["data-node-id"]!, Number(cell.attrs.colspan ?? 1)] as const],
-            ),
-      ),
-    );
-    for (const revision of this.word.revisions)
-      if (
-        currentSpans.has(revision.nodeId) &&
-        revision.property === "cell" &&
-        revision.before?.attributes &&
-        "colspan" in revision.before.attributes &&
-        !revision.groupId &&
-        currentSpans.get(revision.nodeId) !== Number(revision.before.attributes.colspan ?? 1)
-      )
-        unsupported(
-          source,
-          "A horizontal merge history without a complete native grid inverse remains native.",
-        );
-    const currentRows = new Map(
-      table.children.flatMap((row, index) =>
-        typeof row === "string"
-          ? []
-          : [[row.attrs["data-node-id"]!, child(rows[index], "trPr")] as const],
-      ),
-    );
-    for (const revision of this.word.revisions)
-      if (
-        currentRows.has(revision.nodeId) &&
-        revision.property === "row" &&
-        revision.before?.rowOmissions &&
-        !revision.groupId
-      ) {
-        const properties = currentRows.get(revision.nodeId);
-        if (
-          (["before", "after"] as const).some(
-            (side) =>
-              revision.before!.rowOmissions![side] !== readWordRowGapCount(properties, side),
-          )
-        )
-          unsupported(
-            source,
-            "A row omission history without a complete native grid inverse remains native.",
+      return htmlRow;
+    };
+    const finish = () => {
+      if (!streamedGrid) {
+        const rows = elements(source, "tr");
+        const gridChange = child(gridSource, "tblGridChange");
+        if (gridChange) {
+          check(gridChange, ["tblGrid"]);
+          const before = child(gridChange, "tblGrid"),
+            id = attr(gridChange, "id");
+          if (!before || id === undefined)
+            fail(gridChange, "A table grid revision requires its original grid and identity.");
+          check(before, ["gridCol"]);
+          const previous = elements(before, "gridCol").map((column) =>
+            measurePoints(attr(column, "w"), column, 20, 0),
           );
+          if (!previous.length || previous.some((width) => width <= 0))
+            unsupported(gridChange, "An inferred original grid remains native.");
+          const revision: WordMetadata["revisions"][number] = {
+            nodeId: this.id(table),
+            revisionId: this.id(table) + "-format-grid",
+            sourceId: id,
+            kind: "format",
+            property: "tableGrid",
+            before: { grid: previous },
+            ...(attr(gridChange, "author") !== undefined
+              ? { author: attr(gridChange, "author")! }
+              : {}),
+            ...(attr(gridChange, "date") !== undefined ? { date: attr(gridChange, "date")! } : {}),
+          };
+          this.word.revisions.push(revision);
+          if (previous.length !== grid.length)
+            bindWordGridInsertion(this.word, table, revision, gridChange, this.opc.limits.maxNodes);
+        }
+        const currentSpans = new Map(
+          table.children.flatMap((row) =>
+            typeof row === "string"
+              ? []
+              : row.children.flatMap((cell) =>
+                  typeof cell === "string"
+                    ? []
+                    : [[cell.attrs["data-node-id"]!, Number(cell.attrs.colspan ?? 1)] as const],
+                ),
+          ),
+        );
+        for (const revision of this.word.revisions)
+          if (
+            currentSpans.has(revision.nodeId) &&
+            revision.property === "cell" &&
+            revision.before?.attributes &&
+            "colspan" in revision.before.attributes &&
+            !revision.groupId &&
+            currentSpans.get(revision.nodeId) !== Number(revision.before.attributes.colspan ?? 1)
+          )
+            unsupported(
+              source,
+              "A horizontal merge history without a complete native grid inverse remains native.",
+            );
+        const currentRows = new Map(
+          table.children.flatMap((row, index) =>
+            typeof row === "string"
+              ? []
+              : [[row.attrs["data-node-id"]!, child(rows[index], "trPr")] as const],
+          ),
+        );
+        for (const revision of this.word.revisions)
+          if (
+            currentRows.has(revision.nodeId) &&
+            revision.property === "row" &&
+            revision.before?.rowOmissions &&
+            !revision.groupId
+          ) {
+            const properties = currentRows.get(revision.nodeId);
+            if (
+              (["before", "after"] as const).some(
+                (side) =>
+                  revision.before!.rowOmissions![side] !== readWordRowGapCount(properties, side),
+              )
+            )
+              unsupported(
+                source,
+                "A row omission history without a complete native grid inverse remains native.",
+              );
+          }
       }
-    readWordFormatRevision(this.word, properties, table, "table", this.styles);
-    this.native?.bind(source, table.attrs);
-    return table;
+      readWordFormatRevision(this.word, properties, table, "table", this.styles);
+      this.native?.bind(source, table.attrs);
+      return table;
+    };
+    return { table, append, finish };
   }
 }
 
-/** Internal native boundary. Chunk consumers can use this validated model directly. */
-export function importDocxModel(
-  bytes: Uint8Array,
-  options: DocxImportOptions,
-  directTree = false,
-): { model: ContentDocumentModel; report: DocxImportReport } {
+export function documentMain(opc: OpcPackage, options: DocxImportOptions, directTree: boolean): string {
   if (!options || typeof options.documentId !== "string" || !options.documentId)
-    throw new DocumentError(
-      "InvalidDocument",
-      "DOCX import requires a document identity supplied by its host.",
-    );
-  const opc = openOpc(bytes, options);
+    throw new DocumentError("InvalidDocument", "DOCX import requires a document identity supplied by its host.");
   const main = opc.related("", "officeDocument");
   if (
     !main ||
@@ -2532,9 +2781,48 @@ export function importDocxModel(
     !["preserve", "reject"].includes(options.unsupportedContent)
   )
     throw new DocumentError("InvalidDocument", "Unknown DOCX unsupported-content policy.");
-  try {
-    if (directTree && options.kind !== undefined && options.kind !== "document")
+  if (directTree && options.kind !== undefined && options.kind !== "document")
       throw new DocumentError("UnsupportedFormat", "Document kind does not match the expected format.");
+  return main;
+}
+
+export async function importDocxStream(opc: OpcPackage, main: string, part: DeferredZipPart,
+  options: DocxImportOptions & WordChunkModelOptions, control: ImportControl): Promise<{
+    manifest: import("@doffi/core").ChunkManifest;
+    styles: import("@doffi/core").WordStyles;
+    report: DocxImportReport;
+    files: DocumentPackage;
+    scratch: WordImportScratch;
+  }> {
+  const native = options.unsupportedContent === "reject" ? undefined : new DocxNativeImport(opc, main);
+  const view = native?.initialize() ?? opc;
+  const state: { scan?: Awaited<ReturnType<typeof scanDocument>> } = {};
+  for (;;) {
+    native?.beginAttempt();
+    try {
+      const importer = new Importer(view, main, options.documentId, native);
+      return await importer.stream(part, options, control, state);
+    } catch (error) {
+      if (!native?.recover(error)) throw error;
+    }
+  }
+}
+
+/** Internal native boundary. Chunk consumers can use this validated model directly. */
+export function importDocxModel(
+  bytes: Uint8Array,
+  options: DocxImportOptions,
+  directTree = false,
+  opened?: OpcPackage,
+): { model: ContentDocumentModel; report: DocxImportReport } {
+  if (!options || typeof options.documentId !== "string" || !options.documentId)
+    throw new DocumentError(
+      "InvalidDocument",
+      "DOCX import requires a document identity supplied by its host.",
+    );
+  const opc = opened ?? openOpc(bytes, options);
+  const main = documentMain(opc, options, directTree);
+  try {
     if (options.unsupportedContent === "reject")
       return new Importer(opc, main, options.documentId).import(directTree);
     const attempt = (source: OpcPackage, local: boolean) => {

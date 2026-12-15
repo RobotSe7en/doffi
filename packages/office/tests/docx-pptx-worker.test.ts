@@ -207,3 +207,13 @@ it("indexes linked revisions and multi-chunk comment fragments before releasing 
   const anchor = model.snapshot().annotations[0]!.anchor;
   expect(anchor.kind === "text-set" && anchor.ranges.map(range => range.quote)).toEqual(["第三季度", "完成项目"]);
 });
+
+it("relays DOCX progress without cloning the callback or abort signal", async () => {
+  const worker = launch("docx"), controller = new AbortController(), progress = vi.fn();
+  const store = empty("document");
+  await importDocxInWorker(worker.endpoint, source("docx/03-images.docx"), store, {
+    documentId, streamThresholdBytes: 1, signal: controller.signal, onProgress: progress,
+  });
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "content" }));
+  await worker.closed();
+});

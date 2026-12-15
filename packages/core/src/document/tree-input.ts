@@ -61,7 +61,7 @@ export function byteSize(value: string, encoding: Encoding = "raw"): number {
 }
 
 /** Count compact input and two-space canonical JSON in one pass, without producing either. */
-export function normalizeJsonSizes(value: unknown): [number, number] {
+export function normalizeJsonSizes(value: unknown, depth = 0): [number, number] {
   let compact = 0, extra = 1; // final newline
   function visit(item: unknown, depth: number): void {
     if (typeof item === "string") compact += 2 + byteSize(item, "json");
@@ -87,16 +87,30 @@ export function normalizeJsonSizes(value: unknown): [number, number] {
       if (count) extra += 1 + 2 * depth;
     }
   }
-  visit(value, 0);
+  visit(value, depth);
   return [compact, compact + extra];
 }
 
 /** Reproduce the native mapper's HTML shell and the parser's implicit table
  * bodies and adjacent text coalescing. Validation runs on this private tree. */
 export function nativeTree(input: ContentTreeInput, limits: DocumentReadLimits): { tree: Tree.Document; raw: number; normalized: number } {
+  const { append, sizes } = nativeTreeWriter(limits);
   const tree = dom.createDocument(), metadata = input.metadata as { locale?: string; title?: string };
   dom.setDocumentType(tree, "html", "", "");
-  let count = 2, raw = 15, normalized = 15;
+  if (typeof input.root === "string") invalid("Invalid HTML node.");
+  const head: ContentTreeNode[] = [{ tag: "meta", attrs: { charset: "utf-8" }, children: [] }];
+  if (input.manifest.kind === "presentation" && metadata.title)
+    head.push({ tag: "title", attrs: {}, children: [metadata.title] });
+  for (const href of input.manifest.styles) head.push({ tag: "link", attrs: { rel: "stylesheet", href }, children: [] });
+  append(tree, { tag: "html", attrs: metadata.locale ? { lang: metadata.locale } : {}, children: [
+    { tag: "head", attrs: {}, children: head }, { tag: "body", attrs: {}, children: [input.root] },
+  ] }, 1);
+  return { tree, raw: 15 + sizes.raw, normalized: 15 + sizes.normalized };
+}
+
+export function nativeTreeWriter(limits: DocumentReadLimits) {
+  const sizes = { raw: 0, normalized: 0 };
+  let count = 0;
   function append(parent: Tree.ParentNode, node: ContentTreeNode, depth: number, implied = false): Tree.Element {
     if (!node || typeof node !== "object" || Array.isArray(node) || typeof node.tag !== "string" ||
         !node.attrs || typeof node.attrs !== "object" || Array.isArray(node.attrs) || !Array.isArray(node.children))
@@ -107,23 +121,23 @@ export function nativeTree(input: ContentTreeInput, limits: DocumentReadLimits):
     const empty = tag === "img" || tag === "br" || tag === "meta" || tag === "link";
     if (empty && children.length) invalid("Void HTML elements cannot have children.");
     const size = empty ? tag.length + 2 : tag.length * 2 + 5;
-    if (!implied) raw += size;
-    normalized += size;
+    if (!implied) sizes.raw += size;
+    sizes.normalized += size;
     const element = dom.createElement(tag, html.NS.HTML, []);
     dom.appendChild(parent, element);
     for (const name in attrs) if (Object.hasOwn(attrs, name)) {
       const value = attrs[name]!;
       if (typeof value !== "string") invalid("Invalid HTML attribute.");
-      raw += name.length + 4 + byteSize(value, "html");
-      normalized += name.length + 4 + byteSize(value, "attribute");
+      sizes.raw += name.length + 4 + byteSize(value, "html");
+      sizes.normalized += name.length + 4 + byteSize(value, "attribute");
       element.attrs.push({ name, value });
     }
     let body: Tree.Element | undefined;
     for (const child of children) {
       if (typeof child === "string") {
         if (!child) continue;
-        raw += byteSize(child, "html");
-        normalized += byteSize(child, "text");
+        sizes.raw += byteSize(child, "html");
+        sizes.normalized += byteSize(child, "text");
         const target = body ?? element;
         if (target.childNodes.at(-1)?.nodeName !== "#text") checkLimit(++count, limits.maxNodes, "maxNodes", "HTML");
         dom.insertText(target, child);
@@ -139,13 +153,5 @@ export function nativeTree(input: ContentTreeInput, limits: DocumentReadLimits):
     }
     return element;
   }
-  if (typeof input.root === "string") invalid("Invalid HTML node.");
-  const head: ContentTreeNode[] = [{ tag: "meta", attrs: { charset: "utf-8" }, children: [] }];
-  if (input.manifest.kind === "presentation" && metadata.title)
-    head.push({ tag: "title", attrs: {}, children: [metadata.title] });
-  for (const href of input.manifest.styles) head.push({ tag: "link", attrs: { rel: "stylesheet", href }, children: [] });
-  append(tree, { tag: "html", attrs: metadata.locale ? { lang: metadata.locale } : {}, children: [
-    { tag: "head", attrs: {}, children: head }, { tag: "body", attrs: {}, children: [input.root] },
-  ] }, 1);
-  return { tree, raw, normalized };
+  return { append, sizes };
 }

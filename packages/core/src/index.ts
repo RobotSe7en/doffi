@@ -306,3 +306,9 @@ export { createTreeAssetDescriptor } from "./document/tree-input.js";
 export type { ContentTreeInput, ContentTreeNode } from "./document/tree-input.js";
 export { walkContentDocumentTree } from "./document/model-source.js";
 export type { ContentTreeVisitor } from "./document/model-source.js";
+
+export { validateAssetFormat } from "./document/assets.js";
+export { normalizeCss, type CssBudget } from "./document/css.js";
+export { validateWord } from "./document/word.js";
+export { validateAnnotations } from "./document/annotations.js";
+export type { WordValidationIndex } from "./document/html.js";
