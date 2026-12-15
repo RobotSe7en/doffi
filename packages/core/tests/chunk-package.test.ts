@@ -13,6 +13,55 @@ function manifest(): ChunkManifest { return { formatVersion: 2, documentId: "tes
 function op(seq = 1, text = "文😀\ud800"): OpEnvelope { return { opId: { actor: "a", seq }, clock: seq, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "text-insert", left: null, right: null, text } }; }
 function snapshot(): KernelChunkSnapshot { return { formatVersion: 3, chunkId: "one", operations: [op()], versionVector: { a: 4 } }; }
 
+describe("bounded shared binary string references", () => {
+  it("shares keys and values deterministically, preserving isolated UTF-16 units and null prototypes", () => {
+    const first = [{ ab: "ab" }, { ab: "ab" }];
+    expect([...encodeKernelValue(first)]).toEqual([6, 2, 9, 1, 0, 2, 97, 98, 8, 0, 9, 1, 1, 8, 0]);
+    const text = ["\ud800x", "x\udc00", "\ud800x", "x\udc00", "a", "a", "", "ab"];
+    const wire = encodeKernelValue({ text, ab: first });
+    expect(wire).toEqual(encodeKernelValue({ ab: first, text }));
+    const decoded = decodeKernelValue(wire);
+    expect(Object.getPrototypeOf(decoded)).toBeNull();
+    expect(decoded).toEqual({ text, ab: first });
+    // Literal keys in a tag 7 object never contribute a dictionary slot.
+    expect(decodeKernelValue(new Uint8Array([6, 2, 7, 1, 2, 97, 98, 5, 2, 99, 100, 8, 0]))).toEqual([{ ab: "cd" }, "cd"]);
+    expect(decodeKernelValue(new Uint8Array([6, 4, 5, 2, 97, 98, 5, 2, 97, 98, 5, 2, 99, 100, 8, 1]))).toEqual(["ab", "ab", "cd", "cd"]);
+  });
+  it("stops adding slots at 65,536 and still resolves earlier and boundary-length strings", () => {
+    const a = "a".repeat(256), b = "b".repeat(257);
+    const strings = [a, b, ...Array.from({ length: 65_535 }, (_, i) => "v" + i), "extra", "extra", a, "v65534"];
+    const encoded = encodeKernelValue(strings);
+    expect([...encoded.slice(-13)]).toEqual([5, 5, 101, 120, 116, 114, 97, 8, 0, 8, 255, 255, 3]);
+    expect(decodeKernelValue(encoded)).toEqual(strings);
+  });
+  it("rejects out-of-range references, duplicate pooled keys, truncated literals and incomplete references", () => {
+    for (const bytes of [[8, 0], [9, 1, 1, 0], [6, 2, 5, 2, 97, 98, 8, 1],
+      [9, 2, 0, 2, 97, 98, 0, 1, 0], [9, 1, 0, 2, 97], [8, 128], [9, 1, 128]]) {
+      expect(() => decodeKernelValue(new Uint8Array(bytes))).toThrowError(expect.objectContaining({ code: "InvalidDocument" }));
+    }
+  });
+  it("charges each literal or reference exactly once on either side, including repeated keys", () => {
+    const large = "z".repeat(200), limit = expect.objectContaining({ code: "ResourceLimitExceeded" });
+    for (const value of [Array(10).fill(large), Array.from({ length: 10 }, () => ({ [large]: 0 }))]) {
+      const encoded = encodeKernelValue(value, { maxBytes: 2000 });
+      expect(encoded.length).toBeLessThan(300);
+      expect(decodeKernelValue(encoded, { maxBytes: 2000 })).toEqual(value);
+      expect(() => encodeKernelValue(value, { maxBytes: 1999 })).toThrowError(limit);
+      expect(() => decodeKernelValue(encoded, { maxBytes: 1999 })).toThrowError(limit);
+    }
+  });
+  it("shares expansion and value budgets across appended frames with independent dictionaries", () => {
+    const operation: OpEnvelope = { ...op(), payload: { kind: "map-set", nodeId: "p", key: "label", value: Array(10).fill("x".repeat(200)) } };
+    const frame = encodeOpLogFrame([operation]), joined = new Uint8Array([...frame, ...frame]);
+    expect(joined.length).toBeLessThan(3000);
+    expect(decodeOpLogFrame(frame, { maxBytes: 3000 })).toEqual([operation]);
+    expect(decodeOpLogFrame(joined)).toEqual([operation, operation]);
+    expect(() => decodeOpLogFrame(joined, { maxBytes: 3000 })).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+    const empty = encodeOpLogFrame([]);
+    expect(() => decodeOpLogFrame(new Uint8Array([...empty, ...empty]), { maxValues: 1 })).toThrowError(expect.objectContaining({ code: "ResourceLimitExceeded" }));
+  });
+});
+
 describe("formatVersion 2 chunk package", () => {
   it("round trips strict manifests, UTF-16 snapshots, appended op frames and compact run checkpoints", () => {
     expect(decodeChunkManifest(encodeChunkManifest(manifest()))).toEqual(manifest());
@@ -191,10 +240,12 @@ describe("S05 checkpoint high-water recovery", () => {
     expect(history.vector().a).toBe(21);
     expect(frames.map(bytes => decodeSyncFrame(bytes))).toEqual([{ kind: "chunkSnapshot", snapshot: compacted }]);
   });
-  it("explicitly requests resynchronization when a valid durable snapshot exceeds 32 MiB", async () => {
+  it.each(["literal", "references"])("explicitly requests resynchronization when a valid durable snapshot exceeds 32 MiB via %s", async mode => {
     const store = new InMemoryChunkStore(manifest()), builder = createInitialChunkSnapshotBuilder({ actorId: "a", chunkId: "one" });
-    builder.setProperty("n", "large", "x".repeat(32 * 1024 * 1024));
-    await store.commitChunkSnapshot("one", encodeChunkSnapshot(builder.build()), 0);
+    builder.setProperty("n", "large", mode === "literal" ? "x".repeat(32 * 1024 * 1024) : Array(131072).fill("x".repeat(256)));
+    const bytes = encodeChunkSnapshot(builder.build());
+    if (mode === "references") expect(bytes.length).toBeLessThan(300_000);
+    await store.commitChunkSnapshot("one", bytes, 0);
     const frames: Uint8Array[] = [];
     await respondToStateVector({ store, history: new BoundedSyncHistory(), peer: {}, importPrefix: "presentation-import:", unflushed: new Set(),
       loadedSnapshot: () => undefined, send: bytes => frames.push(bytes) });

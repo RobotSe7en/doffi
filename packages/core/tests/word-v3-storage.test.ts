@@ -28,6 +28,17 @@ async function settle(...sessions: WordKernelSession[]) {
 }
 
 describe("Word v3 initial snapshots and compact directories", () => {
+  it("resolves the first section owner and all descendant IDs before streaming any snapshots", () => {
+    const files = new Map(createWordDocument({ documentId: "stream" }));
+    const body = Array.from({ length: 8 }, (_, i) => `<p data-node-id="p${i}"><span data-node-id="run${i}">text</span></p>`).join("");
+    files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, body)));
+    const source = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }, true);
+    const word = source.styles.word;
+    expect(wordNodeChunk(word, word.chunks[7]!.ownerNodeId)).toBe("s0.c0");
+    for (let i = 0; i < 8; i++) expect(wordNodeChunk(word, "run" + i)).toBe("s0.c" + i);
+    expect([...source.snapshots].map(s => s.chunkId)).toEqual(word.chunks.map(chunk => chunk.chunkId));
+    expect(wordNodeChunk(word, "run7")).toBe("s0.c7");
+  });
   it("coalesces duplicate numeric and literal IDs in a bucket and accepts Map owners", () => {
     const owners = { p2: "a", p1: "a", p01: "a", caption: "a" };
     const bucket = wordChunkNodeBucket([...Object.keys(owners), ...Object.keys(owners)]);

@@ -133,6 +133,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     const value = { nodeId: link.nodeId, target: link.target, from, to, index };
     if (link.endNodeId) linkRanges.push(value); else linkContainers.set(link.nodeId, value);
   }
+  subtreeEnds.clear();
   linkRanges.sort((a, b) => a.from - b.from || b.to - a.to || a.index - b.index);
   const linkPrefixEnds: number[] = []; let furthestLinkEnd = 0;
   for (const range of linkRanges) { furthestLinkEnd = Math.max(furthestLinkEnd, range.to); linkPrefixEnds.push(furthestLinkEnd); }
@@ -150,7 +151,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     }
     return selected;
   };
-  const descriptors: WordChunkDescriptor[] = [], nodeChunks: Record<string, string> = Object.create(null) as Record<string, string>, owners = new Map<string, string[]>(), work = new Map<string, Tree.Element[]>();
+  const descriptors: WordChunkDescriptor[] = [], nodeChunks = new Map<string, string>(), owners = new Map<string, string[]>(), work = new Map<string, Tree.Element[]>();
   const numbers: Record<string, number[]> = Object.create(null) as Record<string, number[]>, numbering = new Map((metadata.word?.numbering ?? []).map(n => [n.numberingId, n])), styleLinks = new Map<string, {
     numberingId: string;
     level: number;
@@ -186,7 +187,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     const seqStart = { ...sequence }; sequenceEffects = Object.create(null); numberingEffects=Object.create(null);
     const descriptor: WordChunkDescriptor = { chunkId, rootNodeId: `word-chunk-${chunkId}`, ownerNodeId, topNodeIds: roots.map(root => id(root) ?? ""), mayHaveTables: roots.some(containsTable), storyIds, numberingStart: snapshotNumbers(), numberingEffects, ...(Object.keys(seqStart).length ? { seqStart } : {}), seqEffects: sequenceEffects, ...(sectionIndex === undefined ? {} : { sectionIndex }), ...(tableRows ? { tableRows } : {}) };
     descriptors.push(descriptor);
-    nodeChunks[ownerNodeId] ??= chunkId;
+    if (!nodeChunks.has(ownerNodeId)) nodeChunks.set(ownerNodeId, chunkId);
     work.set(chunkId, roots);
     const chunks = owners.get(ownerNodeId) ?? [];
     chunks.push(chunkId);
@@ -274,7 +275,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       const sourceId = id(node), story = sourceId && storyRoots.get(sourceId);
       if (!inline && story && story !== descriptor.chunkId) return;
       const nodeId = sourceId ?? (inline ? undefined : `${descriptor.chunkId}.anonymous.${serial++}`);
-      if (nodeId) nodeChunks[nodeId] = descriptor.chunkId;
+      if (nodeId) nodeChunks.set(nodeId, descriptor.chunkId);
       const paragraph = !inline && paragraphTags.has(node.tagName);
       if (paragraph) {
         const level = /^h[1-6]$/.test(node.tagName) ? Number(node.tagName[1]) : attrs(node)["data-word-outline-level"] ? Number(attrs(node)["data-word-outline-level"]) + 1 : 0;
@@ -525,14 +526,14 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     while (source) {
       const nodeId = id(source);
       if (nodeId) {
-        chunkId ??= nodeChunks[nodeId];
+        chunkId ??= nodeChunks.get(nodeId);
         if (storyRoots.has(nodeId)) { storyRootId = nodeId; break; }
         if (nodeId !== drawing.nodeId && attrs(source)["data-word-drawing"]) parentId ??= nodeId;
       }
       source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined;
     }
     if (chunkId) {
-      nodeChunks[drawing.nodeId] = chunkId;
+      nodeChunks.set(drawing.nodeId, chunkId);
       drawingDirectory.push(drawingEntry(drawing, chunkId, parentId, storyRootId));
     }
   }
@@ -548,7 +549,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
         const nodeId = nativeId(value), commentId = (value as {
           annotationId?: string;
         }).annotationId, annotation = commentId ? sourceAnnotations.get(commentId) : undefined;
-        const target = nodeId ? nodeChunks[nodeId] : annotation && "nodeId" in annotation.anchor ? nodeChunks[annotation.anchor.nodeId] : undefined;
+        const target = nodeId ? nodeChunks.get(nodeId) : annotation && "nodeId" in annotation.anchor ? nodeChunks.get(annotation.anchor.nodeId) : undefined;
         if (target) {
           const list = records.get(target) ?? [];
           list.push({ field, index, value: wordValue(value) });
@@ -562,7 +563,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     if (metadata.word?.nativeContent) {
       const fragments = metadata.word.nativeContent.fragments, remaining = [] as unknown[];
       for (const [index, fragment] of fragments.entries()) {
-        const chunkId = fragment.nodeId ? nodeChunks[fragment.nodeId] : undefined;
+        const chunkId = fragment.nodeId ? nodeChunks.get(fragment.nodeId) : undefined;
         if (!chunkId) {
           remaining.push(fragment);
           continue;
@@ -587,7 +588,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     }
   const componentChunks = new Map<number, Set<string>>();
   for (const [index, revision] of revisions.entries()) {
-    const root = component(index), chunks = componentChunks.get(root) ?? new Set<string>(), chunkId = nodeChunks[revision.nodeId];
+    const root = component(index), chunks = componentChunks.get(root) ?? new Set<string>(), chunkId = nodeChunks.get(revision.nodeId);
     if (chunkId)
       chunks.add(chunkId);
     componentChunks.set(root, chunks);
@@ -601,7 +602,7 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
   for (const annotation of snapshot.annotations) {
     const sourceRanges = annotation.anchor.kind === "text" ? [annotation.anchor] : annotation.anchor.kind === "text-set" ? annotation.anchor.ranges : [], groups = new Map<string, (typeof sourceRanges)[number][]>();
     for (const range of sourceRanges) {
-      const chunkId = nodeChunks[range.nodeId];
+      const chunkId = nodeChunks.get(range.nodeId);
       if (!chunkId)
         continue;
       const group = groups.get(chunkId) ?? [];
@@ -609,8 +610,10 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
       groups.set(chunkId, group);
     }
     const nodeId = "nodeId" in annotation.anchor ? annotation.anchor.nodeId : "nodeIds" in annotation.anchor ? annotation.anchor.nodeIds[0] : undefined;
-    if (!groups.size && nodeId && nodeChunks[nodeId])
-      groups.set(nodeChunks[nodeId]!, []);
+    if (!groups.size && nodeId) {
+      const owner = nodeChunks.get(nodeId);
+      if (owner) groups.set(owner, []);
+    }
     for (const [chunkId, ranges] of groups) {
       annotationChunks[annotation.annotationId] ??= chunkId;
       (annotationFragments[annotation.annotationId] ??= []).push(chunkId);
@@ -620,21 +623,22 @@ export function createWordChunkPlan(model: ContentDocumentModel, options: WordCh
     }
   }
   const bookmarkTargets: NonNullable<WordSharedData["bookmarkTargets"]> = Object.fromEntries((metadata.word?.bookmarks ?? []).flatMap(bookmark => {
-    const chunkId = nodeChunks[bookmark.startNodeId], descriptor = descriptors.find(d => d.chunkId === chunkId); if (!descriptor) return [];
+    const chunkId = nodeChunks.get(bookmark.startNodeId), descriptor = descriptors.find(d => d.chunkId === chunkId); if (!descriptor) return [];
     let source = nodes.get(bookmark.startNodeId), blockNodeId: string | undefined;
     while (source) { const nodeId = id(source); if (nodeId && descriptor.topNodeIds.includes(nodeId)) { blockNodeId = nodeId; break; } source = source.parentNode && element(source.parentNode) ? source.parentNode : undefined; }
     return blockNodeId ? [[bookmark.name, { startNodeId: bookmark.startNodeId, blockNodeId, chunkId: descriptor.chunkId }]] : [];
   }));
   const noteTargets = (metadata.word?.noteReferences??[]).flatMap(ref=>{
-    const chunkId = nodeChunks[ref.nodeId]; return chunkId ? [{...ref,chunkId}]:[];
+    const chunkId = nodeChunks.get(ref.nodeId); return chunkId ? [{...ref,chunkId}]:[];
   });
-  const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks[field.nodeId]));
-  const directoryOwners = new Set((metadata.word?.fields ?? []).filter(field => isWordDirectoryField(field.instruction)).map(field => nodeChunks[field.nodeId]));
+  const directoryChunks = new Set((metadata.word?.fields ?? []).filter(field => /^\s*(XE|TA)\s/i.test(field.instruction)).map(field => nodeChunks.get(field.nodeId)));
+  const directoryOwners = new Set((metadata.word?.fields ?? []).filter(field => isWordDirectoryField(field.instruction)).map(field => nodeChunks.get(field.nodeId)));
   const chunks = descriptors.map(descriptor => ({
     ...descriptor, hasDirectoryEntries: directoryChunks.has(descriptor.chunkId),
     ...(directoryOwners.has(descriptor.chunkId) ? { hasDirectoryFields: true } : {}),
   }));
   const word: Omit<WordSharedData, "nodeChunks"> = { metadata: sharedMetadata, shell, chunks, nodeChunkIndex: createWordNodeChunkIndex(nodeChunks), drawingDirectory, ...(noteTargets.length ? {noteTargets}:{}), ...(Object.keys(bookmarkTargets).length ? { bookmarkTargets } : {}), assets: options.assets ?? {}, stylePaths: snapshot.styles.map(s => s.path), revisionChunks, annotationChunks, annotationFragments, blocksPerChunk };
+  nodeChunks.clear();
   const themeCss = snapshot.styles.map((style, index) => `/*doffi-style:${index}*/\n${style.css}`).join("\n"), styles = setWordStyles({ colors: {}, fonts: {}, styles: {}, numbering: {} }, themeCss, word);
   function* generateSnapshots(): Generator<KernelChunkSnapshot> {
     // The private clone is no longer needed for global lookups. Retain the

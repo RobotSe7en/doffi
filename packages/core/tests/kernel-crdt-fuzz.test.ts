@@ -313,6 +313,7 @@ describe("stable four-CRDT checkpoints", () => {
   it.each([false, true])("prunes covered marks across a skeleton only after irreversible erasure (protected %s)", protectedText => {
     const k = createDocumentKernel({ actorId: "seed" });
     k.insertText("c", 0, "ABC");
+    expect(k.text("c").intervalState(id(3), id(1))).toBe("erased");
     local(k, { ...mark, end: id(3) });
     const deletion = k.deleteText("c", 1, 2);
     if (deletion.payload.kind !== "text-delete") throw Error();
@@ -323,16 +324,18 @@ describe("stable four-CRDT checkpoints", () => {
     expect(runs.some(run => run.compacted && run.text === "")).toBe(!protectedText);
     expect(k.text("c").intervalState(id(3), id(1))).toBe("erased");
     expect(k.text("c").intervalState(id(1), id(3))).toBe(protectedText ? "mixed" : "live");
-    // The two visible selections supersede all live formatting while leaving
-    // the recoverable interior character's previous formatting untouched.
-    if (protectedText) {
-      for (const seq of [1, 3]) local(k, { ...mark, start: id(seq), end: id(seq), value: false });
-    } else local(k, { ...mark, end: id(3), value: false });
+    const beforeOverride = k.exportChunk("c");
+    local(k, { ...mark, end: id(3), value: false });
     compact();
     const saved = k.exportChunk("c");
     expect(saved.stateCheckpoint!.marks!.some(row => row[8] === true)).toBe(protectedText);
     if (protectedText) {
-      const reopened = load("restore", saved);
+      // A full A..C write would also cover B upon restore. Overwrite only
+      // the two live selections to check B's own preserved formatting.
+      const visible = load("visible", beforeOverride);
+      for (const seq of [1, 3]) local(visible, { ...mark, start: id(seq), end: id(seq), value: false });
+      visible.compact({ confirmedVector: visible.versionVector(), protectedSpans });
+      const reopened = load("restore", visible.exportChunk("c"));
       local(reopened, { kind: "text-restore", deletion: deletion.opId, spans: deletion.payload.spans });
       expect(reopened.projectChunk("c").marks).toContainEqual({ key: "bold", from: 1, to: 2, value: true });
     }
