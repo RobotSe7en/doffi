@@ -60,13 +60,20 @@ function merge(target: XmlNode, source: XmlNode): void {
 }
 /** Reattach residual native data to the just-compiled current source. */
 export function restoreDocxNative(
-  model: ContentDocumentModel,
+  model: Pick<ContentDocumentModel, "snapshot">,
   generated: ReadonlyMap<string, Uint8Array>,
   limits: DocumentReadLimits,
   commentBindings: readonly NativeCommentBinding[] = [],
   unexportedNativeRevisionIds: string[] = [],
   sourceFilesInput?: Pick<ReadonlyMap<string, Uint8Array>, "get">,
   preParsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>,
+  stream?: {
+    readonly occupied?: { files: number; bytes: number; nodes: number };
+    readonly reserved?: { drawing: ReadonlySet<string>; word: ReadonlyMap<string, ReadonlySet<string>> };
+    readonly mini?: (root: XmlNode) => void;
+    readonly inspect?: (root: XmlNode) => void;
+    readonly shards?: Map<string, Record<string, string>>;
+  },
 ): ReadonlyMap<string, Uint8Array> {
   const snapshot = model.snapshot(),
     metadata = snapshot.metadata,
@@ -79,14 +86,14 @@ export function restoreDocxNative(
   if (word?.compatibilityMode !== undefined) mappedCompatibility.add("compatibilityMode");
   if (!native) return generated;
   const files = new Map(generated),
-    sourceFiles = sourceFilesInput ?? sourceAssets(model);
-  const budget = { nodes: 0 },
+    sourceFiles = sourceFilesInput ?? sourceAssets(model as ContentDocumentModel);
+  const budget = { nodes: stream?.occupied?.nodes ?? 0 },
     parsed = new Map<string, XmlNode>(),
     dirtyParts = new Set<string>();
   const read = (bytes: Uint8Array, path: string): XmlNode => xml(bytes, path, limits, budget);
   const fragmentAssets = new Map<string, XmlNode>();
   const fragmentEntries = new Map<string, Map<string, XmlNode>>();
-  const jsonFragments = new Map<string, Record<string, string>>();
+  const jsonFragments = stream?.shards ?? new Map<string, Record<string, string>>();
   const readFragment = (fragment: (typeof native.fragments)[number]): XmlNode => {
     if (fragment.fragmentFormat === "json") {
       let entries = jsonFragments.get(fragment.assetPath);
@@ -470,7 +477,7 @@ export function restoreDocxNative(
   const drawingIdentities = new NativeDrawingIdentities(
     native,
     parsed.values(),
-    word!.revisions.map((_, i) => String(i)),
+    word!.revisions.map((_, i) => String(i)), stream?.reserved,
   );
   const customXmlPartsByKey = new Map<string, (typeof native.parts)[number][]>();
   const customXmlPropsByPart = new Map<string, (typeof native.parts)[number]>();
@@ -527,6 +534,7 @@ export function restoreDocxNative(
       content: node.content.map((item) => (typeof item === "string" ? item : copy(item))),
     });
     let root = copy(readFragment(fragment));
+    stream?.inspect?.(root);
     const mapping = relationMaps.get(fragment.sourcePart);
     if (fragment.rangeBoundaries) {
       let at = 0;
@@ -1197,7 +1205,8 @@ export function restoreDocxNative(
   }
   drawingIdentities.rewrite(parsed.values());
   for (const [path, root] of parsed) {
-    if (dirtyParts.has(path)) {
+    if (stream?.mini) stream.mini(root);
+    else if (dirtyParts.has(path)) {
       files.set(path, encodeUtf8(declaration + serializeXml(root)));
     }
   }
@@ -1266,7 +1275,7 @@ export function restoreDocxNative(
       });
     files.set("[Content_Types].xml", encodeUtf8(declaration + serializeXml(types, undefined, CT)));
   }
-  let total = 0;
+  let total = stream?.occupied?.bytes ?? 0;
   for (const bytes of files.values()) {
     total += bytes.length;
     if (bytes.length > limits.maxFileBytes)
@@ -1275,7 +1284,7 @@ export function restoreDocxNative(
         "A preserved Office part exceeds its byte budget.",
       );
   }
-  if (files.size > limits.maxFiles || total > limits.maxPackageBytes)
+  if (files.size + (stream?.occupied?.files ?? 0) > limits.maxFiles || total > limits.maxPackageBytes)
     throw new DocumentError(
       "ResourceLimitExceeded",
       "Preserved Office output exceeds its package budget.",

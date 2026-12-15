@@ -11,6 +11,7 @@ const WPS = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape",
   PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const WP14 = "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing";
 export interface WordDrawingWriteContext {
+  readonly suppressIdentity?: boolean;
   readonly word: DeepReadonly<WordMetadata>;
   readonly tree: SourceTree;
   css(node: SourceElement): Css;
@@ -32,7 +33,7 @@ export function writeWordDrawing(
   ): string =>
     empty(tag, attrs).replace(
       "/>",
-      (context.word.nativeContent
+      (!context.suppressIdentity && context.word.nativeContent
         ? ' xmlns:dn="urn:doffi:transient:native" dn:identity="' +
           escapeXml(node.attrs["data-node-id"]!) +
           '"'

@@ -312,3 +312,12 @@ export { normalizeCss, type CssBudget } from "./document/css.js";
 export { validateWord } from "./document/word.js";
 export { validateAnnotations } from "./document/annotations.js";
 export type { WordValidationIndex } from "./document/html.js";
+
+// Internal primitives shared by the incremental Word package boundary.
+export { readLimits } from "./document/validation.js";
+export { validateManifest } from "./document/manifest.js";
+export { resolveReference } from "./document/package.js";
+export { validateHtmlAttribute, bodyTags, structuralTags } from "./document/html.js";
+export { byteSize, normalizeJsonSizes } from "./document/tree-input.js";
+export type { WordLocalRecords, WordStreamValidation } from "./document/word.js";
+export { WordMetadataSchema, WordNativeContentSchema } from "./contracts/word.js";

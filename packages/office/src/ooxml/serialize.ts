@@ -8,6 +8,8 @@ const TRANSIENT_URI = "urn:doffi:transient:native";
 const qnamePrefixPattern = /[A-Za-z_][\w.-]*(?=:)/g;
 
 export interface SerializeXmlOptions {
+  /** Prefix bindings already in scope on the enclosing streamed element. */
+  readonly inheritedNamespaces?: ReadonlyMap<string, string>;
   /** Omit inherited xmlns:* aliases not referenced by any element, attribute, or QName/MC value in the subtree. */
   readonly pruneUnusedNamespaces?: boolean;
 }
@@ -84,6 +86,14 @@ export function serializeXml(
     }
   };
   reserve(root);
+  const rootScope = new Map(options?.inheritedNamespaces);
+  for (const [p, uri] of rootScope) {
+    reserved.add(p);
+    if (p && !prefixes.has(uri) && (!bindings.has(p) || (bindings.get(p)!.size === 1 && bindings.get(p)!.has(uri)))) {
+      prefixes.set(uri, p);
+      usedPrefixNames.add(p);
+    }
+  }
 
   let serial = 0;
   const prefix = (uri: string): string => {
@@ -97,7 +107,7 @@ export function serializeXml(
       if (candidates) {
         for (let i = 0; i < candidates.length; i++) {
           const candidate = candidates[i]!;
-          if (candidate !== "xml" && bindings.get(candidate)?.size === 1) {
+          if (candidate !== "xml" && !rootScope.has(candidate) && bindings.get(candidate)?.size === 1) {
             value = candidate;
             break;
           }
@@ -138,7 +148,6 @@ export function serializeXml(
   collect(root);
 
   const out: string[] = [];
-  const rootScope = new Map<string, string>();
   const write = (
     node: XmlNode,
     top: boolean,
@@ -160,7 +169,7 @@ export function serializeXml(
     if (top) {
       const s = ensureScope();
       for (const [uri, p] of prefixes) {
-        if (uri !== XML) {
+        if (uri !== XML && scope.get(p) !== uri) {
           out.push(" xmlns:", p, '="', escapeXml(uri), '"');
           s.set(p, uri);
         }

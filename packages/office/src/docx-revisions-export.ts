@@ -256,9 +256,10 @@ export class ExportWordRevisions {
       entry.owner,
     );
   }
+  chunkTables: WordMetadata["tables"] = [];
   private directTableProperties(node: SourceElement): Css {
     const owned = new Set(
-        this.word?.tables.flatMap(
+        [...this.word?.tables ?? [], ...this.chunkTables].flatMap(
           (table) => table.styleContexts?.map((context) => context.cssClass) ?? [],
         ) ?? [],
       ),

@@ -284,85 +284,158 @@ function reserveNodeIds(node: WordNodeView, ids: Set<string>): void {
   for (const run of node.runs ?? []) { for (const path of run.path) reserveSourceIds(path, ids); if (run.embed) reserveSourceIds(run.embed.source, ids); }
   for (const child of node.children) reserveNodeIds(child, ids);
 }
-export function wordSourceHtml(source: WordSourceNode, resolve: (chunkIds: readonly string[], nodeId?: string) => string, cacheIdentity?: string, reservedIds?: Set<string>): string {
-  if (source.kind === "text") return escapeHtml(source.text);
-  if (source.kind === "chunks") return resolve(source.chunkIds, source.nodeId);
-  const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveSourceIds(source, ids);
-  const allocate = (candidate: string): string => { let id = candidate, suffix = 0; while (ids.has(id)) id = candidate + "-" + ++suffix; ids.add(id); return id; };
-  // Native cache identities are temporary and never replace permanent ItemIds.
-  // Reserve all document IDs at the assembly boundary before assigning them.
-  const cache = cacheIdentity ?? ((source.attributes.class ?? "").split(/\s+/).includes("sdk-field-lines") ? source.attributes["data-node-id"] + "-v3cache" : undefined);
-  const attributes: Record<string, string> = { ...source.attributes, ...(cache && !source.attributes["data-node-id"] ? { "data-node-id": allocate(cache) } : {}) };
-  if (cache) {
-    if ((attributes.class ?? "").split(/\s+/).includes("sdk-field-lines")) {
-      if (attributes.style) attributes.style = attributes.style.replace(/(?:^|;)\s*width\s*:\s*100%\s*(?=;|$)/gi, "");
-    } else delete attributes.style;
-    if (!attributes.style) delete attributes.style;
-  }
-  const element = { ...source, attributes };
-  return open(element) + (voidTags.has(source.tagName) ? "" : source.children.map((child, index) => wordSourceHtml(child, resolve, cache ? cache + "." + index : undefined, ids) + (child.kind === "element" && (child.attributes.class ?? "").split(/\s+/).includes("sdk-field-line") && index + 1 < source.children.length ? `<br data-node-id="${escapeHtml(allocate(cache + ".break" + index))}">` : "")).join("") + `</${source.tagName}>`);
+type WordHyperlinkSink = (nodeId: string, target: string) => void;
+type Attributes = Readonly<Record<string, string>>;
+/** @internal Both native and HTML output consume these balanced source events. */
+export interface WordSourceVisitor {
+  enter(tag: string, attributes: Attributes): void;
+  leave(tag: string): void;
+  text(text: string): void;
+  chunks(ids: readonly string[], nodeId?: string): void;
+}
+export interface WordProjectionOptions {
+  readonly allocated: Set<string>;
+  readonly baseReservedIds?: Pick<ReadonlySet<string>, "has">;
+  readonly clearedMarkers?: ReadonlySet<string>;
+  readonly links?: WordHyperlinkSink;
+  readonly aliases?: (original: string, alias: string) => void;
+}
+export function checkWordString(value: string): void {
+  if (typeof value !== "string" || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u.test(value))
+    throw new DocumentError("InvalidDocument", "Native Word strings must be well-formed XML text.");
+}
+function effective(attributes: Attributes, options: WordProjectionOptions): Attributes {
+  if (attributes["data-word-link"] === undefined || !options.clearedMarkers?.has(attributes["data-node-id"]!)) return attributes;
+  const copy = { ...attributes };
+  delete copy["data-word-link"];
+  return copy;
+}
+function enter(visitor: WordSourceVisitor, tag: string, attrs: Attributes): void {
+  for (const key in attrs) checkWordString(attrs[key]!);
+  visitor.enter(tag, attrs);
+}
+function allocate(candidate: string, options: WordProjectionOptions, alias = false): string {
+  let id = candidate, suffix = 0;
+  while (options.allocated.has(id) || options.baseReservedIds?.has(id))
+    id = alias ? id + "_" : candidate + "-" + ++suffix;
+  options.allocated.add(id);
+  return id;
 }
 
-type WordHyperlinkSink = (nodeId: string, target: string) => void;
-function markHtml(run: WordInlineRun, content: string, identity: string, ids: Set<string>, links?: WordHyperlinkSink): string {
-  const marks = run.marks, target = marks.hyperlink !== undefined ? marks.hyperlink : run.sourceMarks?.hyperlink;
-  let any = false;
-  for (const _ in marks) { any = true; break; }
-  if (!any && typeof target !== "string") return content;
-  const css = wordMarkCssEntries(marks, run.sourceMarks, run.text, run.path).map(([key, value]) => key + ":" + value);
-  // The paragraph mark is a structural empty span directly owned by P/H.
-  // Formatting belongs on that span; wrapping it (especially in a link) would
-  // produce an invalid persisted source on native reopen.
-  if (run.embed?.kind === "paragraph-mark") {
-    const source = run.embed.source, style = [source.attributes.style, ...css].filter(Boolean).join(";");
-    return open({ tagName: source.tagName, attributes: { ...source.attributes, ...(style ? { style } : {}) } }) + `</${source.tagName}>`;
+export function walkWordSource(source: WordSourceNode, visitor: WordSourceVisitor, options: WordProjectionOptions, cacheIdentity?: string): void {
+  if (source.kind === "text") { checkWordString(source.text); return visitor.text(source.text); }
+  if (source.kind === "chunks") return visitor.chunks(source.chunkIds, source.nodeId);
+  const lines = (source.attributes.class ?? "").split(/\s+/).includes("sdk-field-lines");
+  const cache = cacheIdentity ?? (lines ? source.attributes["data-node-id"] + "-v3cache" : undefined);
+  let attrs = effective(source.attributes, options);
+  if (cache) {
+    const copy = { ...attrs };
+    if (copy["data-node-id"] === undefined) copy["data-node-id"] = allocate(cache, options);
+    if (lines && copy.style) copy.style = copy.style.replace(/(?:^|;)\s*width\s*:\s*100%\s*(?=;|$)/gi, "");
+    if (!lines || !copy.style) delete copy.style;
+    attrs = copy;
   }
-  const allocate = (candidate: string): string => {
-    let nodeId = candidate, suffix = 0;
-    while (ids.has(nodeId)) nodeId = candidate + "-" + ++suffix;
-    ids.add(nodeId); return nodeId;
-  };
-  let html = css.length ? `<span data-node-id="${escapeHtml(allocate(identity))}" style="${escapeHtml(css.join(";"))}">${content}</span>` : content;
+  enter(visitor, source.tagName, attrs);
+  if (!voidTags.has(source.tagName)) source.children.forEach((child, index) => {
+    walkWordSource(child, visitor, options, cache ? cache + "." + index : undefined);
+    if (child.kind === "element" && (child.attributes.class ?? "").split(/\s+/).includes("sdk-field-line") && index + 1 < source.children.length) {
+      enter(visitor, "br", { "data-node-id": allocate(cache + ".break" + index, options) });
+      visitor.leave("br");
+    }
+  });
+  visitor.leave(source.tagName);
+}
+
+function walkRun(run: WordInlineRun, identity: string, visitor: WordSourceVisitor, options: WordProjectionOptions): void {
+  const { marks, embed } = run, target = marks.hyperlink !== undefined ? marks.hyperlink : run.sourceMarks?.hyperlink;
+  let marked = typeof target === "string";
+  for (const _ in marks) { marked = true; break; }
+  if (embed && !marked) return walkWordSource(embed.source, visitor, options);
+  // Allocate cache IDs before the enclosing CSS/link spans, exactly as when
+  // rendering the embed argument to markHtml. Only one embed is buffered.
+  const events: (() => void)[] = [];
+  if (embed) walkWordSource(embed.source, {
+    enter: (tag, attrs) => events.push(() => visitor.enter(tag, attrs)),
+    leave: tag => events.push(() => visitor.leave(tag)),
+    text: text => events.push(() => visitor.text(text)),
+    chunks: (ids, id) => events.push(() => visitor.chunks(ids, id)),
+  }, options);
+  const css = marked ? wordMarkCssEntries(marks, run.sourceMarks, run.text, run.path).map(([key, value]) => key + ":" + value) : [];
+  if (embed?.kind === "paragraph-mark") {
+    const source = embed.source, style = [source.attributes.style, ...css].filter(Boolean).join(";");
+    enter(visitor, source.tagName, { ...effective(source.attributes, options), ...(style ? { style } : {}) });
+    return visitor.leave(source.tagName);
+  }
+  const styleId = css.length ? allocate(identity, options) : undefined;
   if (typeof target === "string") {
-    const nodeId = allocate(identity + "-link");
-    // Persist inert source HTML; the native hyperlink lives in Word metadata.
-    html = `<span data-node-id="${escapeHtml(nodeId)}">${html}</span>`;
-    links?.(nodeId, target);
+    const id = allocate(identity + "-link", options);
+    options.links?.(id, target);
+    enter(visitor, "span", { "data-node-id": id });
   }
-  return html;
+  if (styleId) enter(visitor, "span", { "data-node-id": styleId, style: css.join(";") });
+  if (embed) for (const emit of events) emit();
+  else { checkWordString(run.text); visitor.text(run.text); }
+  if (styleId) visitor.leave("span");
+  if (typeof target === "string") visitor.leave("span");
 }
 const pathKey = (node: WordSourceElement): string => node.tagName + "\u0000" + JSON.stringify(node.attributes);
-export function wordNodeHtml(node: WordNodeView, resolve: (chunkIds: readonly string[], nodeId?: string) => string = () => "", reservedIds?: Set<string>, links?: WordHyperlinkSink, aliases?: (original:string,alias:string)=>void): string {
-  const ids = reservedIds ?? new Set<string>(); if (!reservedIds) reserveNodeIds(node, ids);
+
+export function walkWordNode(node: WordNodeView, visitor: WordSourceVisitor, options: WordProjectionOptions): void {
   if (node.properties.opaque)
-    return wordSourceHtml(node.properties.opaque as unknown as WordSourceElement, resolve, undefined, ids);
-  let body = "";
-  const resetDecoration = node.runs ? wordHasDecorationOverride(node.runs) : false;
-  if(resetDecoration)node={...node,attributes:{...node.attributes,style:[node.attributes.style,"text-decoration:none;text-decoration-line:none"].filter(Boolean).join(";")}};
+    return walkWordSource(node.properties.opaque as unknown as WordSourceElement, visitor, options);
+  const reset = node.runs ? wordHasDecorationOverride(node.runs) : false;
+  const attrs = effective(node.attributes, options);
+  enter(visitor, node.tagName, reset ? { ...attrs, style: [attrs.style, "text-decoration:none;text-decoration-line:none"].filter(Boolean).join(";") } : attrs);
   if (node.runs) {
     let path: readonly WordSourceElement[] = [];
-    const seenPathIds = new Set<string>();
-    for (const originalRun of node.runs) {
-      const run = wordDecorationRun(originalRun, resetDecoration);
+    const seen = new Set<string>();
+    for (const original of node.runs) {
+      const run = wordDecorationRun(original, reset);
+      const next = options.clearedMarkers?.size ? run.path.map(p => ({ ...p, attributes: effective(p.attributes, options) })) : run.path;
       let shared = 0;
-      while (shared < path.length && shared < run.path.length && pathKey(path[shared]!) === pathKey(run.path[shared]!))
-        shared++;
-      for (let i = path.length - 1; i >= shared; i--)
-        body += `</${path[i]!.tagName}>`;
-      for (let i = shared; i < run.path.length; i++)
-        { const source=run.path[i]!, id=source.attributes["data-node-id"];let current=source;
-          if(id&&seenPathIds.has(id)){let alias=id+"-v3-path-"+run.from+"-"+i;while(ids.has(alias))alias+="_";ids.add(alias);current={...source,attributes:{...source.attributes,"data-node-id":alias}};if(source.attributes["data-word-revision"])aliases?.(id,alias);}
-          if(id)seenPathIds.add(id);body += open(current);
+      while (shared < path.length && shared < next.length && pathKey(path[shared]!) === pathKey(next[shared]!)) shared++;
+      for (let i = path.length - 1; i >= shared; i--) visitor.leave(path[i]!.tagName);
+      for (let i = shared; i < next.length; i++) {
+        const source = next[i]!, id = source.attributes["data-node-id"];
+        let attributes = source.attributes;
+        if (id && seen.has(id)) {
+          const alias = allocate(id + "-v3-path-" + run.from + "-" + i, options, true);
+          attributes = { ...attributes, "data-node-id": alias };
+          if (attributes["data-word-revision"]) options.aliases?.(id, alias);
         }
-      body += markHtml(run, run.embed ? wordSourceHtml(run.embed.source, resolve, undefined, ids) : escapeHtml(run.text), `${node.nodeId}-v3-${run.from}`, ids, links);
-      path = run.path;
+        if (id) seen.add(id);
+        enter(visitor, source.tagName, attributes);
+      }
+      walkRun(run, node.nodeId + "-v3-" + run.from, visitor, options);
+      path = next;
     }
-    for (let i = path.length - 1; i >= 0; i--)
-      body += `</${path[i]!.tagName}>`;
+    for (let i = path.length - 1; i >= 0; i--) visitor.leave(path[i]!.tagName);
+  } else if (!voidTags.has(node.tagName)) {
+    for (const child of node.children) walkWordNode(child, visitor, options);
   }
-  else
-    body = node.children.map(child => wordNodeHtml(child, resolve, ids, links, aliases)).join("");
-  return open(node) + (voidTags.has(node.tagName) ? "" : body + `</${node.tagName}>`);
+  visitor.leave(node.tagName);
+}
+
+type Resolve = (chunkIds: readonly string[], nodeId?: string) => string;
+function render(resolve: Resolve, walk: (visitor: WordSourceVisitor) => void): string {
+  let result = "";
+  walk({
+    enter(tagName, attributes) { result += open({ tagName, attributes }); },
+    leave(tag) { if (!voidTags.has(tag)) result += "</" + tag + ">"; },
+    text(text) { result += escapeHtml(text); },
+    chunks(ids, id) { result += resolve(ids, id); },
+  });
+  return result;
+}
+export function wordSourceHtml(source: WordSourceNode, resolve: Resolve, cacheIdentity?: string, reservedIds?: Set<string>): string {
+  const allocated = reservedIds ?? new Set<string>();
+  if (!reservedIds) reserveSourceIds(source, allocated);
+  return render(resolve, visitor => walkWordSource(source, visitor, { allocated }, cacheIdentity));
+}
+export function wordNodeHtml(node: WordNodeView, resolve: Resolve = () => "", reservedIds?: Set<string>, links?: WordHyperlinkSink, aliases?: (original: string, alias: string) => void, clearedMarkers?: ReadonlySet<string>): string {
+  const allocated = reservedIds ?? new Set<string>();
+  if (!reservedIds) reserveNodeIds(node, allocated);
+  return render(resolve, visitor => walkWordNode(node, visitor, { allocated, ...(links && { links }), ...(aliases && { aliases }), ...(clearedMarkers && { clearedMarkers }) }));
 }
 export function wordChunkHtml(view: WordChunkView, resolve?: (chunkIds: readonly string[], nodeId?: string) => string, reservedIds?: Set<string>, links?: WordHyperlinkSink): string {
   const ids = reservedIds ?? new Set<string>(); if (!reservedIds) for (const block of view.blocks) reserveNodeIds(block, ids);

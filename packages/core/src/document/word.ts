@@ -71,12 +71,21 @@ export function validateTableRecords(tabs: Iterable<Word["tabs"][number]>, table
   }
 }
 
+export type WordLocalRecords = Pick<Word, "tables" | "tabs" | "controls" | "equations" | "conditionalFormats" | "noteReferences">;
+export type WordBlockValidator = (local: WordLocalRecords, html: WordValidationIndex, ids: readonly string[]) => void;
+/** The sparse cross-block index and each released block share note ownership and definition maps. */
+export interface WordStreamValidation {
+  readonly residentIds: readonly string[];
+  validateBlock?: WordBlockValidator;
+}
+
 /** Validate native semantic references against the same HTML source, never an XML copy. */
 export function validateWord(
   metadata: WordDocumentMetadata,
   annotations: readonly Annotation[],
   html: WordValidationIndex,
   assets: readonly AssetDescriptor[] = [],
+  stream?: WordStreamValidation,
 ): void {
   const word = metadata.word;
   const node = (id: string) => {
@@ -400,37 +409,7 @@ export function validateWord(
               invalid("Native chart relationships must remain within their declared graph.");
         }
       }
-    const controls = unique(word.controls ?? [], (control) => control.nodeId);
-    for (const control of controls.values()) {
-      const source = node(control.nodeId);
-      if (
-        source.attributes["data-word-content-control"] !== control.kind ||
-        source.tagName !== (control.level === "block" ? "div" : "span")
-      )
-        invalid("A content control requires its matching source wrapper.");
-      for (const value of [control.checkedSymbol, control.uncheckedSymbol])
-        if (value !== undefined && (value === 0 || (value >= 0xd800 && value <= 0xdfff)))
-          invalid("A checkbox symbol must be a valid BMP character.");
-      if (control.fullDate !== undefined && !Number.isFinite(Date.parse(control.fullDate)))
-        invalid("The content control date is invalid.");
-    }
-    const equations = unique(word.equations ?? [], (equation) => equation.nodeId);
-    for (const equation of equations.values()) {
-      if (
-        node(equation.nodeId).attributes["data-word-equation"] !== "true" ||
-        html.getNode(equation.nodeId)!.text !== "\ufffc"
-      )
-        invalid("An equation requires its typed atomic source.");
-      validateWordMath(equation);
-      if (
-        equation.nodes.find((node) => node.mathId === equation.rootMathId)?.kind ===
-          "equationGroup" &&
-        equation.display !== "block"
-      )
-        invalid("An equation group requires a display math paragraph.");
-    }
     const notes = unique(word.notes ?? [], (item) => item.noteId),
-      references = unique(word.noteReferences ?? [], (item) => item.nodeId),
       noteOwners = new Set<string>();
     if (
       (word.footnoteOptions?.position &&
@@ -448,23 +427,6 @@ export function validateWord(
       if (stories.get(note.storyId)?.kind !== note.kind)
         invalid("A note requires its own matching Word story.");
     const main = word.stories.find((story) => story.kind === "main")!;
-    for (const reference of references.values()) {
-      const note = notes.get(reference.noteId),
-        source = node(reference.nodeId);
-      if (
-        !note ||
-        (note.type ?? "normal") !== "normal" ||
-        noteOwners.has(note.noteId) ||
-        source.attributes["data-word-note-reference"] !== note.kind ||
-        html.getNode(reference.nodeId)!.text !== "\ufffc"
-      )
-        invalid(
-          "A note reference requires one matching atomic marker and independently owned note.",
-        );
-      noteOwners.add(note.noteId);
-      if (storyOf(reference.nodeId) !== main.rootNodeId)
-        invalid("A note reference must belong to the main story.");
-    }
     const transforms = drawings.size
       ? wordDrawingTransforms(word, { getNode: (id) => html.getNode(id) })
       : undefined;
@@ -615,9 +577,6 @@ export function validateWord(
         }
       }
     }
-    for (const format of unique(word.conditionalFormats ?? [], (item) => item.nodeId).values())
-      if (!/^p$|^h[1-6]$|^tr$|^td$|^th$/.test(node(format.nodeId).tagName))
-        invalid("Conditional format markers require a paragraph, row or cell.");
     const styles = unique(word.styles, (item) => item.styleId);
     unique(
       word.styles.filter((style) => style.default),
@@ -677,7 +636,6 @@ export function validateWord(
         .map((revision) => revision.nodeId),
     );
     unique(word.revisions, (item) => item.nodeId + "\n" + item.kind + "\n" + (item.property ?? ""));
-    const tabs = unique(word.tabs, (item) => item.paragraphNodeId);
     const bookmarks = unique(word.bookmarks, (item) => item.bookmarkId);
     unique(word.bookmarks, (item) => item.name);
     if (bookmarks.size) {
@@ -867,103 +825,159 @@ export function validateWord(
         if (style && !styles.has(style)) invalid("A previous revision style is missing.");
       }
     }
-    validateTableRecords(tabs.values(), unique(word.tables, (item) => item.nodeId).values(), node, styles, numberingLevels);
-    // Single consolidated pass over all HTML nodes for marker/attribute invariants.
-    const markedParagraphs = new Set<string>();
-    for (let i = 0; i < allNodeIds.length; i++) {
-      const id = allNodeIds[i]!;
-      const current = node(id);
-      const attrs = current.attributes;
-      const tag = current.tagName;
-      const nativeId = attrs["data-word-native-object"];
-      if (nativeId && nativeObjectsByNodeId.get(id) !== nativeId)
-        invalid("A native object marker requires its matching typed descriptor.");
-      const reset = attrs["data-word-reset-text"];
-      if (reset !== undefined && (reset !== "true" || tag !== "span"))
-        invalid("A Word text reset requires its inline source span.");
-      const currentFmt = attrs["data-word-current-format"];
-      if (currentFmt !== undefined && (currentFmt !== "true" || tag !== "span"))
-        invalid("A current Word run format requires its inline source span.");
-      const overlay = attrs["data-word-run-overlay"];
-      if (overlay !== undefined && (overlay !== "true" || (tag !== "span" && tag !== "ins" && tag !== "del")))
-        invalid("A Word run overlay requires its inline source span or revision.");
-      const paragraphMark = attrs["data-word-paragraph-mark"];
-      if (paragraphMark !== undefined) {
-        const parent = current.parentNodeId ? node(current.parentNodeId) : undefined;
+    const validateLocal: WordBlockValidator = (local, html, allNodeIds) => {
+      const node = (id: string) => html.peekNode(id) ?? invalid("A Word semantic reference targets a missing node.");
+      const references = unique(local.noteReferences ?? [], (item) => item.nodeId);
+      const tabs = unique(local.tabs, (item) => item.paragraphNodeId);
+      const controls = unique(local.controls ?? [], (control) => control.nodeId);
+      for (const control of controls.values()) {
+        const source = node(control.nodeId);
         if (
-          paragraphMark !== "true" ||
-          tag !== "span" ||
-          current.childNodeIds.length ||
-          html.getNode(id)!.text ||
-          !parent ||
-          !/^p$|^h[1-6]$/.test(parent.tagName) ||
-          markedParagraphs.has(parent.nodeId)
+          source.attributes["data-word-content-control"] !== control.kind ||
+          source.tagName !== (control.level === "block" ? "div" : "span")
         )
-          invalid("A paragraph mark requires one empty source span in its paragraph.");
-        markedParagraphs.add(parent.nodeId);
+          invalid("A content control requires its matching source wrapper.");
+        for (const value of [control.checkedSymbol, control.uncheckedSymbol])
+          if (value !== undefined && (value === 0 || (value >= 0xd800 && value <= 0xdfff)))
+            invalid("A checkbox symbol must be a valid BMP character.");
+        if (control.fullDate !== undefined && !Number.isFinite(Date.parse(control.fullDate)))
+          invalid("The content control date is invalid.");
       }
-      const controlKind = attrs["data-word-content-control"];
-      if (controlKind && controlKind !== "toc" && !controls.has(id))
-        invalid("A content control marker requires its typed definition.");
-      if (attrs["data-word-equation"] && !equations.has(id))
-        invalid("An equation marker requires its math definition.");
-      if (attrs["data-word-note-reference"] && !references.has(id))
-        invalid("A note marker requires typed reference metadata.");
-      const sepMarker = attrs["data-word-note-separator"];
-      if (sepMarker && sepMarker !== "separator" && sepMarker !== "continuationSeparator")
-        invalid("The note separator marker is invalid.");
-      if (attrs["data-word-drawing"] && !drawings.has(id))
-        invalid("A drawing marker requires typed drawing metadata.");
-      if (
-        attrs["data-word-outline-level"] !== undefined &&
-        (!/^p$|^h[1-6]$/.test(tag) || !/^([0-9])$/.test(attrs["data-word-outline-level"]!))
-      )
-        invalid("A paragraph outline level must be 0 through 9.");
-      if (
-        attrs["data-word-grid-gap"] !== undefined &&
-        ((attrs["data-word-grid-gap"] !== "before" && attrs["data-word-grid-gap"] !== "after") ||
-          tag !== "td" ||
-          current.childNodeIds.length ||
-          html.getNode(id)!.text)
-      )
-        invalid("A table grid omission requires its empty source cell region.");
-      for (const side of ["before", "after"]) {
-        const prefix = "data-word-" + side + "-width-",
-          present = attrs[prefix + "present"],
-          value = attrs[prefix + "value"],
-          type = attrs[prefix + "type"];
-        if (present !== undefined || value !== undefined || type !== undefined) {
+      const equations = unique(local.equations ?? [], (equation) => equation.nodeId);
+      for (const equation of equations.values()) {
+        if (
+          node(equation.nodeId).attributes["data-word-equation"] !== "true" ||
+          html.getNode(equation.nodeId)!.text !== "\ufffc"
+        )
+          invalid("An equation requires its typed atomic source.");
+        validateWordMath(equation);
+        if (
+          equation.nodes.find((node) => node.mathId === equation.rootMathId)?.kind ===
+            "equationGroup" &&
+          equation.display !== "block"
+        )
+          invalid("An equation group requires a display math paragraph.");
+      }
+      for (const reference of references.values()) {
+        const note = notes.get(reference.noteId),
+          source = node(reference.nodeId);
+        if (
+          !note ||
+          (note.type ?? "normal") !== "normal" ||
+          noteOwners.has(note.noteId) ||
+          source.attributes["data-word-note-reference"] !== note.kind ||
+          html.getNode(reference.nodeId)!.text !== "\ufffc"
+        )
+          invalid(
+            "A note reference requires one matching atomic marker and independently owned note.",
+          );
+        noteOwners.add(note.noteId);
+        if ((stream ? html.textScope(reference.nodeId, 0, 1) : storyOf(reference.nodeId)) !== main.rootNodeId)
+          invalid("A note reference must belong to the main story.");
+      }
+      for (const format of unique(local.conditionalFormats ?? [], (item) => item.nodeId).values())
+        if (!/^p$|^h[1-6]$|^tr$|^td$|^th$/.test(node(format.nodeId).tagName))
+          invalid("Conditional format markers require a paragraph, row or cell.");
+      validateTableRecords(tabs.values(), unique(local.tables, (item) => item.nodeId).values(), node, styles, numberingLevels);
+      // Single consolidated pass over all HTML nodes for marker/attribute invariants.
+      const markedParagraphs = new Set<string>();
+      for (let i = 0; i < allNodeIds.length; i++) {
+        const id = allNodeIds[i]!;
+        const current = node(id);
+        const attrs = current.attributes;
+        const tag = current.tagName;
+        const nativeId = attrs["data-word-native-object"];
+        if (nativeId && nativeObjectsByNodeId.get(id) !== nativeId)
+          invalid("A native object marker requires its matching typed descriptor.");
+        const reset = attrs["data-word-reset-text"];
+        if (reset !== undefined && (reset !== "true" || tag !== "span"))
+          invalid("A Word text reset requires its inline source span.");
+        const currentFmt = attrs["data-word-current-format"];
+        if (currentFmt !== undefined && (currentFmt !== "true" || tag !== "span"))
+          invalid("A current Word run format requires its inline source span.");
+        const overlay = attrs["data-word-run-overlay"];
+        if (overlay !== undefined && (overlay !== "true" || (tag !== "span" && tag !== "ins" && tag !== "del")))
+          invalid("A Word run overlay requires its inline source span or revision.");
+        const paragraphMark = attrs["data-word-paragraph-mark"];
+        if (paragraphMark !== undefined) {
+          const parent = current.parentNodeId ? node(current.parentNodeId) : undefined;
           if (
-            tag !== "tr" ||
-            present !== "true" ||
-            (value !== undefined &&
-              !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:mm|cm|in|pt|pc|pi|%)?$/.test(value)) ||
-            (type !== undefined && type !== "auto" && type !== "nil" && type !== "dxa" && type !== "pct")
+            paragraphMark !== "true" ||
+            tag !== "span" ||
+            current.childNodeIds.length ||
+            html.getNode(id)!.text ||
+            !parent ||
+            !/^p$|^h[1-6]$/.test(parent.tagName) ||
+            markedParagraphs.has(parent.nodeId)
           )
-            invalid("A native row omission width requires its row and valid source units.");
+            invalid("A paragraph mark requires one empty source span in its paragraph.");
+          markedParagraphs.add(parent.nodeId);
         }
+        const controlKind = attrs["data-word-content-control"];
+        if (controlKind && controlKind !== "toc" && !controls.has(id))
+          invalid("A content control marker requires its typed definition.");
+        if (attrs["data-word-equation"] && !equations.has(id))
+          invalid("An equation marker requires its math definition.");
+        if (attrs["data-word-note-reference"] && !references.has(id))
+          invalid("A note marker requires typed reference metadata.");
+        const sepMarker = attrs["data-word-note-separator"];
+        if (sepMarker && sepMarker !== "separator" && sepMarker !== "continuationSeparator")
+          invalid("The note separator marker is invalid.");
+        if (attrs["data-word-drawing"] && !drawings.has(id))
+          invalid("A drawing marker requires typed drawing metadata.");
+        if (
+          attrs["data-word-outline-level"] !== undefined &&
+          (!/^p$|^h[1-6]$/.test(tag) || !/^([0-9])$/.test(attrs["data-word-outline-level"]!))
+        )
+          invalid("A paragraph outline level must be 0 through 9.");
+        if (
+          attrs["data-word-grid-gap"] !== undefined &&
+          ((attrs["data-word-grid-gap"] !== "before" && attrs["data-word-grid-gap"] !== "after") ||
+            tag !== "td" ||
+            current.childNodeIds.length ||
+            html.getNode(id)!.text)
+        )
+          invalid("A table grid omission requires its empty source cell region.");
+        for (const side of ["before", "after"]) {
+          const prefix = "data-word-" + side + "-width-",
+            present = attrs[prefix + "present"],
+            value = attrs[prefix + "value"],
+            type = attrs[prefix + "type"];
+          if (present !== undefined || value !== undefined || type !== undefined) {
+            if (
+              tag !== "tr" ||
+              present !== "true" ||
+              (value !== undefined &&
+                !/^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:mm|cm|in|pt|pc|pi|%)?$/.test(value)) ||
+              (type !== undefined && type !== "auto" && type !== "nil" && type !== "dxa" && type !== "pct")
+            )
+              invalid("A native row omission width requires its row and valid source units.");
+          }
+        }
+        if (
+          attrs["data-word-numbering-off"] !== undefined &&
+          (attrs["data-word-numbering-off"] !== "true" ||
+            !/^p$|^h[1-6]$|^li$/.test(tag) ||
+            attrs["data-word-numbering"] !== undefined)
+        )
+          invalid("Explicit numbering cancellation requires an unnumbered paragraph.");
+        if (attrs["data-word-style"] && !styles.has(attrs["data-word-style"]))
+          invalid("A node refers to a missing native style.");
+        if (attrs["data-word-numbering"]) {
+          const level = Number(attrs["data-word-level"]);
+          if (!numberingLevels.get(attrs["data-word-numbering"])?.has(level))
+            invalid("A paragraph refers to a missing numbering level.");
+        }
+        if (attrs["data-word-field"] !== undefined && !fields.has(id))
+          invalid("A field has no semantic definition.");
+        if (attrs["data-word-link"] !== undefined && !links.has(id) && !linkEnds.has(id))
+          invalid("A link has no semantic definition.");
+        if ((tag === "ins" || tag === "del") && !revisionNodes.has(id))
+          invalid("A revision has no semantic definition.");
       }
-      if (
-        attrs["data-word-numbering-off"] !== undefined &&
-        (attrs["data-word-numbering-off"] !== "true" ||
-          !/^p$|^h[1-6]$|^li$/.test(tag) ||
-          attrs["data-word-numbering"] !== undefined)
-      )
-        invalid("Explicit numbering cancellation requires an unnumbered paragraph.");
-      if (attrs["data-word-style"] && !styles.has(attrs["data-word-style"]))
-        invalid("A node refers to a missing native style.");
-      if (attrs["data-word-numbering"]) {
-        const level = Number(attrs["data-word-level"]);
-        if (!numberingLevels.get(attrs["data-word-numbering"])?.has(level))
-          invalid("A paragraph refers to a missing numbering level.");
-      }
-      if (attrs["data-word-field"] !== undefined && !fields.has(id))
-        invalid("A field has no semantic definition.");
-      if (attrs["data-word-link"] !== undefined && !links.has(id) && !linkEnds.has(id))
-        invalid("A link has no semantic definition.");
-      if ((tag === "ins" || tag === "del") && !revisionNodes.has(id))
-        invalid("A revision has no semantic definition.");
-    }
+    };
+    validateLocal(word, html, stream?.residentIds ?? allNodeIds);
+    if (stream) stream.validateBlock = validateLocal;
   } else {
     for (const id of html.nodeIds()) {
       const current = node(id);

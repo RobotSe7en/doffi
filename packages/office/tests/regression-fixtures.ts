@@ -116,3 +116,34 @@ export function styleInheritanceFixture(): Uint8Array {
     },
   });
 }
+
+export function bandTable(rows: number) {
+  const table = (content: string) =>
+    '<w:tbl><w:tblPr><w:tblStyle w:val="Band"/><w:tblLook w:val="0060"/><w:tblStyleRowBandSize w:val="1"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+    content +
+    "</w:tbl>";
+  const row = (i: number) =>
+    "<w:tr>" +
+    (i === 0 ? "<w:trPr><w:tblHeader/></w:trPr>" : "") +
+    "<w:tc><w:tcPr>" +
+    (i % 5 ? "<w:vMerge/>" : '<w:vMerge w:val="restart"/>') +
+    "</w:tcPr><w:p/></w:tc><w:tc><w:p><w:pPr>" +
+    (i % 100 ? "" : '<w:pStyle w:val="Heading1"/>') +
+    '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>row ' +
+    i +
+    "</w:t></w:r></w:p>" +
+    (i === 2 ? table("<w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr>") : "") +
+    "</w:tc></w:tr>";
+  return mutateDocx("01-text-numbering.docx", {
+    "word/document.xml": (xml) =>
+      body(xml, table(Array.from({ length: rows }, (_, i) => row(i)).join("")) + "<w:p/>"),
+    "word/styles.xml": (xml) =>
+      xml.replace(
+        "</w:styles>",
+        '<w:style w:type="table" w:styleId="Band"><w:name w:val="Band"/>' +
+          '<w:tblStylePr w:type="band1Horz"><w:tcPr><w:shd w:fill="FFAABB"/></w:tcPr></w:tblStylePr>' +
+          '<w:tblStylePr w:type="lastRow"><w:tcPr><w:shd w:fill="112233"/></w:tcPr></w:tblStylePr></w:style></w:styles>',
+      ),
+  });
+}

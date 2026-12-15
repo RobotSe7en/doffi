@@ -86,6 +86,7 @@ for (const format of ["docx", "pptx"] as const) {
       store.readChunk = id => id === chunkIds[0] ? Promise.resolve({ snapshot: borrowed }) : read(id);
       const output = await save(exporting.endpoint, store);
       await exporting.closed();
+      expect(exporting.progressMessages).toBe(0);
       expect(borrowed.byteLength).toBeGreaterThan(0);
       const files = word ? importDocx(output.bytes, { documentId, unsupportedContent: "reject" })
         : importPptx(output.bytes, { documentId, mode: "strict" });
@@ -221,4 +222,13 @@ it("relays DOCX progress without cloning the callback or abort signal", async ()
   expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "content" }));
   await worker.closed();
   expect(worker.progressMessages).toBe(progress.mock.calls.length);
+});
+
+it("relays DOCX export progress across the structured-clone boundary", async () => {
+  const store = empty("document"), worker = launch("docx"), phases = new Set<string>();
+  await importDocxToChunkedPackage(source("docx/03-images.docx"), store, {documentId});
+  await exportDocxInWorker(worker.endpoint, store, {onProgress: event => phases.add(event.phase)});
+  await worker.closed();
+  expect([...phases]).toEqual(["metadata","content","zip"]);
+  expect(worker.progressMessages).toBeGreaterThan(0);
 });

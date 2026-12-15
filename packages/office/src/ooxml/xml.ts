@@ -404,6 +404,26 @@ export function validateXml(
   } catch {
     fail({ part, name: "XML" }, "An XML part has invalid text encoding.");
   }
+  const stream = validatingXmlStream(part, limits, budget, maxPartNodes);
+  stream.write(source);
+  stream.close();
+}
+
+// Keep the parser's own generic option types out of consumer declarations.
+interface XmlStartTag {
+  readonly uri: string;
+  readonly local: string;
+  readonly attributes: Readonly<Record<string, { readonly value: string }>>;
+}
+export function validatingXmlStream(
+  part: string,
+  limits: DocumentReadLimits,
+  budget: XmlBudget,
+  maxPartNodes: number = limits.maxNodes,
+  observe?: (tag: XmlStartTag, parent?: string) => void,
+): { write(source: string): void; close(): void } {
+  let inText = false;
+  const stack: string[] = [];
   const parser = new SaxesParser({ xmlns: true });
   let depth = 0;
   let hasRoot = false;
@@ -420,6 +440,8 @@ export function validateXml(
   );
   parser.on("error", () => fail({ part, name: "XML" }, "An XML part is malformed."));
   parser.on("opentag", (tag) => {
+    inText = false;
+    if (observe) { observe(tag, stack.at(-1)); stack.push(tag.local); }
     if (
       ++budget.nodes > limits.maxNodes ||
       ++partNodes > maxPartNodes ||
@@ -436,21 +458,31 @@ export function validateXml(
     depth++;
   });
   parser.on("closetag", () => {
+    inText = false;
+    if (observe) stack.pop();
     depth--;
   });
   const addText = (): void => {
-    if (depth > 0) {
+    if (depth > 0 && !inText) {
+      inText = true;
       if (++budget.nodes > limits.maxNodes || ++partNodes > maxPartNodes)
         throw new DocumentError("ResourceLimitExceeded", "XML exceeds the configured node budget.");
     }
   };
+  parser.on("comment", () => { inText = false; });
   parser.on("text", addText);
-  parser.on("cdata", addText);
-  try {
-    parser.write(source).close();
-  } catch (error) {
-    if (error instanceof DocumentError) throw error;
-    fail({ part, name: "XML" }, "An XML part could not be parsed.");
+  parser.on("cdata", () => { inText = false; addText(); inText = false; });
+  function write(source?: string): void {
+    try {
+      if (source === undefined) parser.close();
+      else parser.write(source);
+    } catch (error) {
+      if (error instanceof DocumentError) throw error;
+      fail({ part, name: "XML" }, "An XML part could not be parsed.");
+    }
   }
-  if (!hasRoot) fail({ part, name: "XML" }, "An XML part has no root.");
+  return { write, close() {
+    write();
+    if (!hasRoot) fail({ part, name: "XML" }, "An XML part has no root.");
+  } };
 }

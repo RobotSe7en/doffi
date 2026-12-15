@@ -15,6 +15,14 @@ export class OutputOpc {
   private readonly relationIndex = new Map<string, Map<string, string>>();
   private readonly types = new Map<string, string>();
   constructor(readonly parts: XmlParts) {}
+  registerStreamedPart(path: string, type: string): void {
+    this.parts.reserve(path, 0);
+    this.types.set(path, type);
+  }
+  deferBinary(path: string, type: string, byteLength: number): void {
+    this.parts.reserve(path, byteLength);
+    this.types.set(path, type);
+  }
   binary(path: string, type: string, bytes: Uint8Array): void {
     this.types.set(path, type);
     this.parts.put(path, bytes);

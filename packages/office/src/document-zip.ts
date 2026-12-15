@@ -276,7 +276,7 @@ function* writeZipSteps(
   copyInput: boolean,
   streams?: ReadonlyMap<string, AsyncIterable<Uint8Array>>,
 ): Generator<void | Promise<void>, Uint8Array> {
-  const { limits, maxZipBytes } = zipOptions(options);
+  const { limits } = zipOptions(options);
   const files = new Map<string, Uint8Array>();
   let inputSize = 0;
   for (const [path, bytes] of input) {
@@ -295,59 +295,91 @@ function* writeZipSteps(
       ...(options.workbookLimits ? { workbookLimits: options.workbookLimits } : {}),
       ...(options.kind ? { kind: options.kind } : {}),
     });
-  const chunks: Uint8Array[] = [];
-  let length = 0;
+  const writer = openOpcZipWriter(options, async () => {});
   try {
-    const archive = new Zip((error, chunk) => {
-      if (error) throw error;
-      length += chunk.length;
-      zipLimit(length, maxZipBytes);
-      chunks.push(chunk);
-    });
-    const mtime = new Date(1980, 0, 1);
-    let blocks = 0;
-    for (const [path, bytes] of [...files].sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))) {
-      // Already-compressed media/archives gain nothing from DEFLATE while burning
-      // massive CPU; store them directly (ZIP method 0) with identical headers.
-      const file = isPrecompressedPath(path)
-        ? new ZipPassThrough(path)
-        : new ZipDeflate(path, { level: 6 });
-      file.mtime = mtime;
-      archive.add(file);
+    for (const [path, bytes] of [...files].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
       const stream = streams?.get(path);
       if (stream) {
+        const entry = writer.openStream(path);
         yield (async () => {
-          let size = 0;
-          for await (const chunk of stream) {
-            size += chunk.length;
-            inputSize += chunk.length;
-            zipLimit(size, limits.maxFileBytes);
-            zipLimit(inputSize, limits.maxPackageBytes);
-            for (let cursor = 0; cursor < chunk.length; cursor += 65536)
-              file.push(chunk.subarray(cursor, cursor + 65536), false);
-          }
-          file.push(new Uint8Array(0), true);
+          for await (const chunk of stream) entry.push(chunk);
+          entry.end();
         })();
-        continue;
-      }
-      if (!bytes.length) file.push(bytes, true);
-      for (let cursor = 0; cursor < bytes.length; cursor += 65536) {
-        file.push(bytes.subarray(cursor, cursor + 65536), cursor + 65536 >= bytes.length);
-        if (++blocks % 16 === 0) yield;
-      }
+      } else yield* writer.steps(path, bytes);
     }
-    archive.end();
-    const result = new Uint8Array(length);
-    let offset = 0;
-    for (const chunk of chunks) {
-      result.set(chunk, offset);
-      offset += chunk.length;
-    }
-    // Enforce the same raw-path/container rules on output, including path collisions.
-    inspectZip(result, limits);
-    return result;
+    return writer.finish();
   } catch (error) {
     if (error instanceof DocumentError) throw error;
     throw new DocumentError("ExportFailed", "The document package could not be written as ZIP.");
   }
+}
+
+interface OpcZipWriter {
+  openStream(path: string): { push(bytes: Uint8Array): void; end(): void };
+  steps(path: string, bytes: Uint8Array): Generator<void>;
+  addPart(path: string, bytes: Uint8Array): Promise<void>;
+  finish(): Uint8Array;
+}
+
+/** A single open entry keeps fflate from buffering later entries behind it. */
+export function openOpcZipWriter(options: DocumentZipOptions, checkpoint: () => Promise<void>): OpcZipWriter {
+  const { limits, maxZipBytes } = zipOptions(options);
+  const chunks: Uint8Array[] = [], paths = new Set<string>();
+  let length = 0, total = 0, blocks = 0, busy = false, finished = false;
+  const archive = new Zip((error, chunk) => {
+    if (error instanceof DocumentError) throw error;
+    if (error) throw new DocumentError("ExportFailed", "Could not compress the Office package.");
+    zipLimit(length += chunk.length, maxZipBytes);
+    chunks.push(chunk);
+  });
+  function start(path: string) {
+    if (busy || finished || paths.has(path)) invalidZip();
+    zipLimit(paths.size + 1, limits.maxFiles);
+    paths.add(path);
+    const file = isPrecompressedPath(path) ? new ZipPassThrough(path) : new ZipDeflate(path, { level: 6 });
+    file.mtime = new Date(1980, 0, 1);
+    archive.add(file);
+    busy = true;
+    let size = 0, closed = false;
+    return (bytes: Uint8Array, final: boolean) => {
+      if (closed || !(bytes instanceof Uint8Array)) invalidZip();
+      zipLimit(size += bytes.length, limits.maxFileBytes);
+      zipLimit(total += bytes.length, limits.maxPackageBytes);
+      file.push(bytes, final);
+      if (final) { closed = true; busy = false; }
+    };
+  }
+  function* steps(path: string, bytes: Uint8Array): Generator<void> {
+    const push = start(path);
+    if (!bytes.length) push(bytes, true);
+    for (let i = 0; i < bytes.length; i += 65536) {
+      push(bytes.subarray(i, i + 65536), i + 65536 >= bytes.length);
+      if (++blocks % 16 === 0) yield;
+    }
+  }
+  return {
+    steps,
+    openStream(path) {
+      const write = start(path);
+      return {
+        push(bytes) {
+          for (let i = 0; i < bytes.length; i += 65536) write(bytes.subarray(i, i + 65536), false);
+        },
+        end() { write(new Uint8Array(0), true); },
+      };
+    },
+    async addPart(path, bytes) {
+      for (const _ of steps(path, bytes)) await checkpoint();
+    },
+    finish() {
+      if (busy || finished) invalidZip();
+      finished = true;
+      archive.end();
+      const result = new Uint8Array(length);
+      let offset = 0;
+      for (const chunk of chunks) { result.set(chunk, offset); offset += chunk.length; }
+      inspectZip(result, limits);
+      return result;
+    },
+  };
 }

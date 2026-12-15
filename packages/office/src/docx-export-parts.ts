@@ -83,10 +83,12 @@ export function writeDocxSettings(
   opc: OutputOpc,
   snapshot: DeepReadonly<ContentDocumentSnapshot>,
   noteSettings: (kind: "footnote" | "endnote") => string,
+  chunkIntervals?: ReadonlySet<number>,
 ): void {
   const out = opc.part("word/settings.xml", contentType("settings"));
   const tabs = snapshot.metadata.word?.tabs ?? [];
   const intervals = new Set(tabs.map((tab) => tab.defaultInterval));
+  if (chunkIntervals) for (const interval of chunkIntervals) intervals.add(interval);
   const word = snapshot.metadata.word;
   const compatibility =
     wordCompatibilityNames
@@ -130,7 +132,7 @@ export function writeDocxSettings(
           value("bordersDoNotSurroundFooter", word?.bordersDoNotSurroundFooter ? 1 : 0) +
           value("mirrorMargins", word?.mirrorMargins ? 1 : 0) +
           value("evenAndOddHeaders", word?.evenAndOddHeaders ? 1 : 0) +
-          value("defaultTabStop", nativeInteger(tabs[0]?.defaultInterval ?? 36, 20, 1)) +
+          value("defaultTabStop", nativeInteger(intervals.values().next().value ?? 36, 20, 1)) +
           value("autoHyphenation", word?.automaticHyphenation ? 1 : 0) +
           value("trackRevisions", word?.trackChanges ? 1 : 0) +
           value("gutterAtTop", hasTopGutter ? 1 : 0) +
