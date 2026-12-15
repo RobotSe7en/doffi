@@ -58,7 +58,7 @@ export class NativeRangeIndex {
     private readonly parent: (node: XmlNode) => XmlNode | undefined,
     private readonly position: (node: XmlNode) => number,
   ) {}
-  private key(node: XmlNode): string | undefined {
+  key(node: XmlNode): string | undefined {
     const control = nativeRangeControl(node);
     if (!control) return;
     let scope = node;
@@ -78,6 +78,11 @@ export class NativeRangeIndex {
       this.scopes.set(scope, id);
     }
     return node.part + "\n" + id + "\n" + control.family + "\n" + control.sourceId;
+  }
+  preserve(node: XmlNode): string | undefined {
+    const key = this.key(node);
+    if (key) this.preserved.add(key);
+    return key;
   }
   begin(roots: Iterable<XmlNode>): void {
     this.preserved.clear();

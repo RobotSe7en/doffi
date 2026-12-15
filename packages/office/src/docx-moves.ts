@@ -22,6 +22,22 @@ export class WordMoveReader {
     { previous: ActiveMove | undefined; next: ActiveMove | undefined }
   >();
   constructor(private readonly word: WordMetadata) {}
+  snapshot(): ReadonlyMap<string, ActiveMove> {
+    return new Map(this.active);
+  }
+  restore(active: ReadonlyMap<string, ActiveMove>): void {
+    this.active.clear();
+    delete this.tails.from;
+    delete this.tails.to;
+    // Map insertion order is the open order for each kind, even for overlapping moves.
+    for (const [key, entry] of active) {
+      const previous = this.tails[entry.kind];
+      this.links.set(entry, { previous, next: undefined });
+      if (previous) this.links.get(previous)!.next = entry;
+      this.tails[entry.kind] = entry;
+      this.active.set(key, entry);
+    }
+  }
   get pending(): boolean {
     return this.active.size > 0;
   }
