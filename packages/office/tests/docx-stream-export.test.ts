@@ -4,6 +4,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { afterEach, expect, it, vi } from "vitest";
 import * as core from "@doffi/core";
 import { xml as parseXml, W, type XmlNode } from "../src/ooxml/xml.js";
+import * as streamSource from "../src/docx-stream-source.js";
 import { openOpcZipWriter } from "../src/document-zip.js";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../src/docx-chunk-codec.js";
 import { bandTable, body, crossSectionRangesFixture, mutateDocx } from "./regression-fixtures.js";
@@ -185,6 +186,254 @@ it("joins cross-chunk paragraph continuations and remaps an annotation in the ta
     await equivalent(store, false);
   });
 });
+const png = new Uint8Array(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  ),
+);
+const tabParagraph = (text: string) =>
+  '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="720"/></w:tabs></w:pPr>' +
+  "<w:r><w:tab/><w:t>" +
+  text +
+  "</w:t></w:r></w:p>";
+const withHeader = (main: string, header: string) =>
+  mutateDocx("04-styles-sections.docx", {
+    "word/document.xml": (source) => body(source, main + source.match(/<w:sectPr>[\s\S]*?<\/w:sectPr>/)![0]),
+    "word/header1.xml": () => '<w:hdr xmlns:w="' + W + '">' + header + "</w:hdr>",
+    "word/footer1.xml": () => '<w:ftr xmlns:w="' + W + '">' + p("footer") + "</w:ftr>",
+  });
+const tabStops = (defaultInterval: number): core.WordTabStops => ({
+  defaultInterval,
+  stops: [{ position: defaultInterval + 6, alignment: "right", leader: "dot" }],
+});
+
+it("overrides imported body and header tabs before and after checkpoints", async () => {
+  await edit(withHeader(tabParagraph("body"), tabParagraph("header")), 1, async (s, store) => {
+    const targets = s
+      .getStyles()
+      .word.chunks.flatMap(({ chunkId }) =>
+        [...s.getChunk(chunkId)!.nodes.values()]
+          .filter((n) => n.textRange && (n.text?.includes("body") || n.text?.includes("header")))
+          .map((n) => n.nodeId),
+      );
+    expect(targets).toHaveLength(2);
+    for (const interval of [72, 48]) {
+      await s.setParagraphTabStops(targets, tabStops(interval));
+      const xml = await equivalent(store, false);
+      expect(xml).toContain('w:pos="' + (interval + 6) * 20 + '"');
+      await s.flush();
+      await equivalent(store, false);
+      const parts = unzipSync((await exportChunkedPackageToDocx(store)).bytes);
+      expect(strFromU8(parts["word/settings.xml"]!)).toContain(
+        '<w:defaultTabStop w:val="' + interval * 20 + '"',
+      );
+      expect(strFromU8(parts["word/header1.xml"]!)).toContain('w:pos="' + (interval + 6) * 20 + '"');
+    }
+  });
+});
+
+it.each(["remove", "merge"])("discards retired tabs after paragraph %s", async (action) => {
+  await edit(docx(p("head") + tabParagraph("tail") + p("end")), 1, async (s, store, ids) => {
+    await s.setParagraphTabStops(ids[1]!, tabStops(72));
+    await s.flush();
+    if (action === "remove") await s.removeNode(ids[1]!);
+    else await s.mergeParagraphs(ids[0]!, ids[1]!);
+    await s.setParagraphTabStops(ids[0]!, tabStops(48));
+    expect(await equivalent(store, false)).not.toContain('w:pos="1560"');
+    await s.flush();
+    await equivalent(store, false);
+  });
+});
+
+it("chooses the winning tab register by clock, actor and index, independent of arrival order", async () => {
+  await edit(docx(tabParagraph("body")), 1, async (s, store, ids) => {
+    const { chunkId, rootNodeId } = s.getStyles().word.chunks[0]!;
+    const kernel = core.createDocumentKernel({ actorId: "peer" });
+    const versions = [
+      [2, "b", 2, 72],
+      [2, "b", 1, 50],
+      [2, "a", 4, 40],
+      [1, "z", 5, 36],
+    ] as const;
+    const ops = versions.map(([versionClock, versionActor, index, defaultInterval]) =>
+      kernel.createLocalOp(chunkId, {
+        kind: "map-set",
+        nodeId: rootNodeId,
+        key: "record:tabs:peer-" + index,
+        value: {
+          field: "tabs",
+          versionClock,
+          versionActor,
+          index,
+          value: {
+            paragraphNodeId: ids[0]!,
+            defaultInterval,
+            stops: [{ position: defaultInterval, alignment: "left", leader: "none" }],
+          },
+        },
+      }),
+    );
+    await store.writeChunkDelta(chunkId, core.encodeOpLogFrame(ops));
+    expect(await equivalent(store, false)).toContain('w:pos="1440"');
+  });
+});
+
+it.each([{ versionClock: -1 }, { versionClock: NaN }, { versionActor: 7 }])(
+  "rejects an invalid version on a dead tab register (%o)",
+  async (version) => {
+    const store = await load(docx(p("safe")));
+    project((view) => ({
+      ...view,
+      records: [
+        ...view.records,
+        {
+          field: "tabs",
+          index: 1,
+          ...version,
+          value: { paragraphNodeId: "gone", defaultInterval: 36, stops: [] },
+        } as core.WordRecord,
+      ],
+    }));
+    await expect(exportChunkedPackageToDocx(store)).rejects.toMatchObject({
+      code: "InvalidDocument",
+      message: "Invalid Word definition version.",
+    });
+  },
+);
+
+function stealTabs(owner: string, paragraphNodeId: string) {
+  project((view) =>
+    view.chunkId !== owner
+      ? view
+      : {
+          ...view,
+          records: [
+            ...view.records,
+            {
+              field: "tabs",
+              index: 100,
+              value: { paragraphNodeId, defaultInterval: 36, stops: [] },
+            },
+          ],
+        },
+  );
+}
+it("rejects an auxiliary tab register targeting a body paragraph", async () => {
+  await edit(withHeader(p("body"), p("header")), 1, async (s, store, ids) => {
+    const aux = s.getStyles().word.chunks.find((d) => d.sectionIndex === undefined)!;
+    stealTabs(aux.chunkId, ids[0]!);
+    await expect(exportChunkedPackageToDocx(store)).rejects.toMatchObject({ code: "InvalidDocument" });
+  });
+});
+it.each([1, 2])("rejects a continuation tail stealing its head's tabs at block size %i", async (size) => {
+  const text = size === 1 ? ["head", "tail"] : ["first", "head", "tail", "sibling"];
+  await edit(docx(text.map(p).join("")), size, async (s, store, ids) => {
+    const head = ids[size - 1]!;
+    await s.mergeParagraphs(head, ids[size]!);
+    stealTabs(s.getStyles().word.chunks[1]!.chunkId, head);
+    await expect(exportChunkedPackageToDocx(store)).rejects.toMatchObject({ code: "InvalidDocument" });
+  });
+});
+
+it("joins a three-chunk chain with run properties, image, link, footnote and a tail sibling", async () => {
+  const tail = '<w:p><w:r w:rsidRPr="12345678"><w:t>last</w:t></w:r></w:p>';
+  const bytes = docx(p("first") + p("head") + p("middle") + p("remove") + tail + p("sibling"));
+  await edit(bytes, 2, async (s, store, ids) => {
+    await s.removeNode(ids[3]!);
+    await s.formatText(ids[2]!, 0, 6, { hyperlink: "https://example.com/test" });
+    await s.insertNote(ids[4]!, 4, "footnote", "continued note");
+    await s.insertImage(ids[4]!, 0, png, "image/png");
+    await s.mergeParagraphs(ids[1]!, ids[2]!);
+    await s.mergeParagraphs(ids[1]!, ids[4]!);
+    const xml = await equivalent(store, false);
+    for (const token of [
+      'w:rsidRPr="12345678"',
+      "<w:footnoteReference",
+      "<w:drawing",
+      "<w:hyperlink",
+      "sibling",
+    ])
+      expect(xml).toContain(token);
+  });
+});
+
+it("preserves tabs in a textbox story owned by the continuation tail", async () => {
+  await edit(docx(p("head") + p("tail")), 1, async (s, store, ids) => {
+    await s.insertWordDrawing(ids[1]!, 1, {
+      geometry: { x: 20, y: 20, width: 90, height: 40, rotation: 0, flipH: false, flipV: false },
+      layout: { mode: "floating", horizontal: "column", vertical: "paragraph", wrap: "none" },
+      object: { kind: "textBox", text: "box story" },
+    });
+    const chunkId = s.getStyles().word.chunks[1]!.chunkId;
+    const paragraph = [...s.getChunk(chunkId)!.nodes.values()].find((n) => n.text?.includes("box story"))!;
+    await s.setParagraphTabStops(paragraph.nodeId, tabStops(72));
+    await s.mergeParagraphs(ids[0]!, ids[1]!);
+    expect(await equivalent(store, false)).toMatch(/<w:txbxContent>[\s\S]*w:pos="1560"/);
+  });
+});
+
+it("rescans a simple first chunk for a node-set comment stored on the last chunk", async () => {
+  await edit(docx(p("A😀") + p("B")), 1, async (s, store, ids) => {
+    const [first, last] = s.getStyles().word.chunks;
+    const chunkId = last!.chunkId;
+    const kernel = core.createDocumentKernel({ actorId: "annotator" });
+    const op = kernel.createLocalOp(chunkId, {
+      kind: "map-set",
+      nodeId: "annotation:later",
+      key: "annotation",
+      value: {
+        annotationId: "later",
+        body: "back reference",
+        chunkId,
+        status: "open",
+        anchor: { kind: "node-item", nodeId: ids[1]! },
+        original: {
+          annotationId: "later",
+          documentId,
+          baseRevision: 0,
+          status: "open",
+          instruction: "back reference",
+          anchor: { kind: "node-set", nodeIds: ids },
+        },
+      },
+    });
+    await store.writeChunkDelta(chunkId, core.encodeOpLogFrame([op]));
+    const read = store.readChunk.bind(store);
+    let reads = 0,
+      builds = 0;
+    const build = streamSource.buildChunkSource;
+    vi.spyOn(streamSource, "buildChunkSource").mockImplementation((...args) => {
+      if (args[0][0]?.nodeId === ids[0]) builds++;
+      return build(...args);
+    });
+    vi.spyOn(store, "readChunk").mockImplementation((id) => {
+      if (id === first!.chunkId) reads++;
+      return read(id);
+    });
+    expect(await equivalent(store, false)).toMatch(
+      /commentRangeStart[\s\S]*A😀[\s\S]*B[\s\S]*commentRangeEnd/,
+    );
+    // Initial fast probe, targeted rescan, then emission. Only the latter two build trees.
+    expect(reads).toBe(3);
+    expect(builds).toBe(2);
+  });
+});
+
+it("drops the surviving header bookmark marker when one endpoint is deleted", async () => {
+  const header =
+    '<w:p><w:bookmarkStart w:id="1" w:name="old"/><w:r><w:t>start</w:t></w:r></w:p>' +
+    '<w:p><w:r><w:t>end</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>';
+  await edit(withHeader(p("body"), header), 1, async (s, store) => {
+    const nodes = s
+      .getStyles()
+      .word.chunks.flatMap(({ chunkId }) => [...s.getChunk(chunkId)!.nodes.values()]);
+    const end = nodes.find((n) => n.text?.includes("end"))!;
+    await s.removeNode(end.nodeId);
+    await equivalent(store, false);
+  });
+});
+
 it("recompiles external marks, style splits, field caches and revision decisions", async () => {
   await edit(docx(p("abcdef") + p("last")), 1, async (s, store, ids) => {
     await s.formatText(ids[0]!, 1, 4, { hyperlink: "https://example.com", bold: true });
@@ -292,12 +541,6 @@ it("writes a foreign namespace locally without repeating the standard declaratio
 });
 
 it("does not read an erased picture and defers a reused image exactly once", async () => {
-  const png = new Uint8Array(
-    Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-      "base64",
-    ),
-  );
   await edit(docx(p("Q") + p("Z")), 1, async (s, store, ids) => {
     for (const id of ids) await s.insertImage(id, 0, png, "image/png");
     await s.flush();

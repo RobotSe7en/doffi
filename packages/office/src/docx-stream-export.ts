@@ -99,6 +99,22 @@ type Summary = {
   aliases: Map<string, string>;
 };
 const mainPath = "word/document.xml";
+const voidTags = new Set([
+  "area",
+  "base",
+  "br",
+  "col",
+  "embed",
+  "hr",
+  "img",
+  "input",
+  "link",
+  "meta",
+  "param",
+  "source",
+  "track",
+  "wbr",
+]);
 const localFields = [
   "tabs",
   "tables",
@@ -110,7 +126,17 @@ const localFields = [
 const localNames = new Set<string>(localFields);
 const byIndex = (a: WordRecord, b: WordRecord) => a.index - b.index;
 const recordValue = (r: WordRecord) => r.value as Record<string, unknown>;
-const targetId = (r: WordRecord) => String(recordValue(r).nodeId ?? recordValue(r).paragraphNodeId ?? "");
+const targetId = (r: WordRecord) => {
+  const value = recordValue(r);
+  return String((r.field === "tabs" ? value.paragraphNodeId : (value.nodeId ?? value.paragraphNodeId)) ?? "");
+};
+function byDefinitionVersion(a: WordRecord, b: WordRecord): number {
+  const left = a.versionActor ?? "",
+    right = b.versionActor ?? "";
+  return (
+    (a.versionClock ?? 0) - (b.versionClock ?? 0) || (left < right ? -1 : left > right ? 1 : byIndex(a, b))
+  );
+}
 function stylesheets(styles: WordStyles) {
   const parts = styles.themeCss.split(/\/\*doffi-style:\d+\*\/\n/).slice(1);
   const paths = styles.word.stylePaths.length ? styles.word.stylePaths : ["styles.css"];
@@ -126,9 +152,9 @@ function reserveSource(source: WordSourceNode, ids: Set<string>): void {
   if (id) ids.add(id);
   for (const child of source.children) reserveSource(child, ids);
 }
-function reserveNode(n: WordNodeView, ids: Set<string>, opaque: Set<string>): void {
+function reserveNode(n: WordNodeView, ids: Set<string>, opaque?: Set<string>): void {
   if (n.properties.sourceIdentity !== false && !n.properties.continuationOf) ids.add(n.nodeId);
-  if (n.properties.opaque) {
+  if (opaque && n.properties.opaque) {
     const source = n.properties.opaque as unknown as WordSourceNode;
     if (source.kind === "element") for (const child of source.children) reserveSource(child, opaque);
   }
@@ -179,12 +205,15 @@ function localRecords(
 ): WordLocalRecords {
   const local: WordLocalRecords = { tables: [], tabs: [] };
   const tables = new Set<string>();
+  const tabRecords: WordRecord[] = [];
   for (const r of records) {
     if (!localNames.has(r.field)) continue;
     const id = targetId(r);
     if (id && !live.has(id)) continue;
     const raw = recordValue(r);
-    if (r.field === "tables") {
+    if (r.field === "tabs") {
+      tabRecords.push(r);
+    } else if (r.field === "tables") {
       if (tables.has(id)) invalid("Duplicate table record.");
       tables.add(id);
       const table = { ...raw },
@@ -199,6 +228,12 @@ function localRecords(
       const lists = local as unknown as Record<string, unknown[]>;
       (lists[r.field] ??= []).push(raw);
     }
+  }
+  if (tabRecords.length) {
+    const tabs = new Map<string, WordMetadata["tabs"][number]>();
+    for (const r of tabRecords.sort(byDefinitionVersion))
+      tabs.set(targetId(r), r.value as unknown as WordMetadata["tabs"][number]);
+    local.tabs = [...tabs.values()];
   }
   for (const n of nodes.values())
     if (n.kind === "table" && !tables.has(n.nodeId)) {
@@ -228,11 +263,17 @@ class Continuations {
     }
   >();
   readonly tails = new Map<string, Set<string>>();
+  readonly moved = new Map<string, string>();
   readonly heads = new Map<string, { nodeId: string; offset: number }>();
   collect(view: WordChunkView): void {
     for (const node of view.nodes.values())
       if (node.properties.continuationNext || node.properties.continuationOf) {
         if (this.parts.has(node.nodeId) || !node.textRange) invalid("Invalid Word continuation.");
+        if (node.properties.continuationOf) {
+          const ids = new Set<string>();
+          reserveNode(node, ids);
+          for (const id of ids) this.moved.set(id, view.chunkId);
+        }
         type Ref = { chunkId: string; nodeId: string };
         this.parts.set(node.nodeId, {
           chunkId: view.chunkId,
@@ -334,8 +375,10 @@ async function plan(
   const auxRecords: WordRecord[] = [],
     shared = base.word.metadata.word;
   if (!shared) throw new RestartWordExport();
+  const hasNative = !!shared.nativeContent;
+  const baseSheets = stylesheets(base);
   const css = new ExportCss(
-    stylesheets(base).map((x) => x.css),
+    baseSheets.map((x) => x.css),
     limits,
     new Set(shared.revisions.map((x) => x.nodeId)),
   );
@@ -370,7 +413,7 @@ async function plan(
     const snapshot = await readIndexedChunk(store, manifest, chunkId);
     const kernel = createDocumentKernel({ actorId: "word-native-export", allowDirectCommit: true });
     kernel.loadDecodedChunk(snapshot);
-    return projectWordChunk(kernel.projectChunk(chunkId), base);
+    return projectWordChunk(kernel.projectChunkBorrowed(chunkId), base);
   }
   const mainNativeAssets = new Set<string>(),
     uncertainNative = new Set<string>();
@@ -378,6 +421,138 @@ async function plan(
   const provisional = new Set<string>(),
     prefixes = new Set<string>(),
     images = new Set<string>();
+  type Attributes = Readonly<Record<string, string>>;
+  function noteElement(tag: string, attrs: Attributes): void {
+    if (tag === "img" && attrs.src) images.add(resolveReference(attrs.src, "content.html"));
+    if (hasNative) {
+      if (attrs["data-word-link"] === "start") prefixes.add("r");
+      if (attrs["data-word-drawing"] || tag === "img") {
+        prefixes.add("wp");
+        prefixes.add("a");
+        if (tag === "img") {
+          prefixes.add("pic");
+          prefixes.add("r");
+        }
+      }
+    }
+    const id = attrs["data-node-id"];
+    if (
+      id &&
+      (attrs["data-word-field-end"] ||
+        attrs["data-word-link"] ||
+        attrs["data-word-move-range"] ||
+        attrs["data-word-bookmark"] ||
+        attrs["data-word-drawing"])
+    )
+      noteText(id);
+  }
+  function canSkipElement(attrs: Attributes): boolean {
+    const id = attrs["data-node-id"];
+    return (
+      !(id && (targets.has(id) || markers.has(id))) &&
+      attrs["data-word-revision"] === undefined &&
+      attrs["data-word-field-end"] === undefined &&
+      attrs["data-word-link"] === undefined &&
+      attrs["data-word-move-range"] === undefined &&
+      attrs["data-word-bookmark"] === undefined &&
+      attrs["data-word-drawing"] === undefined &&
+      attrs["data-word-native-boundary"] === undefined
+    );
+  }
+  // Mirror walkWordNode/walkWordSource without constructing a source tree.
+  // A negative length requests the full probe. Continuations only collect
+  // dependencies here, since their offsets are computed with the joined head.
+  function scanNode(node: WordNodeView | WordSourceNode, fast: boolean): number {
+    if ("properties" in node) {
+      if (node.properties.opaque)
+        return fast ? -1 : scanNode(node.properties.opaque as unknown as WordSourceNode, false);
+    } else {
+      if (node.kind === "text") return node.text.length;
+      if (node.kind === "chunks") return -1;
+      if (fast && node.attributes.class?.includes("sdk-field-line")) return -1;
+    }
+    const { tagName, attributes } = node;
+    if (fast && !canSkipElement(attributes)) return -1;
+    if (!fast || tagName === "img") noteElement(tagName, attributes);
+    let length = tagName === "br" || tagName === "img" ? 1 : 0;
+    if ("runs" in node && node.runs) {
+      for (const run of node.runs) {
+        for (const path of run.path) {
+          if (fast) {
+            if (path.tagName === "br" || path.tagName === "img" || !canSkipElement(path.attributes))
+              return -1;
+          } else noteElement(path.tagName, path.attributes);
+        }
+        const { embed } = run;
+        if (embed?.kind === "paragraph-mark") {
+          if (fast && embed.source.children.length) return -1;
+        } else if (
+          hasNative &&
+          typeof (run.marks.hyperlink !== undefined ? run.marks.hyperlink : run.sourceMarks?.hyperlink) ===
+            "string"
+        )
+          prefixes.add("r");
+        const size = embed ? scanNode(embed.source, fast) : run.text.length;
+        if (fast && size < 0) return -1;
+        length += size;
+      }
+    } else if (!voidTags.has(tagName)) {
+      for (const child of node.children) {
+        const size = scanNode(child, fast);
+        if (fast && size < 0) return -1;
+        length += size;
+      }
+    }
+    return length;
+  }
+  type BlockProbe = Pick<Summary, "probe" | "significant" | "aliases">;
+  function tryFastProbe(blocks: readonly WordNodeView[], parent: SourceElement): BlockProbe | undefined {
+    let end = offset;
+    for (const block of blocks) {
+      if (!blockTags.has(block.tagName)) return;
+      const length = scanNode(block, true);
+      if (length < 0) return;
+      end += length;
+    }
+    const nodes = end > offset ? [{ text: "", from: offset, to: end, parent }] : [];
+    return {
+      probe: { nodes, sites: [], emitted: new WeakSet<SourceNode>(nodes), start: offset, end },
+      significant: blocks.map(() => true),
+      aliases: new Map(),
+    };
+  }
+  function fullProbe(
+    blocks: readonly WordNodeView[],
+    parent: SourceElement,
+    ids: Set<string>,
+    active: boolean,
+  ): BlockProbe {
+    const p = projection({ has: (id) => ids.has(id) || opaque.has(id) }, new Set(), provisional);
+    const source = buildChunkSource(blocks, parent, offset, p.options);
+    const links = hasNative && p.links.length ? new Set(p.links.map((link) => link.nodeId)) : undefined;
+    for (const item of source.elements) {
+      if (links?.has(item.attrs["data-node-id"]!)) prefixes.add("r");
+      noteElement(item.tag, item.attrs);
+    }
+    const significant = source.nodes.map((n) => {
+      if (
+        !element(n) ||
+        (!blockTags.has(n.tag) &&
+          !markers.has(n.attrs["data-node-id"]!) &&
+          !n.attrs["data-word-native-boundary"])
+      )
+        throw new RestartWordExport();
+      return true;
+    });
+    for (const [id, original] of p.aliases) {
+      noteTarget(id);
+      noteTarget(original);
+      slow = true;
+    }
+    for (const [id, n] of source.byId) if (markers.has(id) && n.from !== n.to) slow = true;
+    const probe = probeChunk(source, targets, textTargets, css, (id) => markers.has(id), active);
+    return { probe, significant, aliases: p.aliases };
+  }
   for (const desc of descriptors) {
     const { chunkId } = desc,
       view = await read(chunkId),
@@ -429,8 +604,12 @@ async function plan(
       const value = recordValue(r),
         id = targetId(r);
       if (r.field === "tabs") {
-        if (ids.has(id)) intervals.add(value.defaultInterval as number);
-        else if (auxIds.has(id)) auxRecords.push(r);
+        if (
+          (r.versionClock !== undefined && (!Number.isSafeInteger(r.versionClock) || r.versionClock < 0)) ||
+          (r.versionActor !== undefined && typeof r.versionActor !== "string")
+        )
+          invalid("Invalid Word definition version.");
+        if (!body || auxIds.has(id)) auxRecords.push(r);
         continue;
       }
       if (wordDefinitionRecord(r)) continue;
@@ -480,61 +659,21 @@ async function plan(
       }
     }
     if (body) {
-      const blocks = view.blocks.filter((n) => !n.properties.continuationOf);
-      const parent = shells.byId.get(base.word.metadata.sections[desc.sectionIndex!]!.rootNodeId) ?? main;
-      const p = projection({ has: (id) => ids.has(id) || opaque.has(id) }, new Set(), provisional);
-      const source = buildChunkSource(blocks, parent, offset, p.options);
-      const links = new Set(p.links.map((link) => link.nodeId));
-      for (const item of source.elements) {
-        if (item.tag === "img" && item.attrs.src)
-          images.add(resolveReference(item.attrs.src, "content.html"));
-        if (shared.nativeContent) {
-          if (links.has(item.attrs["data-node-id"]!) || item.attrs["data-word-link"] === "start")
-            prefixes.add("r");
-          if (item.attrs["data-word-drawing"] || item.tag === "img") {
-            prefixes.add("wp");
-            prefixes.add("a");
-            if (item.tag === "img") {
-              prefixes.add("pic");
-              prefixes.add("r");
-            }
-          }
-        }
-        const id = item.attrs["data-node-id"];
-        if (
-          id &&
-          (item.attrs["data-word-field-end"] ||
-            item.attrs["data-word-link"] ||
-            item.attrs["data-word-move-range"] ||
-            item.attrs["data-word-bookmark"] ||
-            item.attrs["data-word-drawing"])
-        )
-          noteText(id);
-      }
-      const significant = source.nodes.map((n) => {
-        if (
-          !element(n) ||
-          (!blockTags.has(n.tag) &&
-            !markers.has(n.attrs["data-node-id"]!) &&
-            !n.attrs["data-word-native-boundary"])
-        )
-          throw new RestartWordExport();
-        return true;
+      const blocks = view.blocks.filter((n) => {
+        if (!n.properties.continuationOf) return true;
+        scanNode(n, false);
+        return false;
       });
-      for (const [id, original] of p.aliases) {
-        noteTarget(id);
-        noteTarget(original);
-        slow = true;
-      }
-      for (const [id, n] of source.byId) if (markers.has(id) && n.from !== n.to) slow = true;
-      const probe = probeChunk(source, targets, textTargets, css, (id) => markers.has(id), active);
+      const parent = shells.byId.get(base.word.metadata.sections[desc.sectionIndex!]!.rootNodeId) ?? main;
+      const fast = !active && tryFastProbe(blocks, parent);
+      const { probe, significant, aliases } = fast || fullProbe(blocks, parent, ids, active);
       summaries.set(chunkId, {
         chunkId,
         blocks: blocks.map((n) => ({ nodeId: n.nodeId })),
         significant,
         active,
         probe,
-        aliases: p.aliases,
+        aliases,
       });
       buckets[chunkId] = wordChunkNodeBucket(ids);
       offset = probe.end;
@@ -549,6 +688,11 @@ async function plan(
     const views = [view];
     for (const tail of tails) {
       const next = await read(tail);
+      // A tail without siblings has no separate emission unit. Check its
+      // records before flattening the views loses the originating chunk.
+      for (const r of next.records)
+        if (localNames.has(r.field) && live.owner(targetId(r)) === id)
+          invalid("A Word record targets another chunk.");
       // A tail chunk can also start an unrelated chain. Only follow the
       // paragraphs belonging to this head and their scoped records here.
       const nodes = new Map(
@@ -624,6 +768,11 @@ async function plan(
   const reviews = global.filter((r) => r.field === "review").sort(byIndex);
   for (const r of auxRecords) if (r.field === "nativeFragments") global.push(r);
   applyWordRecords(metadata, global.sort(byIndex), new Map(), live);
+  const activeMarkers = new Set<string>();
+  for (const item of [...word.bookmarks, ...(word.moves ?? [])]) {
+    activeMarkers.add(item.startNodeId);
+    activeMarkers.add(item.endNodeId);
+  }
   word.hyperlinks = word.hyperlinks.filter((x) => !projected.has(x.nodeId) && !changed.has(x.nodeId));
   // A saved session may already have materialized tab registers in shared
   // styles. A current per-paragraph register overrides the checkpoint.
@@ -767,12 +916,23 @@ async function plan(
     )
       rescan.add(owner);
   }
-  slow ||= !!cleared.size || !!continuations.heads.size || [...markers].some((id) => !live.has(id));
+  slow ||= !!cleared.size || !!continuations.heads.size || activeMarkers.size !== markers.size;
   const aliases = new Map<string, string>(),
     planned = new Set(projectedAux.options.allocated);
   const probes = new Map<Segment, Probe>();
-  const stylesList = stylesheets(styles);
-  let finalCss: ExportCss | undefined;
+  const stylesList =
+    styles === base || (styles.themeCss === base.themeCss && styles.word.stylePaths === base.word.stylePaths)
+      ? baseSheets
+      : stylesheets(styles);
+  const revisionIds = new Set(word.revisions.map((x) => x.nodeId));
+  const finalCss =
+    stylesList === baseSheets
+      ? css.fork(revisionIds)
+      : new ExportCss(
+          stylesList.map((x) => x.css),
+          limits,
+          revisionIds,
+        );
   offset = 0;
   const emitted = new WeakSet<SourceNode>();
 
@@ -794,11 +954,6 @@ async function plan(
         const view = await joined(chunkId),
           p = projection(reserved, cleared, planned);
         const source = buildChunkSource(view.blocks.slice(startBlock, endBlock), section, offset, p.options);
-        finalCss ??= new ExportCss(
-          stylesList.map((x) => x.css),
-          limits,
-          new Set(word.revisions.map((x) => x.nodeId)),
-        );
         for (const id of p.aliases.keys()) {
           targets.add(id);
           finalCss.addRevisionId(id);
@@ -808,7 +963,7 @@ async function plan(
           targets,
           textTargets,
           finalCss,
-          (id) => markers.has(id) && live.has(id),
+          (id) => activeMarkers.has(id),
           true,
           shellAnchor,
         );
@@ -835,7 +990,10 @@ async function plan(
       probes.set(segment, probe);
     }
   body.to = offset;
-  for (const [id, original] of projectedAux.aliases) aliases.set(id, original);
+  for (const [id, original] of projectedAux.aliases) {
+    aliases.set(id, original);
+    finalCss.addRevisionId(id);
+  }
   const revisions = new Map(word.revisions.map((r) => [r.nodeId, r]));
   for (const [id, original] of aliases) {
     const revision = revisions.get(original);
@@ -907,15 +1065,7 @@ async function plan(
   validateWord(parsed, comments, index, checked.assets, validation);
   validateAnnotations(comments, checked, index);
   const stories = word.stories.filter((x) => x.kind !== "comment").map((x) => resident.get(x.rootNodeId)!);
-  const flow = new WordFlow(
-    finalCss ??
-      new ExportCss(
-        stylesList.map((x) => x.css),
-        limits,
-        new Set(word.revisions.map((x) => x.nodeId)),
-      ),
-    (id) => markers.has(id),
-  );
+  const flow = new WordFlow(finalCss, (id) => activeMarkers.has(id));
   flow.markText(tree.elements.filter((n) => n !== body && !sectionIndex.has(n.attrs["data-node-id"]!)));
   const events = new ExportAnnotations(
     { ...tree, byId: ordered },
@@ -939,6 +1089,7 @@ async function plan(
   };
   return {
     snapshot,
+    finalCss,
     metadata: parsed,
     word: parsed.word,
     events,
@@ -1129,6 +1280,7 @@ async function emit(
   const compiler = new Exporter(
     {
       snapshot,
+      css: planData.finalCss.fork(new Set(word.revisions.map((x) => x.nodeId))),
       tree,
       annotations: events,
       budget: output.budget,
@@ -1215,7 +1367,12 @@ async function emit(
         if (!id && r.field !== "nativeFragments") invalid("Missing Word block record target.");
         if (!id || !live.has(id)) continue;
         if (planData.auxLive.has(id) || live.owner(id) === "$shell") {
-          if (r.field !== "nativeFragments" && planData.auxiliaryOwners.get(id) !== chunkId)
+          const auxOwner = planData.auxiliaryOwners.get(id);
+          if (
+            r.field !== "nativeFragments" &&
+            auxOwner !== chunkId &&
+            !planData.continuations.tails.get(chunkId)?.has(auxOwner ?? "")
+          )
             invalid("Invalid Word block record owner.");
           continue;
         }
@@ -1224,7 +1381,7 @@ async function emit(
           if (
             (owner === chunkId && (startBlock || endBlock !== view.blocks.length)) ||
             planData.continuations.tails.get(chunkId)?.has(owner) ||
-            planData.continuations.tails.get(owner)?.has(chunkId)
+            (owner === chunkId && planData.continuations.moved.get(id) === chunkId)
           )
             continue;
           invalid("A Word record targets another chunk.");
@@ -1240,13 +1397,11 @@ async function emit(
         const overrides = new Set(local.tabs.map((t) => t.paragraphNodeId));
         for (const id of ids) {
           const tab = planData.savedTabs.get(id);
-          if (tab && !overrides.has(id)) {
-            local.tabs.push(tab);
-            planData.intervals.add(tab.defaultInterval);
-          }
+          if (tab && !overrides.has(id)) local.tabs.push(tab);
         }
       }
       validateLocal(local, source.byId, validation);
+      for (const tab of local.tabs) planData.intervals.add(tab.defaultInterval);
       if (p.links.length || originalLinks.size) {
         const links = new Set(p.links.map((link) => link.nodeId));
         for (const n of elements) {

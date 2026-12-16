@@ -309,6 +309,7 @@ export function applyWordRecords(metadata: WordDocumentMetadata, records: readon
       if (record.field === "fields") fields.set(String(copy.nodeId), copy as unknown as WordMetadata["fields"][number]);
       else (word[record.field] ??= []).push(copy);
     }
+    metadata.word.tabs = metadata.word.tabs.filter(tab => live.has(tab.paragraphNodeId));
     metadata.word.fields = [...fields.values()].filter(field => !removedFields.has(field.nodeId) && live.has(field.nodeId) && (!field.endNodeId || live.has(field.endNodeId)));
     // Tables created in the session need the same native grid record as imported ones.
     const tables = word.tables as {

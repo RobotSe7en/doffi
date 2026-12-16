@@ -272,6 +272,9 @@ export class DocumentKernelState implements DocumentKernel {
     text.setIdentityAliases(this.overlay.decisionAliases(chunkId)?.values() ?? []); return text;
   }
   projectChunk(chunkId: string, branchId: BranchId = "main", selection?: SemanticSelection): ChunkProjectionSnapshot {
+    return this.projectView(chunkId, branchId, selection, false);
+  }
+  private projectView(chunkId: string, branchId: BranchId, selection: SemanticSelection | undefined, borrowed: boolean): ChunkProjectionSnapshot {
     if (branchId !== "main" && !this.overlay.hasPending(branchId, chunkId)) branchId = "main";
     const state = this.chunk(chunkId), suppressed = this.overlay.suppressed(chunkId), text = branchId === "main" ? suppressed ? this.mainTextView(chunkId, state, suppressed) : state.text : this.branchText(chunkId, branchId);
     let marks = state.marks, tree = state.tree, map = state.map;
@@ -285,6 +288,7 @@ export class DocumentKernelState implements DocumentKernel {
       for (const op of ops) { marks.apply(op); tree.apply(op); map.apply(op); }
     }
     if (selection) return cloneValue(projectSelection(chunkId, selection, tree, map, text, marks));
+    if (borrowed) return { chunkId, text: text.text(), runs: text.runs(), marks: marks.project(text), nodes: tree.project(), properties: map.project(), suggestions: this.overlay.hunks(chunkId) };
     return { chunkId, text: text.text(), runs: text.runs(), marks: cloneValue(marks.project(text)), nodes: tree.project().map(node => ({ ...node })), properties: cloneValue(map.project()), suggestions: cloneValue(this.overlay.hunks(chunkId)) };
   }
   registerVersions(chunkId: string, nodeId: string): Readonly<Record<string, ItemId>> {
@@ -305,6 +309,10 @@ export class DocumentKernelState implements DocumentKernel {
     const state = this.chunk(chunkId);
     return { formatVersion: 3, chunkId, operations: [...state.operations.values()].sort(compareOperations),
       versionVector: this.versionVector(), ...(state.baseCheckpoint ? { stateCheckpoint: state.baseCheckpoint } : {}) };
+  }
+  /** @internal Read-only main projection for a disposable codec kernel. May alias kernel state. */
+  projectChunkBorrowed(chunkId: string): ChunkProjectionSnapshot {
+    return this.projectView(chunkId, "main", undefined, true);
   }
   loadChunk(input: KernelChunkSnapshot): void {
     this.loadDecodedChunk(ownSnapshot(input));

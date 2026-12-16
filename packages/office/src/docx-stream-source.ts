@@ -317,5 +317,10 @@ export function probeChunk(
 
 export function checkStrings(value: unknown): void {
   if (typeof value === "string") checkWordString(value);
-  else if (value && typeof value === "object") for (const child of Object.values(value)) checkStrings(child);
+  else if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) checkStrings(value[i]);
+  } else if (value && typeof value === "object") {
+    for (const key in value)
+      if (Object.prototype.hasOwnProperty.call(value, key)) checkStrings((value as Record<string, unknown>)[key]);
+  }
 }

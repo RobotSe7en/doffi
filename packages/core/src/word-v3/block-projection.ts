@@ -378,7 +378,22 @@ function walkRun(run: WordInlineRun, identity: string, visitor: WordSourceVisito
   if (styleId) visitor.leave("span");
   if (typeof target === "string") visitor.leave("span");
 }
-const pathKey = (node: WordSourceElement): string => node.tagName + "\u0000" + JSON.stringify(node.attributes);
+/** @internal Inline path identity depends on the tag and own attributes, in any order. */
+export function samePathElement(a: WordSourceElement, b: WordSourceElement): boolean {
+  if (a === b) return true;
+  if (a.tagName !== b.tagName) return false;
+  const left = a.attributes, right = b.attributes;
+  if (left === right) return true;
+  const owns = Object.prototype.hasOwnProperty;
+  let count = 0;
+  for (const key in left) {
+    if (!owns.call(left, key)) continue;
+    if (!owns.call(right, key) || left[key] !== right[key]) return false;
+    count++;
+  }
+  for (const key in right) if (owns.call(right, key)) count--;
+  return count === 0;
+}
 
 export function walkWordNode(node: WordNodeView, visitor: WordSourceVisitor, options: WordProjectionOptions): void {
   if (node.properties.opaque)
@@ -393,7 +408,7 @@ export function walkWordNode(node: WordNodeView, visitor: WordSourceVisitor, opt
       const run = wordDecorationRun(original, reset);
       const next = options.clearedMarkers?.size ? run.path.map(p => ({ ...p, attributes: effective(p.attributes, options) })) : run.path;
       let shared = 0;
-      while (shared < path.length && shared < next.length && pathKey(path[shared]!) === pathKey(next[shared]!)) shared++;
+      while (shared < path.length && shared < next.length && samePathElement(path[shared]!, next[shared]!)) shared++;
       for (let i = path.length - 1; i >= shared; i--) visitor.leave(path[i]!.tagName);
       for (let i = shared; i < next.length; i++) {
         const source = next[i]!, id = source.attributes["data-node-id"];

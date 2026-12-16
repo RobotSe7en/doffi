@@ -243,6 +243,7 @@ export class WordFlow {
 }
 
 interface StreamSource {
+  css?: ExportCss;
   snapshot: ContentDocumentSnapshot;
   tree: SourceTree;
   output: Buffer;
@@ -415,7 +416,7 @@ export class Exporter {
     this.drawings = new Map((word?.drawings ?? []).map((item) => [item.nodeId, item]));
     for (const item of word?.drawings ?? []) this.drawingIds.set(item.nodeId, ++this.drawingId);
     this.directCss = new ExportCss([], limits);
-    this.css = new ExportCss(
+    this.css = this.stream?.css ?? new ExportCss(
       this.snapshot.styles.map((style) => style.css),
       limits,
       new Set(word?.revisions.map((item) => item.nodeId)),
