@@ -1827,3 +1827,31 @@ it("macOS table split and undo keep the focused row visible exactly once and edi
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });
+
+it("macOS table input targets a formatted empty paragraph without changing the previous cell", async () => {
+  const empty = wordParagraph("", '<w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="24"/></w:rPr>');
+  const h = await openMacParityWorkbench(macosWordDocx(
+    wordParagraph(wordRun("进度")) + '<w:tbl><w:tblGrid><w:gridCol w:w="2100"/><w:gridCol w:w="2100"/></w:tblGrid>' +
+    "<w:tr><w:tc>" + wordParagraph(wordRun("完成数量")) + "</w:tc><w:tc>" + empty + "</w:tc></w:tr></w:tbl>"));
+  const { page } = h;
+  const cells = page.locator(".word-v3-body table td");
+  const values = async () => {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.idle());
+    return cells.allTextContents();
+  };
+  try {
+    await cells.first().click();
+    const target = cells.nth(1);
+    expect(await target.locator("[data-word-paragraph-mark]").count()).toBe(1);
+    await target.click();
+    await page.keyboard.insertText("123");
+    expect(await values()).toEqual(["完成数量", "123"]);
+    await page.evaluate(() => (window as any).mac.reopen());
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await values()).toEqual(["完成数量", ""]);
+    await page.getByRole("button", {name:"重做",exact:true}).click();
+    expect(await values()).toEqual(["完成数量", "123"]);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

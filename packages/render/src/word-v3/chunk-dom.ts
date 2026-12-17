@@ -354,6 +354,14 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
       if (projection && projection.nodeId !== node.nodeId && run.from === projection.from) span.dataset.nodeId = projection.nodeId;
       runMarks(span, run);
       if (run.embed?.kind === "paragraph-mark") {
+        // A formatted empty paragraph has only a noneditable native mark.
+        // Its caret still needs a zero-width source before the mark so a
+        // click in an empty cell cannot target the previous selection.
+        if (run.from === 0) {
+          span.dataset.wordTo = span.dataset.wordFrom;
+          span.append(document.createTextNode(""));
+          element.append(span);
+        }
         const marker = sourceNode(document, run.embed.source, assets) as HTMLElement;
         for (const [key, value] of wordMarkCssEntries(run.marks, run.sourceMarks, run.text, run.path)) marker.style.setProperty(key, value);
         element.append(marker); path = run.path; continue;
