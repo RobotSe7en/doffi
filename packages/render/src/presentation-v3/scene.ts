@@ -92,7 +92,12 @@ export class PresentationV3SceneBuilder {
         let inheritedSource = parent;
         if (child.tagName === "p" || child.tagName === "li") {
           const role = definition.placeholder?.type, style = role === "title" || role === "ctrTitle" ? master.titleStyle : role === "body" ? master.bodyStyle : master.otherStyle;
-          if (style) inheritedSource = { tag: "p", attrs: { class: style + " " + style + "-level-" + (child.attributes["data-office-level"] ?? "0") }, parent };
+          const level = child.attributes["data-office-level"] ?? "0";
+          if (style) inheritedSource = { tag: "p", attrs: { class: style + " " + style + "-level-" + level }, parent };
+          // Free text boxes take the deck's per-level face before the master
+          // fallback. Table entries and shape font references stay independent.
+          if (definition.kind === "text" && !definition.placeholder)
+            inheritedSource = { tag: "p", attrs: { class: "presentation-default presentation-default-level-" + level }, parent: inheritedSource };
         }
         const styleNode: SourceStyleNode = { tag: child.tagName, attrs: child.attributes, parent: inheritedSource }; sources.set(child.nodeId, styleNode);
         child.children.forEach(c => addSources(c, styleNode));

@@ -299,7 +299,7 @@ export class PresentationV3Stage {
       if (this.documentPlane) this.documentPlane.replaceChildren(page);
       else this.viewport.replaceChildren(page);
       page.append(this.interactionLayer);
-      paintPresentationV3Slide(page, scene, {
+      const finishTextLayout = paintPresentationV3Slide(page, scene, {
         assets: styles.presentation.assets,
         media: this.media,
         generation: mediaGeneration,
@@ -431,6 +431,7 @@ export class PresentationV3Stage {
           this.documentPlane.append(note);
         }
       } else this.auditFonts();
+      finishTextLayout();
       this.resize();
       const count = (this.documentPlane ?? page).querySelectorAll("*").length;
       if (count > (this.options.maxNodes ?? 50000)) {

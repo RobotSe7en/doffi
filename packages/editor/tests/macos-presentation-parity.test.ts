@@ -23,6 +23,44 @@ async function fixture(name: string, change: (parts: Record<string, Uint8Array>)
 }
 async function close(): Promise<void> { await browser.page.evaluate(`(async()=>{await e.dispose();await s.dispose()})()`); }
 
+it("uses the deck's text-box level, native insets and literal run spacing through editing and print", async () => {
+  await fixture("01-rich-text", parts => {
+    const deck = "ppt/presentation.xml", slide = "ppt/slides/slide1.xml";
+    const defaults = '<p:defaultTextStyle><a:lvl2pPr><a:defRPr sz="1800"><a:ea typeface="Noto Serif CJK SC"/></a:defRPr></a:lvl2pPr></p:defaultTextStyle>';
+    parts[deck] = strToU8(strFromU8(parts[deck]!).replace("</p:presentation>", defaults + "</p:presentation>"));
+    const body = '<p:txBody><a:bodyPr wrap="none" rIns="0"/><a:lstStyle/><a:p><a:pPr lvl="1"/><a:r><a:t>   文   字</a:t></a:r></a:p></p:txBody>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<p:txBody>[\s\S]*?<\/p:txBody>/, body));
+  });
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const id = s.getSlide(s.loadedChunkIds[0]).objects.find(o => o.kind === "text").nodeId;
+      const read = root => {
+        const box = root.querySelector('[data-presentation-text-object="'+id+'"]'), css = getComputedStyle(box);
+        const content = box.querySelector("p"), run = content.querySelector('[data-office-script="east-asia"]');
+        const spaces = content.querySelector('[data-office-script]').firstChild;
+        const range = document.createRange();
+        range.setStart(spaces, 0); range.setEnd(spaces, 3);
+        return { text: content.textContent, family: getComputedStyle(run).getPropertyValue("--office-font-east-asia"),
+          size: getComputedStyle(run).fontSize, whiteSpace: getComputedStyle(spaces.parentElement).whiteSpace,
+          width: range.getBoundingClientRect().width, insets: [css.paddingTop, css.paddingRight, css.paddingBottom, css.paddingLeft] };
+      };
+      const before = read(e.stage.slide);
+      e.setMode("edit"); await e.idle(); await e.beginTextEdit(id);
+      const editing = read(e.stage.slide); await e.finishTextEdit();
+      const print = await presentationV3.renderPresentationV3Print(s), printed = read(print.pages[0]);
+      print.dispose();
+      return { before, editing, printed, errors, mutated: s.canUndo };
+    })()`);
+    expect(result.errors).toEqual([]);
+    expect(result.mutated).toBe(false);
+    for (const surface of [result.before, result.editing, result.printed]) {
+      expect(surface).toMatchObject({ text: "   文   字", family: expect.stringContaining("Noto Serif CJK SC"),
+        size: "24px", whiteSpace: "pre", insets: ["4.8px", "0px", "4.8px", "9.6px"] });
+      expect(surface.width).toBeGreaterThan(0);
+    }
+  } finally { await close(); }
+});
+
 it("MAC-PPT-STRUT keeps 10pt runs below inherited 36pt paragraph struts in preview, editing, undo and print", async () => {
   await fixture("01-rich-text", parts => {
     const key = "ppt/slides/slide1.xml", xml = strFromU8(parts[key]!);
@@ -225,7 +263,7 @@ it("applies the V1 top/bottom line trim, Latin/CJK fallback and synthetic bold t
     // Shape 1: anchor="t" with 150% proportional leading (shifts downward relative to CSS half-leading)
     '<p:sp><p:nvSpPr><p:cNvPr id="101" name="Top150"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="4572000" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="2400"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>一点五倍行距</a:t></a:r></a:p></p:txBody></p:sp>',
     // Shape 2: anchor="b" with 90% proportional leading (shifts upward to cancel negative half-leading overhang)
-    '<p:sp><p:nvSpPr><p:cNvPr id="102" name="Bot90"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1828800"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="b" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="3200" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>紧行距底对齐</a:t></a:r></a:p></p:txBody></p:sp>',
+    '<p:sp><p:nvSpPr><p:cNvPr id="102" name="Bot90"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1828800"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="b" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="3200" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>紧行距底对齐</a:t></a:r><a:r><a:rPr sz="3200" b="1"><a:ea typeface="宋体"/></a:rPr><a:t>别名</a:t></a:r></a:p></p:txBody></p:sp>',
     // Shape 3: uninstalled font pure ASCII vs mixed CJK+ASCII runs, plus bold single-weight SimSun vs dual-weight Microsoft YaHei
     '<p:sp><p:nvSpPr><p:cNvPr id="103" name="Fonts"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="2971800"/><a:ext cx="6858000" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t"/><a:lstStyle/>' +
       '<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Missing Custom Display 999"/><a:ea typeface="Missing Custom Display 999"/></a:rPr><a:t>2026</a:t></a:r></a:p>' +
@@ -263,6 +301,7 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
     for (const state of [r.before, r.editing, r.print]) {
       expect(parseFloat(state[0].margin)).toBeGreaterThan(0);
       expect(parseFloat(state[1].margin)).toBeLessThan(0);
+      expect(state[1].spans.at(-1)).toEqual(["别名", "SimSun, 宋体", "true", expect.stringContaining("rgb")]);
       const spans = state[2].spans;
       expect(spans[0][1]).toContain(state === r.editing ? "Microsoft YaHei" : "Calibri");
       expect(spans.at(-3)[1]).toContain("Microsoft YaHei");

@@ -37,11 +37,16 @@ export interface PresentationV3SlidePaintOptions {
   readonly svgPrefix?: string;
 }
 /** The active stage and complete print output use this same inert slide painter. */
-export function paintPresentationV3Slide(page: HTMLElement, scene: PresentationV3Scene, options: PresentationV3SlidePaintOptions): void {
-  new SlidePainter(page, options).paint(scene);
+export function paintPresentationV3Slide(page: HTMLElement, scene: PresentationV3Scene, options: PresentationV3SlidePaintOptions): () => void {
+  const painter = new SlidePainter(page, options);
+  painter.paint(scene);
+  // The stage and print paths resolve hosted font aliases in one pass. Fit
+  // the boxes afterwards, just as the active text input does on reconciliation.
+  return () => painter.finishTextLayout();
 }
 class SlidePainter {
   private svgSerial = 0;
+  private readonly textLayouts: (() => void)[] = [];
   private readonly prefix: string;
   constructor(private readonly page: HTMLElement, private readonly options: PresentationV3SlidePaintOptions) { this.prefix = options.svgPrefix ?? "v3-"; }
   paint(scene: PresentationV3Scene): void {
@@ -64,7 +69,10 @@ class SlidePainter {
       const node = [...page.querySelectorAll<HTMLElement>("[data-presentation-object]")].find(node => node.dataset.nodeId === object.node.nodeId);
       if (node) resolveConnector(node, object.definition, objects);
     }
-    decorateLists(page, () => {});
+  }
+  finishTextLayout(): void {
+    for (const layout of this.textLayouts) layout();
+    decorateLists(this.page, () => {});
   }
   private applyStyle(element: HTMLElement, source: SourceStyleNode, scene: PresentationV3Scene): void { for (const [key, value] of Object.entries(scene.resolver.get(source))) element.style.setProperty(key, value); }
   private paintBackground(page: HTMLElement, scene: PresentationV3Scene, generation: number): void {
@@ -81,7 +89,7 @@ class SlidePainter {
     if (coordinateScale !== 1) object = { ...object, geometry: { ...object.geometry, x: object.geometry.x * coordinateScale, y: object.geometry.y * coordinateScale, width: object.geometry.width * coordinateScale, height: object.geometry.height * coordinateScale } };
     const document = parent.ownerDocument, node = document.createElement("div"), { geometry: g, definition } = object;
     this.applyStyle(node, object.source, scene);
-    const insets = [node.style.paddingTop || "0", node.style.paddingRight || "0", node.style.paddingBottom || "0", node.style.paddingLeft || "0"];
+    const insets = textInsets(node);
     for (const [name, value] of Object.entries(object.node.attributes)) if (name.startsWith("data-office-")) node.setAttribute(name, value);
     node.dataset.nodeId = object.node.nodeId; node.dataset.presentationObject = definition.kind; if (object.inherited) node.dataset.presentationInherited = "true";
     node.dataset.presentationCoordinateScale = String(coordinateScale);
@@ -128,10 +136,11 @@ class SlidePainter {
       return;
     }
     if (definition.kind === "table") {
-      const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed";
+      const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed;white-space:pre-wrap";
       const group = document.createElement("colgroup"); for (const width of definition.grid) { const col = document.createElement("col"); col.style.width = width + "pt"; group.append(col); } table.append(group);
       const source = object.node.children.find(n => n.tagName === "table");
       if (source && scene.sources.has(source.nodeId)) this.applyStyle(table, scene.sources.get(source.nodeId)!, scene);
+      if (table.style.whiteSpace === "normal") table.style.whiteSpace = "pre-wrap";
       for (const child of source?.children ?? object.node.children) table.append(this.sourceNode(child, scene));
       const flag = (key: string) => object.node.attributes["data-office-table-" + key] === "true";
       for (const row of table.rows) for (const cell of row.cells) {
@@ -159,8 +168,7 @@ class SlidePainter {
     if (definition.kind !== "connector") {
       const content = document.createElement("div"); content.className = "presentation-v3-text sdk-ppt-text"; content.dataset.presentationTextObject = object.node.nodeId;
       for (const child of object.node.children) content.append(this.sourceNode(child, scene)); node.append(content); this.decorateText(content);
-      layoutTextBox(node, content, object, preset, adjustments, geometry, insets, () => this.prefix + "shape-" + ++this.svgSerial);
-
+      this.textLayouts.push(() => layoutTextBox(node, content, object, preset, adjustments, geometry, insets, () => this.prefix + "shape-" + ++this.svgSerial));
     }
   }
   private decorateText(content: HTMLElement): void { decoratePresentationText(content); }
@@ -194,6 +202,9 @@ function presentationSourceNode(document: Document, node: SlideNodeView, scene: 
     const element = document.createElement(tag);
     for (const [name, value] of Object.entries(node.attributes)) if (!/^on/i.test(name) && !["src", "srcset", "href", "style", "id"].includes(name)) element.setAttribute(name, value);
     const source = scene.sources.get(node.nodeId); if (source) { for (const [key, value] of Object.entries(scene.resolver.get(source))) element.style.setProperty(key, value); }
+    // Materialized CSS defaults would collapse leading and repeated spaces
+    // inside a run and defeat the text body's own wrapping mode.
+    if (element.style.whiteSpace === "normal") element.style.whiteSpace = "inherit";
     element.dataset.nodeId = node.nodeId;
     if (node.attributes["data-office-field"] === "slidenum" && scene.slideNumber !== undefined) {
       fieldSourceText.set(element, node.text ?? "");
@@ -252,6 +263,10 @@ function decoratePresentationText(content: HTMLElement, typographyEnabled = true
     }
   }
 
+// DrawingML bodyPr defaults, in points. An explicit zero overrides them.
+function textInsets(node: HTMLElement): string[] {
+  return [node.style.paddingTop || "3.6pt", node.style.paddingRight || "7.2pt", node.style.paddingBottom || "3.6pt", node.style.paddingLeft || "7.2pt"];
+}
 function setObjectFrame(node: HTMLElement, g: PresentationGeometry): void {
   node.style.position = "absolute"; node.style.left = g.x + "pt"; node.style.top = g.y + "pt"; node.style.width = g.width + "pt"; node.style.height = g.height + "pt"; node.style.margin = "0"; node.style.padding = "0"; node.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; node.style.transformOrigin = "50% 50%";
 }
@@ -268,7 +283,7 @@ function textGeometry(object: PresentationV3SceneObject): { preset: string; adju
   return { preset, adjustments, geometry };
 }
 function layoutTextBox(node: HTMLElement, content: HTMLElement, object: PresentationV3SceneObject, preset: string, adjustments: Record<string, number>, geometry: ReturnType<typeof evaluatePresentationPreset>, insets: readonly string[], nextSvgId: () => string, resetGeometry = false): void {
-  const { definition, geometry: g } = object, document = node.ownerDocument, computed = document.defaultView!.getComputedStyle(node), anchor = computed.getPropertyValue("--office-text-anchor").trim(), textProperties = "text" in definition ? definition.text ?? {} : {}, outline = content.style.outline;
+  const { definition, geometry: g } = object, document = node.ownerDocument, computed = document.defaultView!.getComputedStyle(node), anchor = computed.getPropertyValue("--office-text-anchor").trim() || "t", textProperties = "text" in definition ? definition.text ?? {} : {}, outline = content.style.outline;
   const place = (rect: { x: number; y: number; width: number; height: number }): void => {
     content.style.cssText = "position:absolute;" + textTransform(node, rect) + `;padding:${insets.join(" ")};justify-content:${anchor === "ctr" ? "center" : anchor === "b" ? "flex-end" : "flex-start"};white-space:${textProperties.wrap === false ? "pre" : "pre-wrap"}`;
     if (outline) content.style.outline = outline;
@@ -304,7 +319,7 @@ export function renderPresentationV3TextContent(content: HTMLElement, scene: Pre
   if (object && frame) {
     resetGeometry = parseFloat(frame.style.width) !== object.geometry.width || parseFloat(frame.style.height) !== object.geometry.height;
     frame.style.cssText = ""; for (const [key, value] of Object.entries(scene.resolver.get(object.source))) frame.style.setProperty(key, value);
-    insets = [frame.style.paddingTop || "0", frame.style.paddingRight || "0", frame.style.paddingBottom || "0", frame.style.paddingLeft || "0"]; setObjectFrame(frame, object.geometry);
+    insets = textInsets(frame); setObjectFrame(frame, object.geometry);
     if (object.node.attributes["data-office-hidden"] === "true") frame.style.visibility = "hidden";
   }
   content.replaceChildren(...node.children.map(child => presentationSourceNode(content.ownerDocument, child, scene))); decoratePresentationText(content);
