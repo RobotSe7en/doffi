@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
-import { markViewNode, measureViewContent, ownViewStyle, viewNodeRole } from "./view-nodes.js";
+import { markViewNode, measureViewContent, ownViewAttribute, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
 
 type Kind = "eastAsia" | "letter" | "number" | "other";
@@ -257,6 +257,18 @@ export function composeWordTypography(
     visit(paragraph);
   }
   // Phase 2 (WRITE ONLY): Apply all paragraph styles and autospace nodes.
+  // Keep graphic anchors on their measured line even when the adjacent
+  // glyphs need a baseline adjustment. Recomposition may remove a drawing.
+  const target = scope ?? root;
+  for (const run of target.querySelectorAll("[data-sdk-word-graphic-run]"))
+    run.removeAttribute("data-sdk-word-graphic-run");
+  for (const graphic of target.querySelectorAll("[data-word-drawing],img")) {
+    const run = graphic.closest<HTMLElement>("[data-word-run]");
+    if (run && !run.hasAttribute("data-sdk-word-graphic-run")) {
+      ownViewAttribute(run, "data-sdk-word-graphic-run");
+      run.setAttribute("data-sdk-word-graphic-run", "");
+    }
+  }
   for (const { paragraph, exact, exactRuns, kinsoku, wrap, inkShift } of paragraphWrites) {
     if (exact) {
       ownViewStyle(paragraph, "min-height");

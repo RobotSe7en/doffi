@@ -26,7 +26,7 @@ export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shado
 .word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
 .word-main{widows:1;orphans:1}
 .word-v3-page .word-v3-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
-.word-v3-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not(:has([data-word-drawing],img)){position:relative;top:var(--sdk-word-ink-shift)}
+.word-v3-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not([data-sdk-word-graphic-run]){position:relative;top:var(--sdk-word-ink-shift)}
 
 :where(.word-main section > p[data-word-line-rule="auto"][data-sdk-word-auto-line-multiple]:not([data-sdk-word-auto-line-multiple="1"])){widows:2;orphans:2}
 [data-sdk-word-autospace]::before{content:" "}span.sdk-word-kinsoku-boundary[aria-hidden="true"]::before{content:"\\2060"}
