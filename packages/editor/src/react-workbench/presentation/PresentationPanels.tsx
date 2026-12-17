@@ -99,16 +99,17 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
     setMobileOpen(false);
     setTableRequest(null);
     setChartRequest(null);
-    const pitch = (small: boolean): number => {
+    const viewport = () => {
       const size = runtime.editor.session.getStyles().presentation.metadata.presentation.size;
-      return Math.max(small ? 80 : 100, Math.round(((small ? 68 : 102) * size.height) / size.width) + 23);
+      const width = narrow.matches ? 68 : wide.matches ? 140 : 102;
+      return { width, pitch: Math.max(narrow.matches ? 80 : 100, Math.round(width * size.height / size.width) + 18) };
     };
     const r = runtime,
       document = rail.current.ownerDocument,
       narrow = document.defaultView!.matchMedia("(max-width: 1100px)"),
+      wide = document.defaultView!.matchMedia("(min-width: 1440px)"),
       strip = new PresentationThumbnailStrip(rail.current, r.editor.session, {
-        width: narrow.matches ? 68 : 102,
-        pitch: pitch(narrow.matches),
+        ...viewport(),
         maxEntries: 64,
         maxBytes: 24000000,
         onSelect: (id) => {
@@ -125,10 +126,20 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
           ).find((image) => image.dataset.assetSha256 === sha && image.complete && image.naturalWidth > 0),
         onError: r.report,
       });
+    let previousIndex = -1;
     const decorate = (): void => {
       const state = r.state,
         active = state?.slides[state.activeSlideIndex]?.chunkId;
       if (active) strip.setActive(active);
+      const first = r.editor.session.getStyles().presentation.metadata.presentation.firstSlideNumber ?? 1;
+      if (state && active && state.activeSlideIndex !== previousIndex && strip.element.clientHeight) {
+        previousIndex = state.activeSlideIndex;
+        const { pitch } = viewport();
+        const top = pitch * previousIndex;
+        const { scrollTop, clientHeight } = strip.element;
+        if (top < scrollTop) strip.element.scrollTop = top;
+        else if (top + pitch > scrollTop + clientHeight) strip.element.scrollTop = top + pitch - clientHeight;
+      }
       const positions = new Map(state?.slides.map((slide, index) => [slide.chunkId, { slide, index }]));
       const catalog = new Map(r.editor.session.getSlides().map((slide) => [slide.chunkId, slide.slide]));
       for (const item of strip.element.querySelectorAll<HTMLButtonElement>("[data-slide-chunk-id]")) {
@@ -137,7 +148,7 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
         const { slide, index } = entry;
         const caption = item.lastElementChild,
           title =
-            String(index + 1) +
+            String(first + index) +
             ". " +
             (() => {
               const source = catalog.get(slide.chunkId);
@@ -146,20 +157,37 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
                 : slide.title || "幻灯片";
             })();
         if (caption && caption.textContent !== title) caption.textContent = title;
+        item.dataset.slideNumber = String(first + index);
         item.title = slide.title + (slide.commentCount ? ` · ${slide.commentCount} 条批注` : "");
         if (slide.commentCount) item.dataset.commentCount = String(slide.commentCount);
         else delete item.dataset.commentCount;
       }
     };
     const resizeStrip = (): void => {
+      const { width, pitch } = viewport();
+      previousIndex = -1;
       void strip
-        .setViewport(narrow.matches ? 68 : 102, pitch(narrow.matches))
+        .setViewport(width, pitch)
         .then(decorate)
         .catch(r.report);
     };
     narrow.addEventListener("change", resizeStrip);
+    wide.addEventListener("change", resizeStrip);
     const observer = new document.defaultView!.MutationObserver(decorate);
     observer.observe(strip.element, { childList: true, subtree: true });
+    // Stage images decode asynchronously. Reuse them after the first paint
+    // without fetching other slides' images or retaining the decoded files.
+    const stage = r.editor.stage, win = document.defaultView!;
+    let imageFrame = 0;
+    const imageLoaded = (event: Event): void => {
+      if (imageFrame || !(event.target instanceof win.HTMLImageElement) || !event.target.dataset.assetSha256) return;
+      const slide = stage.activeChunkId;
+      imageFrame = win.requestAnimationFrame(() => {
+        imageFrame = 0;
+        if (slide && stage.activeChunkId === slide) strip.invalidate(slide);
+      });
+    };
+    stage.root.addEventListener("load", imageLoaded, true);
     const off = r.editor.subscribe(decorate);
     let released = false;
     const dispose = (): void => {
@@ -167,8 +195,11 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
       released = true;
       disposed.current = true;
       off();
+      stage.root.removeEventListener("load", imageLoaded, true);
+      win.cancelAnimationFrame(imageFrame);
       observer.disconnect();
       narrow.removeEventListener("change", resizeStrip);
+      wide.removeEventListener("change", resizeStrip);
       strip.dispose();
       noteComposing.current = false;
     };
@@ -242,9 +273,6 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
   return (
     <>
       <aside className="wb-ppt-rail" aria-label="幻灯片导航" hidden={state?.presenting}>
-        <div className="wb-ppt-rail-heading">
-          幻灯片<span>{state?.slideCount ?? 0}</span>
-        </div>
         <div className="wb-ppt-rail-actions">
           {runtime &&
             ["add-slide", "duplicate-slide", "delete-slide", "slide-up", "slide-down"].map((id) => (
@@ -255,6 +283,17 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
       </aside>
       <div className="wb-ppt-center">
         {children}
+        {!notesOpen && !state?.presenting && (
+          <button type="button" className="wb-ppt-notes-prompt" disabled={unavailable}
+            onClick={() => {
+              notesVisible.current = true;
+              setNotesOpen(true);
+              runtime?.refresh();
+              notes.current?.ownerDocument.defaultView?.requestAnimationFrame(() => notes.current?.focus());
+            }}>
+            {state?.notes.trim() || "单击此处添加备注"}
+          </button>
+        )}
         <section className="wb-ppt-notes" hidden={state?.presenting || !notesOpen}>
           <div className="wb-ppt-notes-header">
             演讲者备注<span>离开输入框后保存到当前页</span>
@@ -262,7 +301,7 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
           <textarea
             ref={notes}
             aria-label="演讲者备注"
-            placeholder="添加演讲者备注…"
+            placeholder="单击此处添加备注"
             readOnly={state?.mode !== "edit" || state?.presenting}
             disabled={
               (!!runtime?.unavailable() && !noteComposing.current) || !!state?.textEditing?.composing || !chunkId

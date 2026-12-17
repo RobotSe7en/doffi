@@ -775,3 +775,35 @@ it("keeps chart drafts isolated from remote changes, detects same-data conflicts
   })()`);
   expect(result).toEqual({unrelated:true,retained:true,conflict:true,reloaded:true,refreshed:true,beforeAdvanced:0,advanced:72,saved:72,failures:[]});
 });
+
+it.each([0, 7])("keeps physical slide navigation with a displayed starting number of %i and a focusable notes prompt", async first => {
+  const fixture = new Map(readDocumentZip(new Uint8Array(await readFile(workbenchRepository + "/examples/pptx/02-theme-placeholders.pptx")), { container: "opc" }));
+  const main = "ppt/presentation.xml";
+  const xml = new TextDecoder().decode(fixture.get(main)).replace(/ firstSlideNum="[^"]*"/, "");
+  fixture.set(main, new TextEncoder().encode(xml.replace("<p:presentation ", '<p:presentation firstSlideNum="' + first + '" ')));
+  const { page } = harness;
+  await page.setViewportSize({ width: 1760, height: 1080 });
+  const result = await page.evaluate(async source => {
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI;
+    const store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "offset", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await global.presentationWorkbenchOffice.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "offset" });
+    const { instance: wb, session, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store });
+    try {
+      await wb.executeCommand("notes");
+      await wb.settled();
+      const rail = wb.element.querySelector(".wb-ppt-thumbnails button");
+      const value = rail.dataset.slideNumber, physical = rail.getAttribute("aria-label");
+      const prompt = wb.element.querySelector(".wb-ppt-notes-prompt");
+      prompt.click();
+      await wb.settled();
+      await new Promise(requestAnimationFrame);
+      return { value, physical, focused: document.activeElement === wb.element.querySelector(".wb-ppt-notes textarea"),
+        width: rail.querySelector("canvas").width, summary: wb.element.querySelector(".wb-status-summary").textContent, failures };
+    } finally {
+      await wb.dispose();
+      await session.dispose();
+    }
+  }, Array.from(writeDocumentZip(fixture, { container: "opc" })));
+  expect(result).toMatchObject({ value: String(first), physical: "幻灯片 1", width: 140, focused: true, failures: [] });
+  expect(result.summary).toContain("幻灯片 " + first + " / " + first + " .. ");
+});

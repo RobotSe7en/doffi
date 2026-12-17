@@ -455,18 +455,30 @@ export function PresentationWorkbench(
     },
     ...(props.contextualTabExtensions ?? []),
   ];
+  const firstNumber = runtime?.editor.session.getStyles().presentation.metadata.presentation.firstSlideNumber ?? 1;
   const status = (
     <>
       <span className="wb-status-summary">
-        <span>{state ? `${state.slideCount} 张幻灯片` : "正在打开…"}</span>
+        <span>{state && state.slideCount
+          ? `幻灯片 ${firstNumber + state.activeSlideIndex} / ${firstNumber === 1 ? state.slideCount : firstNumber + " .. " + (firstNumber + state.slideCount - 1)}`
+          : state ? "0 张幻灯片" : "正在打开…"}</span>
         <span>简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
           {state
-            ? `第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
+            ? `${state.slideCount} 张幻灯片 · 第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
             : ""}
         </span>
       </span>
       <div className="wb-status-controls wb-ppt-status-controls">
+        <div className="wb-ppt-view-controls">
+          {runtime && (
+            <>
+              <RibbonTool commandId="notes" icon="file" target={runtime.registry} onError={runtime.report} />
+              {tools(["comments"])}
+              <RibbonTool commandId="preview" icon="panel" target={runtime.registry} onError={runtime.report} />
+            </>
+          )}
+        </div>
         <button
           type="button"
           aria-label="从当前幻灯片放映"

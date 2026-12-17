@@ -98,11 +98,13 @@ export class PresentationV3Stage {
     this.interactionLayer.className = "presentation-v3-overlay";
     if (options.layout === "document") {
       this.element.style.cssText =
-        "position:relative;width:100%;height:100%;min-height:240px;display:flex;flex-direction:column;overflow:auto;background:#eceef1";
+        "position:relative;width:100%;height:100%;min-height:240px;display:flex;flex-direction:column;overflow:auto;background:#f5f5f5";
       style.textContent +=
         ".presentation-v3-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.presentation-v3-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.presentation-v3-document>.presentation-v3-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.presentation-v3-document .presentation-v3-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
     }
-    style.textContent += ":host([data-presenting]){overflow:hidden!important;background:#132033!important}" +
+    style.textContent += ".presentation-v3-document[data-paper-only]{padding:0}" +
+      ".presentation-v3-document[data-paper-only]>.presentation-v3-slide{margin:0!important;box-shadow:0 6px 20px #0001}" +
+      ":host([data-presenting]){overflow:hidden!important;background:#132033!important}" +
       ":host([data-presenting]) .presentation-v3-document{padding:0}" +
       ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide)," +
       ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +
@@ -311,14 +313,14 @@ export class PresentationV3Stage {
           | readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[]
           | undefined;
         const notes = stories?.find((story) => story.kind === "notes");
-        if (notes) {
+        const notesText = notes && view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text;
+        if (notesText?.trim()) {
           const details = document.createElement("details"),
             summary = document.createElement("summary"),
             body = document.createElement("p");
           details.className = "sdk-ppt-notes";
           summary.textContent = "演讲者备注";
-          body.textContent =
-            view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "";
+          body.textContent = notesText;
           details.append(summary, body);
           details.addEventListener("toggle", () => this.resize());
           this.documentPlane.append(details);
@@ -543,9 +545,14 @@ export class PresentationV3Stage {
     const pageWidth = (this.currentScene.width * 4) / 3,
       pageHeight = (this.currentScene.height * 4) / 3;
     const documentMode = !!this.documentPlane;
+    // A single sheet without a report below it fits the window with a
+    // fixed screen gutter. Actual notes/comments keep the scrolling layout.
+    const paperOnly = this.documentPlane?.childElementCount === 1 ||
+      (this.documentPlane?.childElementCount === 2 && this.documentPlane.lastElementChild?.classList.contains("sdk-font-note"));
+    this.documentPlane?.toggleAttribute("data-paper-only", paperOnly);
     const scale =
       this.presenting ? Math.min(width / pageWidth, height / pageHeight) : this.requestedZoom ??
-      (documentMode
+      (paperOnly ? Math.max(.25, Math.floor(100 * Math.min(4, (width - 36) / pageWidth, (height - 36) / pageHeight)) / 100) : documentMode
         ? Math.max(
             0.5,
             Math.min(
@@ -561,7 +568,7 @@ export class PresentationV3Stage {
       this.activePage.style.transform = "none";
       this.activePage.style.left = "0";
       this.activePage.style.top = "0";
-      const paperWidth = pageWidth + (this.presenting ? 0 : 48);
+      const paperWidth = pageWidth + (this.presenting || paperOnly ? 0 : 48);
       this.documentPlane.style.width = paperWidth + "px";
       this.documentPlane.style.transform = `scale(${scale})`;
       this.documentPlane.style.left =
@@ -569,7 +576,7 @@ export class PresentationV3Stage {
       this.viewport.style.width =
         Math.max(width, paperWidth * scale) + "px";
       this.viewport.style.height =
-        (this.presenting ? pageHeight : this.documentHeight || pageHeight + 48) * scale + "px";
+        (this.presenting || paperOnly ? pageHeight : this.documentHeight || pageHeight + 48) * scale + "px";
     } else {
       this.activePage.style.transform = `scale(${scale})`;
       this.activePage.style.left = (width - pageWidth * scale) / 2 + "px";

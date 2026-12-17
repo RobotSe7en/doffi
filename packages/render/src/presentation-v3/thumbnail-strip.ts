@@ -1,5 +1,5 @@
 import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
-import type { PresentationKernelSession } from "@doffi/core";
+import type { PresentationKernelSession, PresentationStyles, SlideNodeView } from "@doffi/core";
 import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail } from "./chart-thumbnail.js";
 import { svgPath } from "../drawing/svg.js";
 import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
@@ -42,7 +42,7 @@ export class PresentationThumbnailCache {
 function release(source: HTMLCanvasElement | ImageBitmap): void { if ("close" in source) source.close(); else { source.width = 0; source.height = 0; } }
 /** Direct low-resolution 2D projection. It creates no slide DOM and never reads
  * offscreen slide media; already decoded active media can be shared by the host. */
-export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"]): void {
+export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"], assets?: PresentationStyles["presentation"]["assets"]): void {
   const context = canvas.getContext("2d"); if (!context) throw new DocumentError("UnsupportedFeature", "A standard 2D canvas is required.");
   context.clearRect(0, 0, canvas.width, canvas.height); context.save(); context.scale(canvas.width / scene.width, canvas.height / scene.height);
   const background = scene.resolver.get(scene.source);
@@ -61,6 +61,47 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
   context.fillRect(0, 0, scene.width, scene.height);
   const picture = scene.background && imageSource?.(scene.background.sha256);
   if (picture) context.drawImage(picture, 0, 0, scene.width, scene.height);
+  const cssFor = (node: SlideNodeView) => {
+    const source = scene.sources.get(node.nodeId);
+    return source ? scene.resolver.get(source) : undefined;
+  };
+  const paintText = (node: SlideNodeView, width: number, height: number): void => {
+    if (width <= 0 || height <= 0) return;
+    const paragraphs: SlideNodeView[] = [];
+    const collect = (n: SlideNodeView): void => {
+      if (n.tagName === "p" || n.tagName === "li") paragraphs.push(n);
+      else n.children.forEach(collect);
+    };
+    collect(node);
+    if (!paragraphs.length) paragraphs.push(node);
+    context.save();
+    context.beginPath();
+    context.rect(0, 0, width, height);
+    context.clip();
+    const box = cssFor(node);
+    const left = parseFloat(box?.["padding-left"] ?? "0") || 0;
+    const right = parseFloat(box?.["padding-right"] ?? "0") || 0;
+    let y = parseFloat(box?.["padding-top"] ?? "0") || 0;
+    for (const paragraph of paragraphs) {
+      const text = presentationV3Text(paragraph);
+      if (!text) continue;
+      let run = paragraph;
+      while (run.children[0] && run.children[0].tagName !== "#text") run = run.children[0];
+      const style = cssFor(run) ?? box;
+      const size = parseFloat(style?.["font-size"] ?? "16") || 16;
+      const align = style?.["text-align"];
+      const available = Math.max(1, width - left - right);
+      context.textAlign = align === "right" ? "right" : align === "center" ? "center" : "left";
+      const x = left + (align === "right" ? available : align === "center" ? available / 2 : 0);
+      context.font = `${style?.["font-style"] ?? "normal"} ${style?.["font-weight"] ?? "normal"} ${size}px ${style?.["font-family"] ?? "sans-serif"}`;
+      context.fillStyle = style?.color ?? "#111";
+      for (const line of text.split("\n")) {
+        context.fillText(line, x, y + Math.min(size, height * .85), available);
+        y += size * 1.2;
+      }
+    }
+    context.restore();
+  };
   const paint = (object: PresentationV3SceneObject): void => {
     const { geometry: g, definition, node } = object, style = scene.resolver.get(object.source);
     if (node.attributes["data-office-hidden"] === "true") return;
@@ -70,18 +111,46 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
       const x = Number(node.attributes["data-office-child-x"] ?? 0), y = Number(node.attributes["data-office-child-y"] ?? 0), w = Number(node.attributes["data-office-child-width"] ?? g.width), h = Number(node.attributes["data-office-child-height"] ?? g.height); context.scale(g.width / w, g.height / h); context.translate(-x, -y); object.children.forEach(paint);
     } else if (definition.kind === "image") {
       const imageNode = (function findImage(node: typeof object.node): typeof node | undefined { return node.tagName === "img" ? node : node.children.map(findImage).find(Boolean); })(node);
-      const asset = (node.properties.asset ?? imageNode?.properties.asset) as unknown as { sha256?: string } | undefined, image = asset?.sha256 ? imageSource?.(asset.sha256) : undefined;
-      if (image) context.drawImage(image, 0, 0, g.width, g.height); else { context.fillStyle = "#dbe4ec"; context.fillRect(0, 0, g.width, g.height); context.strokeRect(0, 0, g.width, g.height); context.beginPath(); context.moveTo(0, g.height); context.lineTo(g.width * .4, g.height * .3); context.lineTo(g.width, g.height); context.stroke(); }
+      const asset = (node.properties.asset ?? imageNode?.properties.asset ?? assets?.[node.attributes.src ?? imageNode?.attributes.src ?? ""]) as unknown as { sha256?: string } | undefined;
+      const image = asset?.sha256 ? imageSource?.(asset.sha256) : undefined;
+      if (image) {
+        const crop = (side: string) => Number(node.attributes["data-office-crop-" + side] ?? 0);
+        const left = crop("left"), top = crop("top"), width = 1 - left - crop("right"), height = 1 - top - crop("bottom");
+        context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip();
+        if (width > 0 && height > 0) context.drawImage(image, -g.width * left / width, -g.height * top / height, g.width / width, g.height / height);
+      } else { context.fillStyle = "#dbe4ec"; context.fillRect(0, 0, g.width, g.height); context.strokeRect(0, 0, g.width, g.height); context.beginPath(); context.moveTo(0, g.height); context.lineTo(g.width * .4, g.height * .3); context.lineTo(g.width, g.height); context.stroke(); }
     } else if (definition.kind === "chart") {
       const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId);
       if (chart && data) paintPresentationV3ChartThumbnail(context, planPresentationV3ChartThumbnail(chart, data, g.width, g.height), g.width, g.height);
     } else if (definition.kind === "table") {
-      const rows = node.children.flatMap(child => child.tagName === "tbody" || child.tagName === "thead" ? child.children : child.tagName === "tr" ? [child] : []), rowHeight = g.height / Math.max(1, rows.length); let y = 0;
-      for (const row of rows) { let x = 0; row.children.forEach((cell, i) => { const width = definition.grid[i] ?? g.width / definition.grid.length; context.strokeRect(x, y, width, rowHeight); context.font = "10px sans-serif"; context.fillStyle = "#111"; context.fillText(presentationV3Text(cell), x + 2, y + Math.min(rowHeight - 2, 12), width - 4); x += width; }); y += rowHeight; }
+      const table = node.children.find(child => child.tagName === "table") ?? node;
+      const rows = table.children.flatMap(child => child.tagName === "tbody" || child.tagName === "thead" ? child.children : child.tagName === "tr" ? [child] : []);
+      const heights = rows.map(row => parseFloat(cssFor(row)?.height ?? "") || g.height / rows.length);
+      const total = heights.reduce((a, b) => a + b, 0);
+      let y = 0;
+      for (const [r, row] of rows.entries()) {
+        const rowHeight = heights[r]! * g.height / total;
+        let x = 0;
+        row.children.forEach((cell, i) => {
+          const width = definition.grid[i] ?? g.width / definition.grid.length;
+          context.save(); context.translate(x, y);
+          context.fillStyle = cssFor(cell)?.["background-color"] ?? "transparent";
+          context.fillRect(0, 0, width, rowHeight);
+          context.strokeRect(0, 0, width, rowHeight);
+          paintText(cell, width, rowHeight);
+          context.restore();
+          x += width;
+        });
+        y += rowHeight;
+      }
     } else {
       const preset = definition.kind === "geometry" ? definition.preset : definition.kind === "connector" ? definition.routing === "straight" ? "straightConnector1" : "bentConnector3" : "rect", evaluated = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, g.width, g.height) : evaluatePresentationPreset(preset, g.width, g.height);
-      for (const path of evaluated.paths) { const shape = new Path2D(svgPath(path)); if (path.fill && definition.kind === "geometry") context.fill(shape); if (path.stroke && definition.kind !== "text") context.stroke(shape); }
-      const text = presentationV3Text(node); if (text) { context.beginPath(); context.rect(0, 0, g.width, g.height); context.clip(); const fontSize = parseFloat(style["font-size"] ?? "16") || 16; context.font = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${fontSize}px ${style["font-family"] ?? "sans-serif"}`; context.fillStyle = style.color ?? "#111"; text.split("\n").forEach((line, i) => context.fillText(line, 2, fontSize * (i + 1), Math.max(1, g.width - 4))); }
+      for (const path of evaluated.paths) {
+        const shape = new Path2D(svgPath(path));
+        if (path.fill && definition.kind === "geometry" && style["--office-fill-kind"] !== "none") context.fill(shape);
+        if (path.stroke && definition.kind !== "text" && style["--office-line-kind"] !== "none") context.stroke(shape);
+      }
+      if (presentationV3Text(node)) paintText(node, g.width, g.height);
     }
     context.restore();
   };
@@ -222,7 +291,7 @@ export class PresentationThumbnailStrip {
                 this.background = { key: bg.sha256, image };
               }
               const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height;
-              paintPresentationV3Thumbnail(canvas, scene, sha => this.options.imageSource?.(sha) ?? (sha === this.background?.key ? this.background.image : undefined));
+              paintPresentationV3Thumbnail(canvas, scene, sha => this.options.imageSource?.(sha) ?? (sha === this.background?.key ? this.background.image : undefined), this.session.getStyles().presentation.assets);
               let source: HTMLCanvasElement | ImageBitmap = canvas;
               const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
               if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }
