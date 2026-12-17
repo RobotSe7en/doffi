@@ -51,6 +51,7 @@ export interface PresentationRuntime {
 }
 export interface PresentationRuntimeFiles {
   readonly image: RefObject<HTMLInputElement | null>;
+  readonly replaceImage: RefObject<HTMLInputElement | null>;
   readonly open: RefObject<HTMLInputElement | null>;
 }
 export function createPresentationRuntime(
@@ -177,6 +178,8 @@ export function createPresentationRuntime(
   };
   const global = () => session.canEditDefinitions && config.hostActions?.canEditPresentationDefinitions !== false;
   const currentComment = () => state?.comments.find(c=>c.annotationId===current().currentCommentId) ?? state?.comments[0];
+  const picture = () => state?.selectedObjects.length === 1 && state.selectedObjects[0]?.type === "image"
+    ? state.selectedObjects[0] : undefined;
   const specs: WorkbenchCommandSpec[] = [
     command("comment", "新建批注", () => panels?.toggleComments(true)),
     command("prev-comment", "上一条批注", async () => { panels?.toggleComments(true); await current().stepComment(-1); }, false),
@@ -618,6 +621,24 @@ export function createPresentationRuntime(
     command("insert-chart", "插入图表", () =>
       current().insertChart(settings.chartKind),
     ),
+    {
+      id: "replace-image",
+      label: "更改图片",
+      editing: true,
+      immediate: true,
+      enabled: () => !!picture(),
+      run: () => {
+        const input = files.replaceImage.current, image = picture(), chunk = current().stage.activeChunkId;
+        if (!input || !image || !chunk) return;
+        input.dataset.slide = chunk;
+        input.dataset.picture = image.nodeId;
+        input.click();
+      },
+    },
+    command("crop-image", "裁剪", () => current().toggleCrop(), true, {
+      enabled: () => !!picture(),
+      active: () => editor?.cropping ?? false,
+    }),
     {
       id: "insert-image",
       label: "插入图片",

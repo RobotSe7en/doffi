@@ -52,6 +52,7 @@ export function PresentationWorkbench(
   const root = useRef<HTMLElement | null>(null),
     host = useRef<HTMLDivElement | null>(null),
     image = useRef<HTMLInputElement | null>(null),
+    replaceImage = useRef<HTMLInputElement | null>(null),
     open = useRef<HTMLInputElement | null>(null),
     latest = useRef(props),
     [mountedRuntime, setRuntime] = useState<PresentationRuntime | null>(null),
@@ -84,7 +85,7 @@ export function PresentationWorkbench(
       host.current,
       root.current,
       latest.current,
-      { image, open },
+      { image, replaceImage, open },
       (next) => {
         if (active) redraw(next);
       },
@@ -148,6 +149,9 @@ export function PresentationWorkbench(
     activeTable =
       !!state?.activeTableCell ||
       !!state?.selectedObjects.some((object) => object.type === "table"),
+    activePicture =
+      state?.selectedObjects.length === 1 &&
+      state.selectedObjects[0]?.type === "image",
     activeChart =
       state?.selectedObjects.length === 1 &&
       state.selectedObjects[0]?.type === "chart",
@@ -424,33 +428,40 @@ export function PresentationWorkbench(
     },
     {
       id: "object-format",
-      label: "对象格式",
+      label: activePicture ? "图片格式" : "对象格式",
       contextual: true,
       isVisible: () => mode === "edit" && activeObject,
       render: () => (
-        <RibbonGroup title="对象排列" className="wb-ppt-two-rows">
-          <RibbonRow>
-            {tools([
-              "front",
-              "back",
-              "forward",
-              "backward",
-              "align-left",
-              "align-center",
-              "align-right",
-            ])}
-          </RibbonRow>
-          <RibbonRow>
-            {tools([
-              "align-top",
-              "align-middle",
-              "align-bottom",
-              "flip-horizontal",
-              "flip-vertical",
-              "inspector",
-            ])}
-          </RibbonRow>
-        </RibbonGroup>
+        <>
+          {activePicture && (
+            <RibbonGroup title="图片">
+              {tools(["replace-image", "crop-image"])}
+            </RibbonGroup>
+          )}
+          <RibbonGroup title="对象排列" className="wb-ppt-two-rows">
+            <RibbonRow>
+              {tools([
+                "front",
+                "back",
+                "forward",
+                "backward",
+                "align-left",
+                "align-center",
+                "align-right",
+              ])}
+            </RibbonRow>
+            <RibbonRow>
+              {tools([
+                "align-top",
+                "align-middle",
+                "align-bottom",
+                "flip-horizontal",
+                "flip-vertical",
+                "inspector",
+              ])}
+            </RibbonRow>
+          </RibbonGroup>
+        </>
       ),
     },
     ...(props.contextualTabExtensions ?? []),
@@ -576,6 +587,7 @@ export function PresentationWorkbench(
                       "cut",
                       "paste",
                       "clone",
+                      ...(activePicture ? ["replace-image", "crop-image"] : []),
                       "delete",
                       "comments",
                     ].includes(command.id),
@@ -600,6 +612,21 @@ export function PresentationWorkbench(
           {error}
         </div>
       )}
+      <input
+        ref={replaceImage}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp"
+        className="wb-ppt-file"
+        aria-label="替换图片文件"
+        disabled={busy || mode !== "edit" || !activePicture}
+        onChange={(event) => {
+          const input = event.currentTarget, file = input.files?.[0];
+          const { slide, picture } = input.dataset;
+          input.value = "";
+          if (file && runtime && slide && picture)
+            void runtime.run(() => runtime.editor.replaceImageFile(file, { chunkId: slide, nodeId: picture })).catch(runtime.report);
+        }}
+      />
       <input
         ref={image}
         type="file"

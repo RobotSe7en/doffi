@@ -617,6 +617,11 @@ export class PresentationKernelSession {
                 if (["flipH", "flipV"].includes(field) ? typeof value !== "boolean" : typeof value !== "number" || !Number.isFinite(value) || ["width", "height"].includes(field) && value <= 0)
                     fail("Invalid object geometry.");
                 tx.set(target.chunkId, target.nodeId, field, value);
+            } else if (field === "crop") {
+                const crop = paint.command(paint.appearance, { crop: value }).crop;
+                if (!crop || (node.properties.object as unknown as PresentationObject)?.kind !== "image" ||
+                    crop.left + crop.right >= 1 || crop.top + crop.bottom >= 1) fail("Invalid image crop.");
+                for (const [key, side] of Object.entries(crop!)) tx.set(target.chunkId, target.nodeId, "attr:data-office-crop-" + key, String(side));
             } else if (field === "fillColor" || field === "strokeColor") {
                 if (value !== null && (typeof value !== "string" || !isValidCssPropertyValue("color", value) || /[;{}!]|var\(/i.test(value))) fail("Invalid object color.");
                 const prefix = field === "fillColor" ? "--office-fill" : "--office-line";
@@ -1394,10 +1399,7 @@ export class PresentationKernelSession {
                 if (sh) styles.push(["--office-shadow-color", paint.color(sh.color)], ["--office-shadow-alpha", String(sh.opacity)],
                     ["--office-shadow-distance", sh.distance + "pt"], ["--office-shadow-direction", String(sh.direction)], ["--office-shadow-blur", sh.blur + "pt"]);
             }
-            if (edit.crop) {
-                if (object.kind !== "image" || edit.crop.left + edit.crop.right >= 1 || edit.crop.top + edit.crop.bottom >= 1) fail("Invalid image crop.");
-                for (const [key, value] of Object.entries(edit.crop)) tx.set(chunkId, nodeId, "attr:data-office-crop-" + key, String(value));
-            }
+            if (edit.crop) await this.writeObjectProperties(tx, target, { crop: edit.crop });
             if (edit.scale) {
                 const { width, height } = this.transforms(chunkId, tx.operations).geometry(nodeId);
                 await this.writeObjectProperties(tx, target, { width: width * edit.scale.x, height: height * edit.scale.y });
@@ -1569,6 +1571,38 @@ export class PresentationKernelSession {
     }
     insertImage(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { if (!mimeType.startsWith("image/"))
         return Promise.reject(new DocumentError("UnsupportedFeature", "An image MIME type is required.")); return this.insertMedia(chunkId, bytes, mimeType, geometry, options); }
+    /** Update a picture in place so that grouping, crop, layering, geometry,
+     * selection and annotations keep the owning object identity. */
+    replaceImage(target: PresentationNodeTarget, bytes: Uint8Array, mimeType: string, options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const { chunkId, nodeId } = target;
+            const frame = await this.target(target), image = frame.children.find(child => child.tagName === "img");
+            const object = frame.properties.object as unknown as PresentationObject;
+            if (object?.kind !== "image" || !image || frame.properties.media || !mimeType.startsWith("image/"))
+                return fail("Select a picture to replace.");
+            validatePresentationMedia(bytes, mimeType);
+            const stored = await this.store.putAsset(bytes, mimeType);
+            const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1]!;
+            const path = "assets/" + stored.sha256 + "." + extension;
+            const ref = presentationValue({ ...stored, path, mimeType });
+            const view = this.loadedChunk(chunkId).view;
+            const preview = view.records.nativePreview as unknown as PresentationMetadata["nativePreview"];
+            let source = image.nodeId;
+            if (preview?.some(entry => entry.feature === "emf-image" && entry.ownerId === nodeId)) {
+                // This preview points at the old EMF. Keep both the original
+                // image and its source relationship recoverable in one Undo.
+                tx.set(chunkId, view.descriptor.rootNodeId, "record:nativePreview",
+                    presentationValue(preview.filter(entry => entry.feature !== "emf-image" || entry.ownerId !== nodeId)));
+                tx.deleted(chunkId, image.nodeId, true);
+                source = this.id("image-source");
+                tx.create(chunkId, source, nodeId, presentationPositionBetween(), "img");
+                tx.set(chunkId, source, "attr:alt", image.attributes.alt ?? "");
+            }
+            tx.set(chunkId, source, "attr:src", path);
+            tx.set(chunkId, source, "asset", ref);
+            if (frame.properties.asset) tx.set(chunkId, nodeId, "asset", ref);
+        }, options);
+    }
     async loadAsset(ref: PresentationCasReference): Promise<CachedAsset> { this.ready(); return this.assetCache.load(ref.sha256, ref.mimeType, ref.byteLength, this.store); }
     async readMediaRange(ref: PresentationCasReference, offset: number, length: number): Promise<Uint8Array> { this.ready(); if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > ref.byteLength)
         fail("Media range is outside the resource."); return this.store.readRange(ref.sha256, offset, length); }

@@ -215,3 +215,44 @@ it("retains PowerPoint's chart preset and rounded frame on strict reopen after n
     } finally { await second.kernel.dispose(); }
   } finally { await first.kernel.dispose(); }
 });
+
+it("removes the former native EMF on image replacement and restores it on undo", async () => {
+  const parts = unzipSync(await readFile(new URL("../../../examples/pptx/07-images.pptx", import.meta.url)));
+  const png = parts["ppt/media/sample.png"]!;
+  delete parts["ppt/media/sample.png"];
+  // EMR_HEADER + one opaque 1 x 1 SRCCOPY stretch DIB + EMR_EOF.
+  const emf = new Uint8Array(88 + 124 + 20), data = new DataView(emf.buffer);
+  const set = (offset: number, ...values: number[]) => values.forEach((n, i) => data.setUint32(offset + 4 * i, n, true));
+  set(0, 1, 88, 0, 0, 1, 1);
+  set(40, 0x464d4520, 0x10000, emf.length, 3, 1);
+  set(88, 81, 124, 0, 0, 1, 1);
+  set(88 + 40, 1, 1, 80, 40, 120, 4, 0, 0xcc0020, 1, 1);
+  set(88 + 80, 40, 1, 1, 0x200001, 0, 4);
+  set(88 + 120, 0x00ff0000, 14, 20, 0, 16, 20);
+  parts["ppt/media/sample.emf"] = emf;
+  for (const name of ["[Content_Types].xml", "ppt/slides/_rels/slide1.xml.rels"])
+    parts[name] = strToU8(strFromU8(parts[name]!).replace("sample.png", "sample.emf").replace("image/png", "image/x-emf"));
+  const store = empty();
+  await importPptxToChunkedPackage(zipSync(parts), store, { documentId: "mac-ppt", mode: "compatible" });
+  const kernel = createPresentationKernelSession({ store, actorId: "picture", clientOptions: { inlineFallback: true } });
+  const save = async () => {
+    await kernel.flush();
+    return unzipSync((await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes);
+  };
+  await kernel.open();
+  try {
+    const chunkId = kernel.loadedChunkIds[0]!, view = kernel.getSlide(chunkId)!;
+    const nodeId = view.objects.find(object => object.kind === "image")!.nodeId;
+    await kernel.replaceImage({ chunkId, nodeId }, png, "image/png");
+    const changed = await save();
+    expect(Object.keys(changed).some(path => path.endsWith(".emf"))).toBe(false);
+    expect(Object.values(changed)).toContainEqual(png);
+    await kernel.undo();
+    const restored = await save();
+    expect(Object.values(restored)).toContainEqual(emf);
+    await kernel.redo();
+    const redone = await save();
+    expect(Object.keys(redone).some(path => path.endsWith(".emf"))).toBe(false);
+    expect(Object.values(redone)).toContainEqual(png);
+  } finally { await kernel.dispose(); }
+});
