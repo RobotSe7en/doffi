@@ -5,6 +5,44 @@ let harness: Awaited<ReturnType<typeof createPresentationV3Browser>>;
 beforeAll(async () => { harness = await createPresentationV3Browser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
 describe("presentation v3 native background and textbox fit", () => {
+  it("inherits wipes only in the show, advances on click and removes the old surface on exit", async () => {
+    const fixture = await presentationV3Fixture(3), styles = await fixture.store.readStyles();
+    const extension = styles.tokens.presentation!, shared = structuredClone(extension.data) as unknown as PresentationSharedData;
+    const wipe = (node: PresentationSourceNode): PresentationSourceNode => node.kind !== "element" ? node : ({
+      ...node, children: node.children.map(wipe),
+      attributes: node.attributes["data-office-kind"] === "layout"
+        ? { ...node.attributes, "data-office-wipe": "r" } : node.attributes,
+    });
+    await fixture.store.writeStyles({ ...styles.tokens, presentation: { ...extension,
+      data: { ...shared, shell: wipe(shared.shell) } as unknown as KernelValue } }, styles.themeCss);
+    await harness.install(fixture.store);
+    const result = await harness.page.evaluate(`(async () => {
+      const p = window.presentationV3, s = p.createPresentationKernelSession({actorId:'show',store:testStore,clientOptions:{inlineFallback:true}});
+      await s.open();
+      const e = p.mountPresentationV3Editor(document.getElementById('host'), s);
+      const stage = e.stage, old = () => stage.root.querySelector('.presentation-v3-outgoing');
+      try {
+        await e.ready;
+        await e.showSlide(1);
+        const editing = !!old();
+        await e.showSlide(0);
+        await e.setPresentationMode(true);
+        const next = new Promise(resolve => stage.onSlide(resolve));
+        stage.slide.click();
+        await next;
+        const animation = old()?.getAnimations()[0];
+        const result = { editing, index: e.getState().activeSlideIndex, inert: old()?.inert,
+          duration: animation?.effect.getTiming().duration, active: stage.mountedSlideCount };
+        await e.showSlide(0);
+        result.back = !!old();
+        await e.showSlide(1);
+        await e.setPresentationMode(false);
+        result.exit = !!old();
+        return result;
+      } finally { e.dispose(); await s.dispose(); }
+    })()`);
+    expect(result).toEqual({editing:false, index:1, inert:true, duration:500, active:1, back:false, exit:false});
+  });
   it("reports a failed automatic slide change once and preserves its rejection for settled", async () => {
     await harness.install((await presentationV3Fixture(13)).store);
     const result = await harness.page.evaluate(`(async () => {

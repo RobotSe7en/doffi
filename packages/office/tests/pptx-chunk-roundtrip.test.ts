@@ -52,6 +52,7 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
     await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
     const stored = await target.readChunk("slide.0");
     expect(new TextDecoder().decode(stored.snapshot)).not.toContain("<p:timing");
+    expect(new TextDecoder().decode(stored.snapshot)).toContain("data-office-wipe");
     const output = await exportChunkedPackageToPptx(target), reopened = openDocument(importPptx(output.bytes, { documentId: "residual", mode: "compatible" }), { kind: "presentation" });
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["animation", "theme-defaults", "transition"]);
 });

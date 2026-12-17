@@ -115,6 +115,13 @@ export class PresentationV3Editor {
     this.makeToolbar();
     const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
     this.listen(this.stage.root, "pointerdown", event => this.pointerDown(event as PointerEvent));
+    this.listen(this.stage.root, "click", event => {
+      if (!this.presentationMode || !this.stage.advancesOnClick || event.defaultPrevented ||
+          (event.target as Element).closest("a,button,input,video,audio,[contenteditable=true]")) return;
+      const click = event as MouseEvent;
+      if (click.button === 0 && !click.metaKey && !click.ctrlKey && !click.altKey)
+        this.navigateSlides(click.shiftKey ? "pageup" : "pagedown");
+    });
     this.listen(this.stage.root, "click", event => { const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); const object = cell?.closest<HTMLElement>("[data-presentation-object]"); if (!(event as MouseEvent).shiftKey && cell?.dataset.nodeId && object?.dataset.nodeId && this.selected.has(object.dataset.nodeId)) { this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId); this.emit(); } });
     this.listen(this.stage.root, "pointermove", event => this.pointerMove(event as PointerEvent));
     this.listen(this.stage.root, "pointerup", event => this.pointerUp(event as PointerEvent));

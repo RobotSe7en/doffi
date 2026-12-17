@@ -34,6 +34,44 @@ export interface PresentationV3StageOptions {
 }
 /** Single mounted slide; adjacent prewarming loads data only and never media. */
 export class PresentationV3Stage {
+  private outgoing?: { page: HTMLElement; animation: Animation } | undefined;
+  private transitionSource() {
+    const slide = this.currentScene?.source;
+    return [slide, slide?.parent, slide?.parent?.parent].find(source => source?.attrs["data-office-wipe"] !== undefined)?.attrs;
+  }
+  get advancesOnClick(): boolean {
+    return this.transitionSource()?.["data-office-advance-click"] !== "false";
+  }
+  private clearWipe(): void {
+    const outgoing = this.outgoing;
+    if (!outgoing) return;
+    this.outgoing = undefined;
+    outgoing.page.remove();
+    outgoing.animation.cancel();
+  }
+  private wipe(previous: HTMLElement, page: HTMLElement, count: number): void {
+    const source = this.transitionSource(), dir = source?.["data-office-wipe"];
+    if (!source || !dir || !["l", "r", "u", "d"].includes(dir) ||
+        typeof previous.animate !== "function" ||
+        previous.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches ||
+        count + previous.querySelectorAll("*").length + 1 > (this.options.maxNodes ?? 50000)) return;
+    // Only retain the already painted, inert outgoing surface while it is
+    // visible. Its interaction layer has moved to the incoming slide.
+    const speed = source["data-office-transition-speed"];
+    const duration = speed === "slow" ? 2000 : speed === "med" ? 1000 : 500;
+    const end = dir === "r" ? "0 0 0 100%" : dir === "l" ? "0 100% 0 0" : dir === "d" ? "100% 0 0 0" : "0 0 100% 0";
+    previous.inert = true;
+    previous.setAttribute("aria-hidden", "true");
+    previous.className = "presentation-v3-outgoing";
+    previous.removeAttribute("data-slide-chunk-id");
+    Object.assign(previous.style, { position:"absolute", pointerEvents:"none", transformOrigin:"0 0", overflow:"hidden", zIndex:"1" });
+    page.before(previous);
+    const animation = previous.animate([{ clipPath: "inset(0 0 0 0)" }, { clipPath: "inset(" + end + ")" }], { duration, easing: "linear" });
+    this.outgoing = { page: previous, animation };
+    animation.onfinish = animation.oncancel = () => {
+      if (this.outgoing?.animation === animation) this.clearWipe();
+    };
+  }
   readonly element: HTMLElement;
   readonly root: ShadowRoot;
   readonly viewport: HTMLElement;
@@ -106,7 +144,7 @@ export class PresentationV3Stage {
       ".presentation-v3-document[data-paper-only]>.presentation-v3-slide{margin:0!important;box-shadow:0 6px 20px #0001}" +
       ":host([data-presenting]){overflow:hidden!important;background:#132033!important}" +
       ":host([data-presenting]) .presentation-v3-document{padding:0}" +
-      ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide)," +
+      ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide):not(.presentation-v3-outgoing)," +
       ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +
       ":host([data-presenting]) .presentation-v3-slide{margin:0!important;box-shadow:none}";
     this.root.append(style, theme, this.viewport);
@@ -269,6 +307,7 @@ export class PresentationV3Stage {
       this.dirty = true;
       return;
     }
+    this.clearWipe();
     this.requestedId = id;
     const index = slides.findIndex(s => s.chunkId === id);
     this.neighbors = [slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter((s): s is string => !!s);
@@ -296,6 +335,8 @@ export class PresentationV3Stage {
       page.className = "presentation-v3-slide";
       this.mediaWork = [];
       this.fontResults = [];
+      const outgoing = this.presenting && this.activePage && index > slides.findIndex(s => s.chunkId === this.activeChunkId)
+        ? this.activePage : undefined;
       this.currentScene = scene;
       this.activePage = page;
       if (this.documentPlane) this.documentPlane.replaceChildren(page);
@@ -443,6 +484,7 @@ export class PresentationV3Stage {
           "The active slide exceeds its DOM node budget.",
         );
       }
+      if (outgoing && this.presenting) this.wipe(outgoing, page, count);
       this.listeners.forEach((listener) => listener(view));
       if (this.options.prewarm !== false) {
         const neighbors = this.neighbors;
@@ -534,6 +576,7 @@ export class PresentationV3Stage {
   }
   setPresenting(enabled: boolean): void {
     if (this.presenting === enabled) return;
+    this.clearWipe();
     this.presenting = enabled;
     this.element.toggleAttribute("data-presenting", enabled);
     if (enabled) this.element.scrollTo(0, 0);
@@ -591,6 +634,7 @@ export class PresentationV3Stage {
   }
   dispose(): void {
     if (this.disposed) return;
+    this.clearWipe();
     this.disposed = true;
     this.generation++;
     for (const off of this.observers.splice(0)) off();

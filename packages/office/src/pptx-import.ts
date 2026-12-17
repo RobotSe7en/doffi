@@ -53,9 +53,13 @@ class Importer {
       checkAttributes(transition, ["spd", "advClick"]);
       checkAttributes(effect, ["dir"]);
       if (!["l", "r", "u", "d"].includes(value(effect, "dir") ?? "l")) fail(effect, "A wipe direction is invalid.");
-      bool(transition, "advClick", true);
+      // Keep the XML residual for native export. The slide renderer only
+      // needs the validated presentation properties, including on layouts.
+      root.attrs["data-office-wipe"] = value(effect, "dir") ?? "l";
+      root.attrs["data-office-transition-speed"] = value(transition, "spd") ?? "fast";
+      root.attrs["data-office-advance-click"] = String(bool(transition, "advClick", true));
       this.context.retainPreview("transition", root.attrs["data-node-id"]!, transition, "Slide transitions require compatible preview.");
-    }
+    } else if (transition && this.context.compatiblePreview) root.attrs["data-office-wipe"] = "none";
     const surface = { id, root, source, themeId }; this.context.surfaces.set(path, surface); this.roots.push(root); return surface;
   }
   readSurface(path: string, type: string, name: string, allowed: string[]): XmlNode {
