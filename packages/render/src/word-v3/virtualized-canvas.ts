@@ -26,6 +26,8 @@ export interface VirtualizedWordCanvasOptions {
   readonly onError?: (error: unknown) => void;
   /** A view-only layout change invalidates DOM endpoints, never source anchors. */
   readonly onLayoutChange?: () => void;
+  /** Notify status controls once the background page estimates settle. */
+  readonly onPaginationComplete?: () => void;
   readonly background?: boolean;
 }
 interface Mounted { page: WordPaintedPage; slices: readonly WordChunkSlice[]; fragments: readonly WordPageFragment[]; signature: string; nodeCount: number }
@@ -117,11 +119,13 @@ export class VirtualizedWordCanvas {
   async setZoom(zoom: number): Promise<void> {
     if (!Number.isFinite(zoom) || zoom < .25 || zoom > 4) throw new DocumentError("InvalidOperation", "Word zoom must be between .25 and 4.");
     if (zoom === this.magnification) return;
+    const clamped = this.clampedPageIndex;
     const top = this.element.scrollTop / this.scale;
     this.clampedJump = undefined;
     this.magnification = zoom; this.extent(); this.element.scrollTop = top * this.scale;
     if (this.mode === "draft") { await this.rebuildLayout(); return; }
     for (const mounted of this.mounted.values()) this.scalePage(mounted.page.element);
+    if (clamped !== undefined) this.alignPage(clamped);
     await this.syncViewport();
   }
   private scalePage(element: HTMLElement): void {
@@ -555,8 +559,19 @@ export class VirtualizedWordCanvas {
     if (this.options.background === false || this.disposed || this.backgroundTimer !== undefined) return;
     this.backgroundTimer = this.element.ownerDocument.defaultView!.setTimeout(() => {
       this.backgroundTimer = undefined;
-      const id = this.layout.chunkIds[this.backgroundCursor++]; if (!id || this.disposed) return;
-      void this.measurePool.request(id, "background").then(() => this.background(), error => { if (!(error instanceof DocumentError && error.code === "OperationCancelled")) this.error(error); });
+      if (this.disposed) return;
+      const pool = this.measurePool, id = this.layout.chunkIds[this.backgroundCursor];
+      if (!id) { this.options.onPaginationComplete?.(); return; }
+      void pool.request(id, "background").then(() => {
+        if (this.measurePool !== pool || this.disposed) return;
+        this.backgroundCursor++;
+        this.background();
+      }, error => {
+        if (!(error instanceof DocumentError && error.code === "OperationCancelled")) this.error(error);
+        // A jump can preempt the sweep. Resume from the interrupted chunk
+        // after navigation, leaving a replacement pool to start its own pass.
+        else if (this.measurePool === pool) this.background();
+      });
     }, 40);
   }
   async jumpToPage(pageIndex: number): Promise<void> {
@@ -568,15 +583,17 @@ export class VirtualizedWordCanvas {
     finally { if (navigation === this.navigationSequence) this.navigationChunks.clear(); }
     if (this.disposed || navigation !== this.navigationSequence) throw new DocumentError("OperationCancelled", "Jump superseded.");
     this.extent();
+    this.alignPage(Math.min(pageIndex, this.layout.pageCount() - 1));
+    await this.syncViewport();
+  }
+  private alignPage(page: number): void {
     // The workbench adds a paper gutter outside the stage. Align subsequent
     // paper edges to the viewport, including fractional sheet pitches.
-    const gutter = pageIndex ? parseFloat(getComputedStyle(this.element).paddingTop) || 0 : 0;
-    const page = Math.min(pageIndex, this.layout.pageCount() - 1);
+    const gutter = page ? parseFloat(getComputedStyle(this.element).paddingTop) || 0 : 0;
     const target = Math.ceil(this.layout.scrollTopForPage(page) * this.scale + gutter);
     this.element.scrollTop = target;
     const top = this.element.scrollTop;
-    this.clampedJump = top < target - 1 ? { page, top, sequence: navigation } : undefined;
-    await this.syncViewport();
+    this.clampedJump = top < target - 1 ? { page, top, sequence: this.navigationSequence } : undefined;
   }
   async jumpToNode(nodeId: string, chunkId: string | undefined = wordNodeChunk(this.session.getStyles().word, nodeId)): Promise<void> {
     if (!chunkId) throw new DocumentError("AnchorNotFound", "Unknown Word node.");

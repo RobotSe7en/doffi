@@ -72,7 +72,10 @@ export class WordV3Editor {
   private readonly pendingMediaReleases = new Map<string, () => void>();
   constructor(host: HTMLElement, readonly options: WordV3EditorOptions) {
     this.session = options.session; this.finder = new WordV3Find(this.session); this.currentMode = options.mode ?? "readonly";
-    this.canvas = mountVirtualizedWordCanvas(host, this.session, { reuseUnchangedSuffix: true, ...options.canvas, onLayoutChange: () => {
+    this.canvas = mountVirtualizedWordCanvas(host, this.session, { reuseUnchangedSuffix: true, ...options.canvas, onPaginationComplete: () => {
+      this.emitState();
+      options.canvas?.onPaginationComplete?.();
+    }, onLayoutChange: () => {
       if (this.disposed) return;
       this.structureDirty = true;
       void this.refresh().then(() => { if (!this.disposed && !this.input.composing) { this.input.restore(); this.changedSelection(); } }).catch(error => this.error(error));

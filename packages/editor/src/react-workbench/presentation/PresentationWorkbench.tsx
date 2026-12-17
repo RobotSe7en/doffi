@@ -474,12 +474,12 @@ export function PresentationWorkbench(
   const status = (
     <>
       <span className="wb-status-summary">
-        <span>{state && state.slideCount
+        <span>{state && state.slideCount && state.activeSlideIndex >= 0
           ? `幻灯片 ${firstNumber + state.activeSlideIndex} / ${firstNumber === 1 ? state.slideCount : firstNumber + " .. " + (firstNumber + state.slideCount - 1)}`
-          : state ? "0 张幻灯片" : "正在打开…"}</span>
+          : state?.slideCount === 0 ? "0 张幻灯片" : "正在打开…"}</span>
         <span>简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
-          {state
+          {state && state.activeSlideIndex >= 0
             ? `${state.slideCount} 张幻灯片 · 第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
             : ""}
         </span>

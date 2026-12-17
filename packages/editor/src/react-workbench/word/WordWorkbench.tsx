@@ -1713,7 +1713,7 @@ function WordCountStatus({ runtime, disabled }: {
       }
     }, 180);
     return () => clearTimeout(timer);
-  }, [runtime, runtime.loaded, runtime.state.counts]);
+  }, [runtime, runtime.loaded, runtime.state.counts, runtime.state.pageCount]);
   return (
     <button
       type="button"

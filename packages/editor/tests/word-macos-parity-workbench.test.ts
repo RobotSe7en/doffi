@@ -1783,13 +1783,17 @@ it("reports the requested final page despite a visible strip of the previous she
       await editor.idle();
       const selected = editor.getState().pageIndex;
       const clamped = canvas.element.scrollTop < canvas.layout.scrollTopForPage(last);
+      await editor.setZoom(.65);
+      const zoomed = editor.getState().pageIndex;
+      await editor.setZoom(1);
       canvas.element.scrollTop = 0;
       await canvas.syncViewport();
       await editor.idle();
-      return {last,selected,clamped,first:editor.getState().pageIndex};
+      return {last,selected,clamped,zoomed,first:editor.getState().pageIndex};
     });
     expect(result.clamped).toBe(true);
     expect(result.selected).toEqual(result.last);
+    expect(result.zoomed).toEqual(result.last);
     expect(result.first).toEqual(0);
   } finally { await h.close(); }
 });
