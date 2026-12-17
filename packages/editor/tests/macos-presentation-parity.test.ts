@@ -524,3 +524,25 @@ it("uses native slide 2 chart title, legend and value-axis font sizes in preview
     }
   } finally { await close(); }
 });
+
+it("returns focus to the slide on Escape so an immediate undo and redo apply to the just-closed text edit", async () => {
+  await fixture("01-rich-text", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const title = page.locator(".presentation-v3-slide .presentation-v3-text").first();
+    const original = await title.textContent();
+    await title.dblclick();
+    await page.keyboard.insertText("附加");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Meta+z");
+    await page.evaluate("e.idle()");
+    expect(await page.evaluate("document.activeElement === e.element")).toBe(true);
+    expect(await page.evaluate("e.getState().textEditing")).toBeNull();
+    expect(await title.textContent()).toEqual(original);
+    await page.keyboard.press("Meta+Shift+z");
+    await page.evaluate("e.idle()");
+    expect(await title.textContent()).toContain("附加");
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});

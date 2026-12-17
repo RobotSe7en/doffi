@@ -677,7 +677,30 @@ export class PresentationV3Editor {
     if (this.mode === "readonly" || this.presentationMode) return; await this.finishTextEdit(); this.select([nodeId]); const object = this.stage.objectElement(nodeId); const element = cellNodeId ? [...object?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []].find(c => c.dataset.nodeId === cellNodeId) : object?.querySelector<HTMLElement>("[data-presentation-text-object]");
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
     if (cellNodeId) this.trackTableCell(nodeId, cellNodeId);
-    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onSelectionChange: () => this.emit(), onCommit: formatChanged => { const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, !!formatChanged); this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit(); }, onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, true); this.emit(); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate(); this.emit();
+    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), {
+      onSelectionChange: () => this.emit(),
+      onCommit: formatChanged => {
+        const view = this.session.getSlide(this.stage.activeChunkId!);
+        if (view) this.auditSourceFonts(view, !!formatChanged);
+        this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit();
+      },
+      onError: error => this.report(error),
+      onEscape: () => {
+        // Removing a focused contenteditable drops focus onto the page body.
+        // Restore the editor synchronously and serialize the close ahead of
+        // any immediately following shortcut, including Undo.
+        this.element.focus({ preventScroll: true });
+        this.run(() => this.finishTextEdit());
+      },
+      onClose: () => {
+        this.input = undefined; this.stage.holdRendering(false);
+        const view = this.session.getSlide(this.stage.activeChunkId!);
+        if (view) this.auditSourceFonts(view, true);
+        this.emit();
+      },
+      onCompositionEnd: () => this.finishPendingMode(),
+    });
+    this.decorate(); this.emit();
   }
   async finishTextEdit(shouldClose: () => boolean = () => true): Promise<void> { if (this.input?.isComposing || !shouldClose()) return; const input = this.input; if (!input) return; await input.finish(shouldClose); if (!input.isClosed || !shouldClose()) return; if (this.input === input) { this.input = undefined; this.stage.holdRendering(false); } }
   async formatSelection(format: PresentationTextFormat): Promise<void> {
