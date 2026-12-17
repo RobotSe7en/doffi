@@ -143,3 +143,107 @@ describe("Word v3 Office layout", () => {
     expect(result.emptyLayers).toEqual([0, 0]); expect(result.active).toEqual({ floating: false, centered: false }); expect(result.fragments.every(f => f.layer === "body")).toBe(true); expect(result.exclusions).toBe(0); expect(result.same).toBe(true); expect(result.digest).toBe(0); expect(result.errors).toEqual([]);
   });
 });
+
+/** Non-private native fixtures. Compare editor surfaces as well as print
+ * because editable roots have their own default line-breaking behavior. */
+async function nativeFlow(body: string, height = 8000) {
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "native-flow", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(fixture(body, height), store, { documentId: "native-flow" });
+  return harness.page.evaluate(async data => {
+    const w = window as unknown as Record<string, any>;
+    const session = w.wordV3.createWordKernelSession({ actorId: "native-flow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    await session.open();
+    const fonts = w.wordV3Fonts;
+    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts } });
+    await editor.ready;
+    await editor.canvas.measureAll();
+    const print = await w.wordV3.renderWordV3Print(session, { fonts });
+    const geometry = (page: HTMLElement) => {
+      const body = page.querySelector<HTMLElement>(".word-v3-body")!;
+      const top = body.getBoundingClientRect().top;
+      return {
+        rows: [...body.querySelectorAll("tr")].map(row => ({
+          text: row.textContent,
+          widths: [...row.cells].map(cell => Math.round(cell.getBoundingClientRect().width)),
+          clip: getComputedStyle(row.closest("table")!).clipPath,
+        })),
+        paragraphs: [...body.querySelectorAll("p")].map(node => {
+          const marks = [...node.querySelectorAll<HTMLElement>(".sdk-word-punctuation")].filter(el => el.style.inlineSize === "0px");
+          const rect = node.getBoundingClientRect();
+          return {
+            text: node.textContent,
+            indent: getComputedStyle(node).textIndent,
+            y: rect.top - top, height: rect.height,
+            hanging: marks.map(mark => mark.textContent),
+            gaps: [...node.querySelectorAll<HTMLElement>("[data-sdk-word-autospace]")].map(space => parseFloat(space.style.wordSpacing)),
+          };
+        }),
+      };
+    };
+    try {
+      const paper = (print.pages as HTMLElement[]).map(geometry);
+      const modes: (typeof paper)[] = [];
+      for (const mode of ["readonly", "edit"]) {
+        editor.setMode(mode);
+        const pages = [];
+        for (let page = 0; page < editor.canvas.layout.pageCount(); page++) {
+          await editor.canvas.jumpToPage(page);
+          await editor.canvas.syncViewport();
+          await editor.idle();
+          pages.push(geometry(editor.canvas.stage.querySelector('[data-word-page-index="' + page + '"]')));
+        }
+        modes.push(pages);
+      }
+      return { paper, modes };
+    } finally {
+      print.dispose();
+      await editor.dispose();
+      await session.dispose();
+    }
+  }, await wordStoreData(store));
+}
+
+it("resolves stale fixed grids from complete cell hints and repeats unclipped headers in each short-table slice", async () => {
+  const rows = Array.from({ length: 8 }, (_, index) => {
+    const cell = (width: number, text: string) => `<w:tc><w:tcPr><w:tcW w:type="dxa" w:w="${width}"/></w:tcPr>${p(text)}</w:tc>`;
+    return `<w:tr><w:trPr>${index === 0 ? "<w:tblHeader/>" : ""}<w:cantSplit/><w:trHeight w:hRule="exact" w:val="600"/></w:trPr>${cell(1440, index ? "row" + index : "head")}${cell(2880, "value")}</w:tr>`;
+  }).join("");
+  const { paper, modes } = await nativeFlow(`<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="40000"/><w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid><w:gridCol w:w="2400"/><w:gridCol w:w="2400"/></w:tblGrid>${rows}</w:tbl>`, 3540);
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper.length).toBeGreaterThan(1);
+  for (const page of paper) {
+    expect(page.rows[0]?.text).toBe("headvalue");
+    expect(page.rows.length).toBeGreaterThan(1);
+    for (const row of page.rows) {
+      expect(row.widths).toEqual([96, 192]);
+      expect(row.clip).toBe("none");
+    }
+  }
+  expect(paper.flatMap(page => page.rows.slice(1).map(row => row.text))).toEqual(Array.from({ length: 7 }, (_, i) => "row" + (i + 1) + "value"));
+});
+
+it("collapses adjacent margins across the measurement batch and suppresses the second first-line indent", async () => {
+  const lead = Array.from({ length: 10 }, (_, i) => `<w:p><w:pPr><w:spacing w:before="90" w:after="90" w:line="300" w:lineRule="exact"/></w:pPr><w:r><w:t>line ${i}</w:t></w:r></w:p>`).join("");
+  const tail = `<w:p><w:pPr><w:ind w:firstLine="360"/><w:spacing w:line="300" w:lineRule="exact"/></w:pPr><w:r><w:t>${text.repeat(16)}</w:t></w:r></w:p>`;
+  const { paper, modes } = await nativeFlow(lead + tail, 6600);
+  for (const mode of modes) expect(mode).toEqual(paper);
+  const lines = paper[0]!.paragraphs;
+  expect(lines.slice(1, 10).map((line, index) => line.y - lines[index]!.y)).toEqual(Array(9).fill(26));
+  expect(lines[10]?.indent).toBe("24px");
+  expect(paper[1]!.paragraphs[0]?.indent).toBe("0px");
+  expect(paper.flatMap(page => page.paragraphs).slice(10).map(line => line.text).join("")).toBe(text.repeat(16));
+});
+
+it("honors the East Asian script even with English proofing and updates adjacent hanging marks after reflow", async () => {
+  const fonts = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/><w:sz w:val="24"/><w:lang w:val="en-US"/></w:rPr>';
+  const run = (value: string) => `<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/></w:pPr><w:r>${fonts}<w:t>${value}</w:t></w:r></w:p>`;
+  const marks = "林".repeat(29) + "。" + "峰".repeat(29) + "，" + "山".repeat(10);
+  const { paper, modes } = await nativeFlow(run(marks) + run("温度为3度"));
+  for (const mode of modes) expect(mode).toEqual(paper);
+  const [first, second] = paper[0]!.paragraphs;
+  expect(first?.text).toBe(marks);
+  expect(first?.hanging).toEqual(["。", "，"]);
+  expect(second?.text).toBe("温度为3度");
+  expect(second?.gaps[0]).toBeCloseTo(4, 1);
+  expect(second?.gaps[1]).toBeGreaterThanOrEqual(3);
+});

@@ -197,7 +197,27 @@ function* fitPunctuation(
   // character up from a later line via punctuation compression.
   if (firstRect && lastRect && sameLine(firstRect, lastRect)) return;
 
-  if (hasHanging) {
+  // Moving an early closing mark can change later line breaks. For short
+  // runs probe the candidates in source order instead of pruning several
+  // interdependent probes from a single speculative layout.
+  if (filteredHanging && items.length > 1 && items.length <= 8) {
+    for (const item of items) {
+      const glyph = item.glyph;
+      yield "read";
+      const read = measure(), rect = read(glyph);
+      if (!rect) continue;
+      const offset = progress(rect) - progress(paragraph.getBoundingClientRect());
+      yield "write";
+      hang(item, true);
+      yield "read";
+      const after = measure(), moved = after(glyph);
+      if (!moved || progress(moved) - progress(paragraph.getBoundingClientRect()) >= offset - 0.5 ||
+          !sameLine(moved, after(glyph.prior)) || sameLine(moved, after(glyph.next))) {
+        yield "write";
+        hang(item, false);
+      }
+    }
+  } else if (hasHanging) {
     const beforeOrigin = batched ? progress(paragraph.getBoundingClientRect()) : 0,
       probes: { item: Punctuation; offset: number }[] = [];
     const isHangingCandidate = (glyph: Glyph, rect: DOMRect): boolean => {
@@ -382,11 +402,14 @@ function* fitPunctuation(
           const [start, end] = trimSpace.get(item)!;
           return sum + start + end;
         }, 0);
-      if (deficit <= 0 || deficit > capacity || room < -0.5) continue;
+      // Compressing the previous line can leave enough space for the
+      // following line's last character, but not its closing punctuation.
+      // Re-evaluate that hanging mark even when no more trim is necessary.
+      if ((deficit <= 0 && !trailing) || deficit > capacity || room < -0.5) continue;
       yield "write";
       for (const item of candidates) {
         const [start, end] = trimSpace.get(item)!;
-        place(item, (deficit * start) / capacity, (deficit * end) / capacity);
+        if (deficit > 0) place(item, (deficit * start) / capacity, (deficit * end) / capacity);
       }
       const alreadyHangs = trailing?.span.style.inlineSize === "0px";
       if (trailing && !alreadyHangs) hang(trailing, true);
@@ -695,11 +718,14 @@ export function wordPunctuationLayout(
           parent = text.parentElement!;
         if (!text.length || parent.closest("[data-sdk-word-autospace]")) return;
         const style = styleOf(parent),
-          lang = languageKey(
+          authoredLanguage = languageKey(
             style.getPropertyValue("--word-language-eastAsia") ||
               parent.closest("[lang]")?.getAttribute("lang") ||
               "",
           ),
+          // A Latin proofing language inherited by an East Asian script
+          // span cannot select that span's native line-breaking rules.
+          lang = parent.dataset.wordScript === "eastAsia" && !locale(authoredLanguage) ? "" : authoredLanguage,
           snapped = grid && style.getPropertyValue("--word-run-snap-to-grid").trim() !== "0",
           fontSize = parseFloat(style.fontSize),
           fullWidthVariant = style.fontVariantEastAsian.includes("full-width"),
@@ -842,7 +868,12 @@ export function wordPunctuationLayout(
             const cursor = at(run, offset)!;
             if (cursor.offset !== offset) continue;
             const rect = read(cursor);
-            if (!rect || sameLine(rect, firstRect) || !isCandidate(cursor, rect)) continue;
+            if (!rect || sameLine(rect, firstRect)) continue;
+            // An earlier hanging mark may pull these characters back a
+            // line and expose another hanging mark at the next break.
+            const nearStart = candidates.size > 0 && candidates.size < 8 && !vertical &&
+              css.direction === "ltr" && rect.left - paragraph.getBoundingClientRect().left <= entry.fontSize * 4;
+            if (!nearStart && !isCandidate(cursor, rect)) continue;
             const glyph = glyphAt(cursor), prior = neighbor(cursor, -1)!, next = neighbor(cursor, 1);
             glyph.prior = glyphAt(prior);
             glyph.prior.next = glyph;

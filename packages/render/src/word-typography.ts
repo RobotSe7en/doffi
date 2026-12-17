@@ -51,7 +51,7 @@ export function syncWordTypographySnapshot(
 
 /** Office paragraph line rules and deterministic inter-script spacing. The
  * removable, collapsible space is layout data: source UTF-16 and clipboard
- * content retain their exact bytes. CSS Text's 1/8ic is the preview pitch. */
+ * content retain their exact bytes. */
 export function composeWordTypography(
   document: Document,
   model: ContentDocumentModel,
@@ -159,6 +159,7 @@ export function composeWordTypography(
     const rawText = paragraph.textContent ?? "";
     if (!rawText || !hasEastAsiaChar.test(rawText)) continue;
     let previous: Kind = "other",
+      previousFamily = "",
       previousSize = 0;
     const visit = (node: Node): void => {
       if (++work > maxWork)
@@ -198,6 +199,9 @@ export function composeWordTypography(
       const computed = view.getComputedStyle(text.parentElement!),
         size = pitch(computed),
         boundaries: { at: number; size: number }[] = [];
+      // Native Word uses a quarter of an ideograph before a Western
+      // run. After Times New Roman the gap before Han is a fifth.
+      const following = /^"?Times New Roman"?(?:,|$)/i.test(previousFamily) ? size / 5 : size / 4;
       if (pureCjkOrPunct.test(data)) {
         work += data.length;
         if (work > maxWork)
@@ -207,7 +211,7 @@ export function composeWordTypography(
           );
         const firstKind = kind(data[0]!);
         if (firstKind === "eastAsia" && ((de && previous === "letter") || (dn && previous === "number"))) {
-          boundaries.push({ at: 0, size });
+          boundaries.push({ at: 0, size: following });
         }
         previous = kind(data[data.length - 1]!);
         previousSize = size;
@@ -223,12 +227,13 @@ export function composeWordTypography(
           if ((de && other === "letter") || (dn && other === "number"))
             boundaries.push({
               at: cluster.index,
-              size: current === "eastAsia" ? size : previousSize,
+              size: current === "eastAsia" ? following : previousSize / 4,
             });
           previous = current;
           previousSize = size;
         }
       }
+      previousFamily = computed.fontFamily;
       if (boundaries.length) boundaryWrites.push({ text, boundaries });
     };
     visit(paragraph);
@@ -266,7 +271,7 @@ export function composeWordTypography(
       space.contentEditable = "false";
       space.style.cssText =
         "font-size:0;line-height:0;letter-spacing:0;white-space:normal;word-spacing:" +
-        boundary.size / 8 +
+        boundary.size +
         "px";
       after.before(space);
     }
