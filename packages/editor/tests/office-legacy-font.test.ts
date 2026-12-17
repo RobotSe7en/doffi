@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser } from "./workbench-v3-harness.js";
+import { createWorkbenchV3Browser, workbenchRepository } from "./workbench-v3-harness.js";
 
 it("uses the exact local GB2312 face before a hosted modern alias on a Chinese source run", async () => {
   const h = await createWorkbenchV3Browser({entry: `
@@ -19,5 +19,36 @@ it("uses the exact local GB2312 face before a hosted modern alias on a Chinese s
     expect(fonts).toContainEqual(expect.objectContaining({
       requestedFamily:"仿宋_GB2312", selectedFamily:"FangSong_GB2312", substituted:false,
     }));
+  } finally { await h.close(); }
+});
+
+it("paints single-weight Song script in the run's ink without thickening normal or Latin text", async () => {
+  const h = await createWorkbenchV3Browser({entry: `
+    import { decorate } from ${JSON.stringify(workbenchRepository + "/packages/render/src/decorate.ts")};
+    window.probe = () => {
+      const story = document.createElement("section");
+      story.dataset.officeStory = "textBox";
+      story.innerHTML =
+        '<p><span data-word-run style="font:700 35pt SimSun;color:red;letter-spacing:4pt">通知</span>' +
+        '<span data-word-run style="font:400 35pt SimSun;color:red">普通</span>' +
+        '<span data-word-run style="font:700 18px SimSun"><span data-sdk-word-script-view>标题</span>' +
+        '<span data-sdk-word-script-view style="font-family:Arial">ABC</span></span></p>';
+      document.body.append(story);
+      decorate(document, {tables:[],stories:[],fields:[]}, story);
+      return [...story.querySelectorAll("span")].map(s => {
+        const c = getComputedStyle(s);
+        return { ink:c.webkitTextStrokeColor, stroke:parseFloat(c.webkitTextStrokeWidth),
+          spacing:parseFloat(c.letterSpacing), weight:c.fontWeight, text:s.textContent };
+      });
+    };`});
+  try {
+    const values = await h.page.evaluate(() => (window as any).probe());
+    expect(values[0]).toMatchObject({ink:"rgb(255, 0, 0)",weight:"700",text:"通知"});
+    expect(values[0].stroke).toBeCloseTo(1.1, 1);
+    expect(values[0].spacing).toBeCloseTo(11.6, 1);
+    expect(values[1].stroke).toBe(0);
+    expect(values[2].stroke).toBe(0);
+    expect(values[3].stroke).toBeCloseTo(.63, 1);
+    expect(values[4].stroke).toBe(0);
   } finally { await h.close(); }
 });

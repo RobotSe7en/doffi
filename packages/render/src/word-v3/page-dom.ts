@@ -69,7 +69,20 @@ export class WordPagePainter {
           if ((fragment.layer ?? "body") !== layer) continue;
           const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
           wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
-          wrapper.append(instantiateWordDomData(document, fragment.data)); flow.append(wrapper);
+          wrapper.append(instantiateWordDomData(document, fragment.data));
+          if (layer !== "body" && wrapper.firstElementChild?.matches('[data-sdk-word-height="0"],[data-sdk-word-width="0"]')) {
+            // Retain the subpixel part of a hairline's anchor through SVG
+            // rasterization. Snapping its origin changes the visible weight.
+            const svg = wrapper.firstElementChild.querySelector("svg");
+            if (svg) {
+              const x = fragment.leftPx - Math.round(fragment.leftPx);
+              const y = fragment.topPx - Math.round(fragment.topPx);
+              svg.style.left = -x + "px";
+              svg.style.top = -y + "px";
+              svg.style.transform = `translate(${x}px,${y}px)`;
+            }
+          }
+          flow.append(wrapper);
         }
       }
     }

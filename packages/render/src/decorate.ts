@@ -1,6 +1,6 @@
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
 import { composeWordAutoLineSpacing } from "./word-line-spacing.js";
-import { markViewNode } from "./view-nodes.js";
+import { markViewNode, ownViewStyle } from "./view-nodes.js";
 
 export function decorate(
   document: Document,
@@ -32,8 +32,25 @@ export function decorate(
     if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
   }
   const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
+  const emboldened: { node: HTMLElement; tracking?: number }[] = [];
   for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
     const computed = view.getComputedStyle(run);
+    if (Number(computed.fontWeight) >= 600) {
+      // Word outlines SimSun's single regular face when bold is requested.
+      // Resolve each script separately so a Latin face with its own bold
+      // glyphs in the same source run keeps its authored appearance.
+      const spans = run.querySelectorAll<HTMLElement>("[data-sdk-word-script-view]");
+      for (const node of spans.length ? spans : [run]) {
+        const css = node === run ? computed : view.getComputedStyle(node);
+        if (!/^"?(?:SimSun|宋体)"?(?:,|$)/i.test(css.fontFamily) ||
+            Number(css.fontWeight) < 600 || parseFloat(css.webkitTextStrokeWidth) > 0) continue;
+        // In fixed lines and textbox stories native character spacing is
+        // applied on both sides, in addition to the synthetic advance.
+        const tracked = node.closest('[data-sdk-word-exact-line],[data-office-story="textBox"]');
+        const tracking = parseFloat(css.letterSpacing) || 0;
+        emboldened.push({ node, ...(tracked ? {tracking} : {}) });
+      }
+    }
     const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
     if (Number.isFinite(threshold))
       kerningWrites.push({
@@ -75,6 +92,17 @@ export function decorate(
     if (direction === "btLr") cell.style.transform = "rotate(180deg)";
   }
   for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
+  for (const { node, tracking } of emboldened) {
+    // Use currentColor for fill and stroke. A fractional device-independent
+    // correction keeps small text legible without doubling large strokes.
+    ownViewStyle(node, "font-synthesis-weight", "-webkit-text-stroke-width");
+    node.style.setProperty("font-synthesis-weight", "none");
+    node.style.webkitTextStrokeWidth = "max(0.0234em, calc(0.017em + 0.32px))";
+    if (tracking !== undefined) {
+      ownViewStyle(node, "letter-spacing");
+      node.style.letterSpacing = "calc(0.02em + " + 2 * tracking + "px)";
+    }
+  }
   for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;
   for (const { paragraph, distributed, hyphens } of paragraphWrites) {
     if (distributed) {

@@ -35,6 +35,7 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
         const painted = page.querySelector<HTMLElement>('.word-v3-front [data-word-drawing]')!;
         return {
           clearance: fixed!.getBoundingClientRect().top - anchor!.getBoundingClientRect().bottom + parseFloat(getComputedStyle(anchor!).paddingTop),
+          fit: painted.querySelector("svg")?.getAttribute("preserveAspectRatio"),
           relative: painted.getBoundingClientRect().top - painted.parentElement!.getBoundingClientRect().top,
           exact: parseFloat(fixed!.style.getPropertyValue("--sdk-word-ink-shift")),
           auto: parseFloat(multi!.style.getPropertyValue("--sdk-word-ink-shift")),
@@ -52,6 +53,7 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
     for (const view of values) {
       expect(view.clearance).toBeCloseTo(20, 0);
       expect(view.relative).toBeCloseTo(0, 1);
+      expect(view.fit).toBe("none");
       expect(view.exact).toBeGreaterThan(0);
       expect(view.auto).toBeLessThan(0);
     }
