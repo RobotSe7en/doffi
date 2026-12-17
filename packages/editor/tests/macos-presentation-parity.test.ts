@@ -233,6 +233,68 @@ it("selects the enclosing group before its member and fixes the opposite corner 
   } finally { await close(); }
 });
 
+it("retains table dimensions through row insertion, divider drags, rectangular paste and undo", async () => {
+  await fixture("01-rich-text", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{
+      e.setMode("edit");await e.idle();
+      window.tableId=await s.insertTable(e.stage.activeChunkId,3,3,{x:40,y:50,width:360,height:180});
+      e.select([tableId]); await e.idle();
+    })()`);
+    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
+    const rows = page.locator(".presentation-v3-slide tr");
+    const undo = () => page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    const resize = async (row: boolean) => {
+      const r = (await cells.first().boundingBox())!;
+      const x = row ? r.x + r.width / 2 : r.x + r.width - 1, y = row ? r.y + r.height - 1 : r.y + r.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x + (row ? 0 : 16), y + (row ? 16 : 0), { steps: 4 });
+      await page.mouse.up(); await page.evaluate("e.idle()");
+    };
+    const size = () => page.evaluate<number[]>(`[...e.stage.objectElement(tableId).querySelectorAll("tr, col")].map(node=>{
+      const rect=node.getBoundingClientRect();return node.tagName==="TR" ? rect.height : rect.width;
+    })`);
+    const original = await size();
+    await resize(false);
+    let next = await size();
+    expect(next[0]! - original[0]!).toBeCloseTo(16, 0);
+    expect(next[1]! - original[1]!).toBeCloseTo(-16, 0);
+    await undo(); expect(await size()).toEqual(original);
+    await resize(true);
+    next = await size();
+    expect(next[3]! - original[3]!).toBeCloseTo(16, 0);
+    await cells.first().click();
+    await page.evaluate(`(async()=>{await e.insertTableRow();await e.idle()})()`);
+    expect(await rows.count()).toBe(4);
+    expect((await size())[4]!).toBeCloseTo(next[3]!, 0);
+    await cells.nth(4).click();
+    expect(await page.evaluate("e.getState().activeTableCell.row")).toBe(1);
+    await page.evaluate(`(async()=>{await e.deleteTableRow();await e.idle()})()`);
+    expect(await size()).toEqual(next);
+    const start = (await cells.first().boundingBox())!, end = (await cells.nth(4).boundingBox())!;
+    await page.mouse.move(start.x + 12, start.y + 12); await page.mouse.down();
+    await page.mouse.move(end.x + 12, end.y + 12, { steps: 5 }); await page.mouse.up();
+    expect(await page.locator('[data-presentation-decoration="table-cell"]').count()).toBe(4);
+    const clipboard = (action: string, value = "") => page.evaluate(`(async()=>{
+      const data=new DataTransfer();data.setData("text/plain",${JSON.stringify(value)});
+      e.element.dispatchEvent(new ClipboardEvent("${action}",{clipboardData:data,bubbles:true,cancelable:true}));
+      await e.idle();return data.getData("text/plain");
+    })()`);
+    const text = "甲\t乙\n丙\t丁";
+    await clipboard("paste", text);
+    expect(await cells.allTextContents()).toEqual(["甲", "乙", "", "丙", "丁", "", "", "", ""]);
+    expect(await clipboard("copy")).toBe(text);
+    await undo(); expect(await cells.allTextContents()).toEqual(Array(9).fill(""));
+    await cells.nth(1).click();
+    await cells.nth(5).click({ modifiers: ["Shift"] });
+    await clipboard("paste", "同");
+    expect(await cells.allTextContents()).toEqual(["", "同", "同", "", "同", "同", "", "", ""]);
+    await undo(); expect(await cells.allTextContents()).toEqual(Array(9).fill(""));
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
 it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restores focus and the editing slide", async () => {
   await fixture("13-multi-slide", () => {});
   try {
