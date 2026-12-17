@@ -403,6 +403,9 @@ class Importer {
             content === node &&
             !node.children.length &&
             !node.attrs["data-word-script"] &&
+            // A run can set the Latin family inline. Keep the script selector
+            // on a child in that case so it wins in preview and on export.
+            !node.attrs.style?.includes("font-family:") &&
             start === 0 &&
             end === value.length
           ) {

@@ -1000,3 +1000,10 @@ it("enforces exclusive ZIP entry ownership and incremental output budgets", asyn
     await expect(write()).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
   }
 });
+
+it("keeps an East Asian title's direct face distinct from the direct Latin font", async () => {
+  const run = '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Arial" w:eastAsia="SimHei"/></w:rPr>';
+  const xml = await equivalent(await load(docx("<w:p>" + run + "<w:t>章节标题</w:t></w:r></w:p>")));
+  expect(xml).toContain('w:eastAsia="SimHei"');
+  expect(xml).not.toContain('w:eastAsia="Times New Roman"');
+});
