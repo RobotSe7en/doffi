@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { dailyWord } from "../../core/tests/word-v3-parity-fixture.js";
-import { wordStatistics } from "../src/word-v3/statistics.js";
+import { desktopWordStatistics, wordStatistics } from "../src/word-v3/statistics.js";
 import { WordV3Find } from "../src/word-v3/find.js";
 
 it("MAC-WORD-FIND retains the original wildcard and special-character matches, exact replacement and one-step Undo through the current Kernel", async () => {
@@ -65,5 +65,23 @@ it("counts Unicode body text consistently across loaded and cold chunks, without
     expect((await wordStatistics(session, signal.signal))?.words).toBe(7);
     signal.abort();
     expect(await wordStatistics(session, signal.signal)).toBeUndefined();
+  } finally { await session.dispose(); }
+});
+
+it("MAC-DESKTOP counts full-width punctuation, Western tokens and numbered labels across chunks without warming the status path", async () => {
+  const { session, store } = await dailyWord('<p data-node-id="p0">甲、乙，丙。</p><p data-node-id="p1">甲\t3.5TB/4T</p>');
+  const read = vi.spyOn(store, "readChunk");
+  try {
+    expect(desktopWordStatistics(session)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    const signal = new AbortController().signal;
+    const stats = { words: 8, characters: 16, charactersWithoutSpaces: 15, paragraphs: 2 };
+    expect(await wordStatistics(session, signal, "desktop")).toEqual(stats);
+    expect(read).toHaveBeenCalled();
+    expect(desktopWordStatistics(session)).toEqual(stats);
+    await session.setListNumbering(["p0", "p1"], "doffi-decimal");
+    expect(desktopWordStatistics(session)).toEqual({ words: 10, characters: 22, charactersWithoutSpaces: 19, paragraphs: 2 });
+    await session.undo();
+    expect(desktopWordStatistics(session)).toEqual(stats);
   } finally { await session.dispose(); }
 });

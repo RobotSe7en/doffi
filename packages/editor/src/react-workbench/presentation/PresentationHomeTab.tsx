@@ -97,7 +97,8 @@ export function PresentationHomeTab({
           onError={runtime.report}
         />
         <RibbonStack>
-          {tools(["cut", "copy"])}
+          <RibbonTool commandId="cut" label="剪切" target={runtime.registry} onError={runtime.report} />
+          <RibbonTool commandId="copy" label="复制" target={runtime.registry} onError={runtime.report} />
           <RibbonTool
             commandId="deferred:format-painter"
             label="格式刷"
@@ -106,7 +107,7 @@ export function PresentationHomeTab({
           />
         </RibbonStack>
       </RibbonGroup>
-      <RibbonGroup title="幻灯片">
+      <RibbonGroup title="幻灯片" className="wb-ppt-slides-group">
         <RibbonTool
           commandId="add-slide"
           label="新建幻灯片"
@@ -116,10 +117,11 @@ export function PresentationHomeTab({
         />
         <RibbonStack>
           <RibbonTool
-            commandId="deferred:slide-layout"
+            commandId="slide-layout"
             label="版式"
             icon="grid"
-            disabled
+            target={runtime.registry}
+            onError={runtime.report}
           />
           <RibbonTool
             commandId="deferred:reset-slide"
@@ -435,22 +437,23 @@ export function PresentationHomeTab({
           />
         </RibbonRow>
       </RibbonGroup>
+      <RibbonGroup title="插入" className="wb-ppt-insert-group">
+        {[
+          ["insert-image", "图片"],
+          ["insert-shape", "形状"],
+          ["insert-text", "文本框"],
+        ].map(([id, label]) => (
+          <RibbonTool
+            key={id}
+            large
+            commandId={id!}
+            label={label!}
+            target={runtime.registry}
+            onError={runtime.report}
+          />
+        ))}
+      </RibbonGroup>
       <RibbonGroup title="绘图" className="wb-ppt-drawing-group">
-        <RibbonStack>
-          {[
-            ["insert-image", "图片"],
-            ["insert-shape", "形状"],
-            ["insert-text", "文本框"],
-          ].map(([id, label]) => (
-            <RibbonTool
-              key={id}
-              commandId={id!}
-              label={label!}
-              target={runtime.registry}
-              onError={runtime.report}
-            />
-          ))}
-        </RibbonStack>
         <OfficeRibbonMenu
           label="排列"
           icon="arrange"

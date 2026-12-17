@@ -1,4 +1,5 @@
 import { wordNodeChunk } from "@doffi/core";
+import { desktopWordStatistics } from "../../word-v3/statistics.js";
 import { WordChartDialog } from "./WordChartDialog.js";
 import { WordEquationDialog } from "./WordEquationDialog.js";
 import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
@@ -1199,9 +1200,8 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
         if (active) render((n) => n + 1);
       },
       () => {
-        const form = goto.current?.closest("form");
-        if (form) form.dataset.open = "true";
         goto.current?.focus();
+        goto.current?.select();
       },
       image.current,
       file.current,
@@ -1439,76 +1439,111 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
     isVisible: () => !!state?.inTable && e?.mode === "edit",
     render: () => <WordTableLayout runtime={runtime} />,
   };
+  const compatibility = e?.session.getStyles().word.metadata.word?.compatibilityMode;
+  const legacy = compatibility !== undefined && compatibility < 15;
+  const pageIndex = state?.pageIndex ?? 0;
+  const pageCount = state?.pageCount ?? 0;
+  const paged = runtime?.layoutMode === "pages";
+  const canJump = !disabled && paged && pageCount > 1;
+  const [pageDraft, setPageDraft] = useState<string>();
+  useEffect(() => setPageDraft(undefined), [runtime, paged]);
+  const invokeStatus = (id: string): void => {
+    void runtime?.executeCommand(id).catch(error => runtime.report(error));
+  };
   const status = (
     <>
       <span className="wb-word-status-part wb-status-summary">
-        <span>{runtime?.layoutMode === "continuous" ? "连续视图" : runtime?.layoutMode === "draft" ? "草稿视图" : `共 ${state?.pageCount ?? 0} 页`}</span>
-        <span>简体中文(中国大陆)</span>
+        <form
+          aria-label="转到页面"
+          hidden={!paged}
+          onBlur={event => {
+            if (!event.currentTarget.contains(event.relatedTarget)) setPageDraft(undefined);
+          }}
+          onSubmit={event => {
+            event.preventDefault();
+            const page = Number(goto.current?.value);
+            if (!runtime || !canJump) return;
+            if (Number.isInteger(page) && page >= 1 && page <= pageCount) {
+              setPageDraft(undefined);
+              void runtime.run(() => runtime.editor.canvas.jumpToPage(page - 1), false)
+                .catch(error => runtime.report(error));
+            } else {
+              runtime.report(new DocumentError("InvalidOperation", "页码超出文档范围。"));
+            }
+          }}
+        >
+          <label>
+            第
+            <input
+              ref={goto}
+              type="number"
+              aria-label="目标页码"
+              min={1}
+              max={Math.max(pageCount, 1)}
+              disabled={!canJump}
+              value={pageDraft ?? String(pageIndex + 1)}
+              style={{ width: (String(pageCount).length + 1) + "ch" }}
+              onInput={event => setPageDraft(event.currentTarget.value)}
+              onFocus={event => {
+                setPageDraft(event.currentTarget.value);
+                event.currentTarget.select();
+              }}
+              onKeyDown={event => {
+                if (event.key === "Escape") event.currentTarget.blur();
+              }}
+            />
+            页，
+          </label>
+          <button
+            type="button"
+            aria-label="打开页面导航"
+            title="页面导航"
+            disabled={!canJump}
+            aria-pressed={!!runtime?.outlineVisible && runtime.navigationTab === "页面"}
+            onClick={() => {
+              if (!runtime) return;
+              if (runtime.outlineVisible && runtime.navigationTab === "页面") runtime.toggleOutline();
+              else {
+                runtime.navigationTab = "页面";
+                if (runtime.outlineVisible) runtime.refresh();
+                else runtime.toggleOutline();
+              }
+            }}
+          >共 {pageCount} 页</button>
+          <button type="submit" aria-label="跳转至输入页码" disabled={!canJump}>转到</button>
+        </form>
+        {!paged && <span>{runtime?.layoutMode === "continuous" ? "连续视图" : "草稿视图"}</span>}
+        {runtime && <WordCountStatus runtime={runtime} disabled={disabled} />}
+        {legacy && <span className="wb-word-compatibility">兼容性模式</span>}
+        <span className="wb-word-language">简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
-          {`${runtime?.layoutMode === "continuous" ? "连续视图" : runtime?.layoutMode === "draft" ? "草稿" : `第 ${(state?.pageIndex ?? 0) + 1} / ${state?.pageCount ?? 0} 页`} · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
+          {`${runtime?.layoutMode === "continuous" ? "连续视图" : runtime?.layoutMode === "draft" ? "草稿" : `第 ${pageIndex + 1} / ${pageCount} 页`} · ${e?.mode === "edit" ? "编辑" : "查看"} · 修订 ${state?.counts.revisions ?? 0} · 批注 ${state?.counts.annotations ?? 0}`}
           {state?.inTable
             ? ` · 表格 · 第 ${state.inTable.row + 1} 行，第 ${state.inTable.col + 1} 列`
             : ""}
         </span>
       </span>
       <span className="wb-word-status-part wb-status-controls">
-        <button
-          type="button"
-          title="页面视图"
-          aria-label="页面视图"
-          aria-pressed={runtime?.layoutMode === "pages"}
-          disabled={disabled}
-          onClick={() => void runtime?.executeCommand("view-pages").catch(error=>runtime?.report(error))}
-        >
-          <OfficeIcon name="file" size={14} />
-        </button>
-        <button
-          type="button"
-          title="连续视图"
-          aria-label="连续视图"
-          aria-pressed={runtime?.layoutMode === "continuous"}
-          disabled={disabled}
-          onClick={() => void runtime?.executeCommand("view-continuous").catch(error=>runtime?.report(error))}
-        >
-          <OfficeIcon name="globe" size={14} />
-        </button>
-        <form
-          data-multiple={(state?.pageCount ?? 0) > 1}
-          aria-label="转到页面"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const page = Number(goto.current?.value);
-            if (
-              runtime &&
-              Number.isInteger(page) &&
-              page >= 1 &&
-              page <= runtime.state.pageCount
-            )
-              void runtime
-                .run(() => runtime.editor.canvas.jumpToPage(page - 1), false)
-                .catch((error) => runtime.report(error));
-            else
-              runtime?.report(
-                new DocumentError("InvalidOperation", "页码超出文档范围。"),
-              );
-          }}
-        >
-          <input
-            ref={goto}
-            type="number"
-            aria-label="目标页码"
-            min={1}
-            max={state?.pageCount ?? 1}
-            defaultValue="1"
-            disabled={disabled || runtime?.layoutMode !== "pages" || (state?.pageCount ?? 0) <= 1}
-          />
+        {([
+          ["focus-mode", "专注模式", "focusView", runtime?.focusMode],
+          ["view-pages", "页面视图", "file", paged],
+          ["view-continuous", "连续视图", "globe", runtime?.layoutMode === "continuous"],
+          ["outline-arrange", "大纲视图", "outlineView", runtime?.outlineArrange],
+          ["view-draft", "草稿视图", "draftView", runtime?.layoutMode === "draft"],
+        ] as const).map(([id, label, icon, active]) => (
           <button
-            type="submit"
-            disabled={disabled || runtime?.layoutMode !== "pages" || (state?.pageCount ?? 0) <= 1}
+            key={id}
+            type="button"
+            title={label}
+            aria-label={label}
+            aria-pressed={!!active}
+            disabled={disabled}
+            onClick={() => invokeStatus(id)}
           >
-            转到
+            <OfficeIcon name={icon} size={16} />
+            {id === "focus-mode" && <span>专注</span>}
           </button>
-        </form>
+        ))}
         <button
           type="button"
           aria-label="缩小"
@@ -1549,6 +1584,7 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
       rootRef={root}
       instanceId={instanceId}
       kind="document"
+      {...(legacy ? { titleSuffix: "– 兼容性模式" } : {})}
       mode={e?.mode ?? props.mode ?? "readonly"}
       busy={disabled}
       composing={state?.composing ?? false}
@@ -1649,5 +1685,41 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
         </>
       )}
     </OfficeChrome>
+  );
+}
+
+/** Never load cold content from the status bar. The explicit statistics
+ * command can request it. Defer counting loaded views until edits settle. */
+function WordCountStatus({ runtime, disabled }: {
+  readonly runtime: WordWorkbenchRuntime;
+  readonly disabled: boolean;
+}): ReactElement {
+  const [result, setResult] = useState<{ owner: WordWorkbenchRuntime; words: number }>();
+  useEffect(() => {
+    if (!runtime.loaded) return;
+    const timer = setTimeout(() => {
+      if (runtime.disposed) return;
+      try {
+        const stats = desktopWordStatistics(runtime.editor.session);
+        setResult(stats && { owner: runtime, words: stats.words });
+      } catch (error) {
+        setResult(undefined);
+        runtime.report(error);
+      }
+    }, 180);
+    return () => clearTimeout(timer);
+  }, [runtime, runtime.loaded, runtime.state.counts]);
+  return (
+    <button
+      type="button"
+      className="wb-word-count"
+      aria-label="查看字数统计"
+      title="字数统计"
+      aria-pressed={runtime.statisticsVisible}
+      disabled={disabled}
+      onClick={() => void runtime.executeCommand("word-count").catch(error => runtime.report(error))}
+    >
+      {result?.owner === runtime ? result.words + " 个字" : "字数统计"}
+    </button>
   );
 }

@@ -781,29 +781,6 @@ export function WordHomeTab({ runtime: r }: WordHomeTabProps): ReactElement {
           onError={(error) => r.report(error)}
         />
       </RibbonGroup>
-      <RibbonGroup title="编辑">
-        <RibbonStack>
-          {tool("find")}
-          {tool("replace")}
-          <RibbonTool
-            commandId="goto"
-            label="定位"
-            icon="arrow"
-            disabled={
-              !r.loaded ||
-              r.state.composing ||
-              !!r.config.busy ||
-              r.registry.queue.pending > 0 ||
-              r.state.pageCount <= 1
-            }
-            onClick={() =>
-              r.element
-                ?.querySelector<HTMLInputElement>('[aria-label="目标页码"]')
-                ?.focus()
-            }
-          />
-        </RibbonStack>
-      </RibbonGroup>
       <RibbonGroup title="听写">
         <RibbonTool
           commandId="dictate"

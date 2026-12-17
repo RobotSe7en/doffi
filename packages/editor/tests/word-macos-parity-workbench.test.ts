@@ -1649,3 +1649,53 @@ it("stage 7 Word: the Ribbon switches review projections and decides exactly one
     expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
   }finally{await h.close();}
 },30000);
+
+it("MAC-DESKTOP-WORD aligns the compact Home controls, reaches overflow groups and keeps editable statistics in sync", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("甲、GPU/CPU，乙—丙。"))));
+  const page = h.page;
+  try {
+    await page.setViewportSize({ width: 1120, height: 720 });
+    await page.locator('.doffi-wb-root[data-compact="true"]').waitFor();
+    const metrics = await page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const ribbon = box(".wb-ribbon");
+      return {
+        ribbon: [ribbon.x, ribbon.y, ribbon.right, ribbon.bottom],
+        status: box(".wb-status").height,
+        font: box(".font-group .font-family-field").x,
+        size: box(".font-group .font-size-field").x,
+        boundaries: [...document.querySelectorAll(".wb-ribbon .ribbon-group")].slice(0, 3).map(group => group.getBoundingClientRect().right),
+      };
+    });
+    expect(metrics).toEqual({ ribbon: [8, 70, 1112, 144], status: 28, font: 111, size: 212, boundaries: [101, 474, 809] });
+    await page.getByRole("button", { name: "字体…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "字体", exact: true });
+    const eastAsia = dialog.getByLabel("东亚字体", { exact: true });
+    await eastAsia.press("ArrowDown");
+    await expect.poll(() => eastAsia.getAttribute("aria-expanded")).toBe("true");
+    await eastAsia.press("Escape");
+    expect(await dialog.isVisible()).toBe(true);
+    await eastAsia.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 3000 });
+    expect(await page.evaluate(() => (window as any).mac.session.canUndo)).toBe(false);
+    const count = page.getByRole("button", { name: "查看字数统计" });
+    await expect.poll(() => count.innerText()).toBe("7 个字");
+    await count.click();
+    const pane = page.getByRole("region", { name: "字数统计", exact: true });
+    await expect.poll(() => pane.locator("p").allTextContents()).toEqual(["字数 7", "字符数（计空格） 14", "字符数（不计空格） 14", "段落 1"]);
+    await page.getByRole("button", { name: "关闭字数统计" }).click();
+    await page.evaluate(async () => {
+      const { session, select } = (window as any).mac;
+      await session.insertText(select(), 0, "追加");
+    });
+    await expect.poll(() => count.innerText()).toBe("9 个字");
+    await page.setViewportSize({ width: 480, height: 720 });
+    const right = page.getByRole("button", { name: "向右滚动功能区" });
+    await right.click();
+    await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    await page.getByRole("tab", { name: "插入", exact: true }).click();
+    await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollLeft)).toBe(0);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

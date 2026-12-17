@@ -18,6 +18,7 @@ import { useWorkbenchStyle } from "../style-inject.js";
 import { createPresentationRuntime } from "./presentation-runtime.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 import { PresentationHomeTab } from "./PresentationHomeTab.js";
+import { PresentationFind } from "./PresentationFind.js";
 import { PresentationPanels } from "./PresentationPanels.js";
 import { PresentationTextDialogs } from "./PresentationTextDialogs.js";
 import type { PresentationTextDialogRequest } from "./PresentationTextDialogs.js";
@@ -56,6 +57,7 @@ export function PresentationWorkbench(
     latest = useRef(props),
     [mountedRuntime, setRuntime] = useState<PresentationRuntime | null>(null),
     [version, redraw] = useState(0),
+    [findRequest, setFindRequest] = useState(0),
     [tab, setTab] = useState(props.activeTab ?? "home"),
     [dialog, setDialog] = useState<PresentationTextDialogRequest | null>(null),
     dialogId = useRef(0),
@@ -98,7 +100,9 @@ export function PresentationWorkbench(
           });
       },
       setError,
+      () => { if (active) setFindRequest(value => value + 1); },
     );
+    setFindRequest(0);
     setRuntime(mounted);
     void mounted.instance.ready.catch((reason) => {
       if (active && !mounted.disposed) latest.current.onError?.(reason);
@@ -595,6 +599,9 @@ export function PresentationWorkbench(
           }}
         />
       </PresentationPanels>
+      {runtime && findRequest > 0 && !state?.presenting && (
+        <PresentationFind runtime={runtime} request={findRequest} onClose={() => setFindRequest(0)} />
+      )}
       {error && (
         <div className="wb-error" role="alert">
           {error}

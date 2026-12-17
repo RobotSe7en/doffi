@@ -304,6 +304,9 @@ export function OfficeComboBox(props: OfficeComboBoxProps): ReactElement {
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Escape") {
+            // Once the list or draft is dismissed, let the native modal
+            // receive its normal Escape/cancel interaction.
+            if (!open && !dirty.current && !error && event.currentTarget.closest("dialog[open]")) return;
             event.preventDefault();
             event.stopPropagation();
             dirty.current = false;

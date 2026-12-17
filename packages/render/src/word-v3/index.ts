@@ -23,3 +23,4 @@ export { getWordExactRowHeightInset } from "../word-row-heights.js";
 
 export { previewWordEquation } from "../word-math.js";
 export { renderWordChart } from "../word-chart.js";
+export { wordNumberingLabels } from "../word-numbering.js";

@@ -26,17 +26,20 @@ export interface OfficeChromeProps extends WorkbenchOptions {
   readonly status?: ReactNode;
   readonly rootRef?: RefObject<HTMLElement | null>;
   readonly instanceId?: string;
+  readonly titleSuffix?: string;
   readonly onTabChange?: (id: string) => void;
   readonly onCompactChange?: (compact: boolean) => void;
 }
 export function OfficeChrome(props: OfficeChromeProps): ReactElement {
   const root = useRef<HTMLElement | null>(null),
+    ribbon = useRef<HTMLDivElement | null>(null),
     file = useRef<HTMLButtonElement | null>(null),
     latest = useRef(props);
   latest.current = props;
   const [id] = useState(() => props.instanceId ?? createWorkbenchId()),
     [active, setActive] = useState(props.activeTab ?? "home"),
     [compact, setCompact] = useState(false),
+    [size, setSize] = useState(""),
     [fileOpen, setFileOpen] = useState(false),
     [tips, setTips] = useState(false),
     prefix = useRef(""),
@@ -79,7 +82,9 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
     const element = root.current!;
     const view = element.ownerDocument.defaultView!,
       measure = (): void => {
-        const value = element.clientWidth <= (latest.current.kind === "document" ? 1400 : 960);
+        const width = element.clientWidth;
+        const value = width <= (latest.current.kind === "document" ? 1400 : 960);
+        setSize(width <= 480 ? "small" : width <= 680 ? "mobile" : width <= 1080 ? "narrow" : width < 1410 ? "regular" : "wide");
         setCompact(value);
         latest.current.onCompactChange?.(value);
       };
@@ -222,10 +227,12 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
       data-kind={props.kind}
       data-doffi-workbench={props.kind}
       data-mode={mode}
+      data-width={size}
       data-compact={compact ? "true" : undefined}
     >
       <header className="wb-titlebar">
         <div className="wb-qat" role="toolbar" aria-label="快速访问">
+          {props.kind !== "workbook" && <span className="wb-brand">doffi</span>}
           <span className="wb-autosave">
             自动保存
             <button
@@ -262,17 +269,34 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
               <OfficeIcon name="home" size={16} />
             </button>
           )}
-          <RibbonTool
-            commandId="deferred:package"
-            label="下载文档包"
-            icon="save"
-            disabled
-          />
+          {props.kind === "workbook" && (
+            <RibbonTool commandId="deferred:package" label="下载文档包" icon="save" disabled />
+          )}
+          {props.kind === "document" && (
+            <RibbonTool
+              commandId="save-copy"
+              label="保存副本"
+              icon="save"
+              disabled={props.busy || !command("export-native")?.enabled}
+              onClick={() => invoke("export-native")}
+            />
+          )}
+          {props.kind === "presentation" && (
+            <RibbonTool
+              commandId="export-native"
+              label={"下载 " + extension}
+              icon="save"
+              {...(props.target ? { target: props.target } : {})}
+              {...(props.onError ? { onError: props.onError } : {})}
+            />
+          )}
           {[
             ["undo", "撤销"],
             ["redo", "重做"],
-            ["print", "打印预览"],
-            ["export-native", "下载 " + extension],
+            ...(props.kind === "presentation" ? [] : [
+              ["print", "打印预览"],
+              ["export-native", "下载 " + extension],
+            ]),
           ].map(([commandId, label]) => (
             <RibbonTool
               key={commandId}
@@ -358,9 +382,21 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
             size={16}
             className="wb-document-icon"
           />
-          <h1>{props.title ?? "未命名"}</h1>
+          <h1 title={props.title}>{props.title ?? "未命名"}</h1>
+          {props.titleSuffix && <span className="wb-title-suffix">{props.titleSuffix}</span>}
         </div>
         <div className="wb-header-actions">
+          {props.kind === "document" && command("replace") && (
+            <button
+              type="button"
+              aria-label="替换"
+              title="替换"
+              disabled={props.busy || !command("replace")?.enabled}
+              onClick={() => invoke("replace")}
+            >
+              <OfficeIcon name="replace" size={16} />
+            </button>
+          )}
           {collaboration && <button type="button" aria-label="协作审阅" title="协作审阅" aria-expanded={reviewOpen}
             disabled={props.busy || props.composing} onClick={() => setReviewOpen(open => !open)}>
             <OfficeIcon name="collaboration" size={17} />
@@ -463,6 +499,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
         ))}
       </div>
       <div
+        ref={ribbon}
         className="office-ribbon-panel wb-ribbon"
         hidden={collapsed}
         data-collapsed={String(collapsed)}
@@ -479,6 +516,9 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
           </div>
         ))}
       </div>
+      {props.kind !== "workbook" && !collapsed && (
+        <RibbonScrollButtons ribbon={ribbon} selected={selected} />
+      )}
       <div className="wb-content">
         {props.children}
         {collaboration && reviewOpen && <CollaborationDrawer collaboration={collaboration}
@@ -490,5 +530,55 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
       </footer>
     </section>
     </WorkbenchCommandContext.Provider>
+  );
+}
+
+/** Keep the native wheel/trackpad path. Mouse users also need access to
+ * groups outside the viewport when no narrower representation exists. */
+function RibbonScrollButtons({ ribbon, selected }: {
+  readonly ribbon: RefObject<HTMLDivElement | null>;
+  readonly selected: string;
+}): ReactElement {
+  const [start, setStart] = useState(false);
+  const [end, setEnd] = useState(false);
+  useSafeLayoutEffect(() => {
+    const rail = ribbon.current;
+    if (!rail) return;
+    const panel = rail.querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])');
+    rail.scrollLeft = 0;
+    const update = (): void => {
+      setStart(rail.scrollLeft > 1);
+      setEnd(rail.scrollLeft + rail.clientWidth < rail.scrollWidth - 1);
+    };
+    const observer = new rail.ownerDocument.defaultView!.ResizeObserver(update);
+    observer.observe(rail);
+    if (panel) observer.observe(panel);
+    rail.addEventListener("scroll", update);
+    update();
+    return () => {
+      observer.disconnect();
+      rail.removeEventListener("scroll", update);
+    };
+  }, [ribbon, selected]);
+  return (
+    <>
+      {([-1, 1] as const).map(direction => (
+        <button
+          key={direction}
+          type="button"
+          className="wb-ribbon-scroll"
+          data-direction={direction}
+          hidden={direction === -1 ? !start : !end}
+          aria-label={direction === -1 ? "向左滚动功能区" : "向右滚动功能区"}
+          onMouseDown={event => event.preventDefault()}
+          onClick={() => {
+            const rail = ribbon.current;
+            if (rail) rail.scrollLeft += direction * Math.max(1, rail.clientWidth - 56);
+          }}
+        >
+          <OfficeIcon name="chevron" size={15} />
+        </button>
+      ))}
+    </>
   );
 }
