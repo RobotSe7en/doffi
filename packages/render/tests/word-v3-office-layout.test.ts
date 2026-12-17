@@ -146,9 +146,9 @@ describe("Word v3 Office layout", () => {
 
 /** Non-private native fixtures. Compare editor surfaces as well as print
  * because editable roots have their own default line-breaking behavior. */
-async function nativeFlow(body: string, height = 8000) {
+async function nativeFlow(body: string, height = 8000, blocksPerChunk = 128) {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "native-flow", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(fixture(body, height), store, { documentId: "native-flow" });
+  await importDocxToChunkedPackage(fixture(body, height), store, { documentId: "native-flow", blocksPerChunk });
   return harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>;
     const session = w.wordV3.createWordKernelSession({ actorId: "native-flow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
@@ -246,4 +246,26 @@ it("honors the East Asian script even with English proofing and updates adjacent
   expect(second?.text).toBe("温度为3度");
   expect(second?.gaps[0]).toBeCloseTo(4, 1);
   expect(second?.gaps[1]).toBeGreaterThanOrEqual(3);
+});
+
+it.each(["paragraph", "table"])("keeps a heading with a %s across storage chunks", async kind => {
+  const block = (value: string, line: number, keep = false) =>
+    `<w:p><w:pPr>${keep ? "<w:keepNext/>" : ""}<w:spacing w:before="0" w:after="0" w:line="${line}" w:lineRule="exact"/></w:pPr><w:r><w:t>${value}</w:t></w:r></w:p>`;
+  const body = block("lead", 1200) + block("heading", 300, true) +
+    (kind === "paragraph" ? block("following", 360) : table());
+  const { paper, modes } = await nativeFlow(body, 3165, 2);
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper.map(page => page.paragraphs.map(node => node.text))).toEqual([
+    ["lead"], ["heading", kind === "paragraph" ? "following" : "FLOAT CELL"],
+  ]);
+});
+
+it("keeps a chain of headings and its first row across simultaneous measurement and storage boundaries", async () => {
+  const lead = Array.from({ length: 7 }, (_, i) => p("lead " + i)).join("");
+  const heading = (text: string) => p(text).replace("<w:pPr>", "<w:pPr><w:keepNext/>");
+  const { paper, modes } = await nativeFlow(lead + heading("heading") + heading("caption") + table(), 4200, 9);
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper.map(page => page.paragraphs.map(node => node.text))).toEqual([
+    Array.from({ length: 7 }, (_, i) => "lead " + i), ["heading", "caption", "FLOAT CELL"],
+  ]);
 });

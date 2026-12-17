@@ -848,6 +848,7 @@ export function wordPunctuationLayout(
         };
         const sparse = textRuns.map(() => new Map<number, Glyph>()),
           candidates = new Set<Glyph>();
+        let inlineStart: number | undefined;
         const glyphAt = (cursor: Cursor): Glyph => {
           const cached = sparse[cursor.run]!.get(cursor.offset);
           if (cached) return cached;
@@ -871,10 +872,13 @@ export function wordPunctuationLayout(
             if (!rect || sameLine(rect, firstRect)) continue;
             // An earlier hanging mark may pull these characters back a
             // line and expose another hanging mark at the next break.
+            // Include short Western words in this bounded search window.
             const nearStart = candidates.size > 0 && candidates.size < 8 && !vertical &&
-              css.direction === "ltr" && rect.left - paragraph.getBoundingClientRect().left <= entry.fontSize * 4;
+              css.direction === "ltr" && rect.left - (inlineStart ??= paragraph.getBoundingClientRect().left) <= entry.fontSize * 6;
             if (!nearStart && !isCandidate(cursor, rect)) continue;
-            const glyph = glyphAt(cursor), prior = neighbor(cursor, -1)!, next = neighbor(cursor, 1);
+            const prior = neighbor(cursor, -1);
+            if (!prior) continue;
+            const glyph = glyphAt(cursor), next = neighbor(cursor, 1);
             glyph.prior = glyphAt(prior);
             glyph.prior.next = glyph;
             if (next) { glyph.next = glyphAt(next); glyph.next.prior = glyph; }
