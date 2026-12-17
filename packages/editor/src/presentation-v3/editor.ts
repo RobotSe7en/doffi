@@ -480,11 +480,18 @@ export class PresentationV3Editor {
       node.dataset.presentationDecoration = kind; node.dataset.nodeId = object.node.nodeId; node.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;border:1.5px solid ${color};box-sizing:border-box;pointer-events:none`; layer.append(node); return node; };
     for (const id of this.selected) { const object = objects.find(o => o.node.nodeId === id); if (!object) continue; const outline = box(object, "#2563eb", "selection");
       if (this.mode === "edit" && this.selected.size === 1 && !this.input) {
+        // Keep a draggable center and distinct corner targets even for dots
+        // and narrow rules. Overlapping handles otherwise grab the wrong axis.
+        const compactX = parseFloat(outline.style.width) < 22;
+        const compactY = parseFloat(outline.style.height) < 22;
         handles.forEach(handle => {
+          if (compactX && (handle === "n" || handle === "s") || compactY && (handle === "e" || handle === "w")) return;
           const grip = document.createElement("span");
           grip.dataset.presentationHandle = handle;
           grip.dataset.nodeId = id;
           grip.style.cssText = `position:absolute;width:8px;height:8px;background:white;border:1px solid #2563eb;pointer-events:auto;cursor:${handle}-resize;left:${handle.includes("w") ? "0" : handle.includes("e") ? "100%" : "50%"};top:${handle.includes("n") ? "0" : handle.includes("s") ? "100%" : "50%"};transform:translate(-50%,-50%)`;
+          if (compactX && /[we]/.test(handle)) grip.style.left = handle.includes("w") ? "-6px" : "calc(100% + 6px)";
+          if (compactY && /[ns]/.test(handle)) grip.style.top = handle.includes("n") ? "-6px" : "calc(100% + 6px)";
           if (id === this.cropTarget) {
             grip.dataset.presentationCrop = handle;
             grip.style.background = "#151515";
@@ -539,8 +546,23 @@ export class PresentationV3Editor {
     return hit;
   }
   private pointerDown(event: PointerEvent): void {
-    if (this.disposed || this.mode !== "edit" || this.presentationMode || event.button !== 0 || !this.stage.slide || this.input || (event.target as Element).closest("video,audio,button,[contenteditable=true]")) return;
-    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = this.hitObject(element); if (object?.dataset.presentationInherited) return;
+    if (this.disposed || this.mode !== "edit" || this.presentationMode || event.button !== 0 || !this.stage.slide || this.input?.isComposing || (event.target as Element).closest("video,audio,button,[contenteditable=true]")) return;
+    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = this.hitObject(element);
+    if (this.input) {
+      const chunkId = this.stage.activeChunkId, id = object?.dataset.presentationInherited ? undefined : object?.dataset.nodeId;
+      const cell = element.closest<HTMLElement>("[data-presentation-table-cell]")?.dataset.nodeId;
+      const input = this.input;
+      event.preventDefault(); this.element.focus({ preventScroll: true });
+      this.run(async () => {
+        if (input !== this.input) return;
+        await this.finishTextEdit();
+        if (this.input || this.stage.activeChunkId !== chunkId || this.mode !== "edit") return;
+        this.select(id ? [id] : []);
+        if (id && cell && this.selected.has(id)) { this.trackTableCell(id, cell); this.emit(); }
+      });
+      return;
+    }
+    if (object?.dataset.presentationInherited) return;
     const cell = object?.dataset.presentationObject === "table" ? element.closest<HTMLTableCellElement>("[data-presentation-table-cell]") : null;
     if (cell?.dataset.nodeId && event.shiftKey && this.selected.size === 1 && this.activeTableCell && this.activeTableCell.tableNodeId === object?.dataset.nodeId) {
       this.tableEnd = cell.dataset.nodeId;

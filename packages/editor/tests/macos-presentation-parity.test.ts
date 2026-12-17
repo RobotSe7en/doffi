@@ -546,3 +546,50 @@ it("returns focus to the slide on Escape so an immediate undo and redo apply to 
     expect(await page.evaluate("errors")).toEqual([]);
   } finally { await close(); }
 });
+
+it("edits and removes a new bullet, then selects and resizes a tiny adjacent circle on the first click", async () => {
+  await fixture("01-rich-text", parts => {
+    const slide = "ppt/slides/slide1.xml";
+    const paragraph = '<a:p><a:pPr marL="300000" indent="-300000"><a:buChar char="▪"/></a:pPr><a:r><a:t>项目</a:t></a:r></a:p>';
+    const circle = '<p:sp><p:nvSpPr><p:cNvPr id="45" name="Dot"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>' +
+      '<a:xfrm><a:off x="9017000" y="1016000"/><a:ext cx="91440" cy="91440"/></a:xfrm>' +
+      '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom></p:spPr></p:sp>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<a:p>[\s\S]*<\/a:p>/, paragraph.repeat(2))
+      .replace("</p:spTree>", circle + "</p:spTree>"));
+  });
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const input = page.locator(".presentation-v3-slide [contenteditable=true]");
+    const rows = input.locator("p");
+    await page.locator(".presentation-v3-slide p[data-office-bullet]").first().dblclick();
+    await page.evaluate(`(()=>{
+      const text=e.stage.slide.querySelector("p [data-office-script]").firstChild;
+      (e.stage.root.getSelection?.()??document.getSelection()).collapse(text,text.length);
+    })()`);
+    await page.keyboard.press("Enter"); await page.evaluate("e.idle()");
+    await page.keyboard.insertText("新"); await page.evaluate("e.idle()");
+    expect(await rows.allTextContents()).toEqual(["▪项目", "▪新", "▪项目"]);
+    await page.keyboard.press("Backspace"); await page.evaluate("e.idle()");
+    await page.keyboard.press("Backspace"); await page.evaluate("e.idle()");
+    expect(await rows.allTextContents()).toEqual(["▪项目", "▪项目"]);
+    const circle = page.locator('.presentation-v3-slide [data-presentation-object="geometry"]').last();
+    await circle.click(); await page.evaluate("e.idle()");
+    expect(await input.count()).toBe(0);
+    expect(await page.evaluate("e.selectedNodeIds")).toEqual([await circle.getAttribute("data-node-id")]);
+    const before = (await circle.boundingBox())!;
+    const corner = (await page.locator('[data-presentation-handle="se"]').boundingBox())!;
+    await page.keyboard.down("Shift");
+    try {
+      await page.mouse.move(corner.x + corner.width / 2, corner.y + corner.height / 2);
+      await page.mouse.down(); await page.mouse.move(corner.x + 14, corner.y + 20, { steps: 5 }); await page.mouse.up();
+    } finally { await page.keyboard.up("Shift"); }
+    await page.evaluate("e.idle()");
+    const after = (await circle.boundingBox())!;
+    expect(after.width).toBeGreaterThan(before.width);
+    expect(after.width).toBeCloseTo(after.height, 1);
+    await page.keyboard.press("Meta+z"); await page.evaluate("e.idle()");
+    expect(await circle.boundingBox()).toEqual(before);
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});

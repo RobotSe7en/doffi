@@ -71,7 +71,20 @@ export class PresentationV3TextInput {
     if (unpin) this.off.push(unpin);
     const start = (): void => { this.bufferEpoch++; this.composing = true; this.options.onSelectionChange?.(); };
     const end = (): void => { this.composing = false; this.capture(true); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
-    const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(true); };
+    const input = (event: Event): void => {
+      if (this.composing || (event as InputEvent).isComposing) return;
+      if ((event as InputEvent).inputType?.startsWith("delete")) {
+        // Chromium leaves a placeholder break when the last visible
+        // character is deleted. Do not commit it as a real line break.
+        const node = this.nativeSelection()?.anchorNode;
+        const current = node?.nodeType === 1 ? node as Element : node?.parentElement;
+        const paragraph = current?.closest<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6");
+        const br = paragraph?.querySelector<HTMLBRElement>(":scope > br:not([data-node-id])");
+        if (paragraph && br && element.contains(paragraph) && contentText(paragraph) === "\n")
+          emptyCaretNodes.add(br);
+      }
+      this.capture(true);
+    };
     const keydown = (event: KeyboardEvent): void => {
       event.stopPropagation(); if (this.composing || event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; }
@@ -245,7 +258,11 @@ export class PresentationV3TextInput {
       if (current.nodeType === 3) { const text = current as Text; if (at <= text.length) return { node: text, offset: Math.max(0, at) }; at -= text.length; last = text; }
       else if ((current as Element).tagName === "BR") { if (at <= 1) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].findIndex(child => child === current) + (at ? 1 : 0) }; at--; }
     }
-    return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
+    if (last) return { node: last, offset: last.length };
+    // An empty bulleted paragraph starts with a generated non-editable
+    // marker. Offset zero before that marker can jump to the preceding line.
+    const br = [...root.childNodes].findIndex(node => emptyCaretNodes.has(node));
+    return { node: root, offset: Math.max(0, br) };
   }
   private select(selected: PresentationTextSelection, paragraphIndex?: number): void {
     const range = this.element.ownerDocument.createRange(), paragraphs = [...this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")];
