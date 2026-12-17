@@ -191,6 +191,9 @@ function samePlainStyles(before: WordStyles, after: WordStyles, languageOnly = f
   const tokensMatch = before.tokens === after.tokens || languageOnly && same(before.tokens, after.tokens, "word");
   return tokensMatch && before.themeCss === after.themeCss && same(a, b, "word") && !!a.word && !!b.word && same(a.word, b.word, "fields", languageOnly);
 }
+function keepWithNext(block: WordNodeView | undefined): boolean {
+  return !!block && /(?:^|;)\s*(?:page-)?break-after\s*:\s*avoid/.test(block.attributes.style ?? "") && plainParagraph(block);
+}
 function batchableParagraph(node: WordNodeView): boolean {
   // The shared paginator already honors authored page breaks between blocks.
   // Rebuilding the entire typography pipeline for each such paragraph adds no
@@ -603,7 +606,7 @@ export class OffscreenMeasurePool {
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
-      const context = view !== sourceView || tableContexts.length || this.index.sectionBoundaries(job.id)?.size ? undefined : this.reuseContext(view);
+      const context = view !== sourceView || tableContexts.length || this.index.sectionBoundaries(job.id)?.size || keepWithNext(view.blocks.at(-1)) ? undefined : this.reuseContext(view);
       const prior = this.measuredSources.get(job.id);
       const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss &&
         prior.descriptor === context.descriptor && prior.versions.length === context.versions.length ? prior : undefined;
@@ -708,6 +711,10 @@ export class OffscreenMeasurePool {
         batch.push(next); cost += wordNodeCost(next);
       }
     }
+    // Avoid splitting a keep chain at an arbitrary measurement batch
+    // boundary. Leave the heading group for the next bounded unit.
+    if (keepWithNext(progress.nodes[progress.cursor + batch.length]))
+      while (batch.length > 1 && keepWithNext(batch.at(-1))) batch.pop();
     const columns = this.index.draft ? 1 : section.columns?.count ?? 1;
     const columnPhase = inset / area * columns, startColumn = Math.floor(columnPhase + 0.00001), columnInset = Math.max(0, columnPhase - startColumn) * area;
     const flowInset = columns === 1 ? inset : startColumn * area + columnInset;
@@ -727,12 +734,36 @@ export class OffscreenMeasurePool {
     };
     const blockIds = (n: WordNodeView): void => { ids.add(n.nodeId); for (const child of n.children) blockIds(child); for (const run of n.runs ?? []) { for (const path of run.path) sourceIds(path); if (run.embed) sourceIds(run.embed.source); } };
     for (const block of batch) blockIds(block);
-    const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
+    let next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
+    let adjacentTable: WordChunkView["records"][number] | undefined;
+    let crossChunk = false;
+    // A storage boundary does not terminate a keep-with-next chain.
+    // Probe just the adjacent paragraph or first table row. Never mount a
+    // second story or recursively follow another keep chain.
+    if (!next && !rows && !this.index.draft && keepWithNext(view.blocks.at(-1))) {
+      const following = this.index.followingInSection(job.id);
+      if (following && !this.index.sectionBoundaries(following.chunkId)?.has(following.topNodeIds[0]!)) {
+        const [source] = await abortableWordRead(this.session.ensureChunksLoaded([following.chunkId]), job.controller.signal);
+        if (job.cancelled || this.disposed || !source) return undefined;
+        const adjacent = projectWordRevisionView(source, mode), block = adjacent.blocks[0];
+        const probe = block?.tagName === "table" ? wordTableRowSlice(block, 0, 1, false) : block;
+        if (probe && (probe.tagName === "table" ? plainWordSource(probe) : plainParagraph(probe))) {
+          const owners = this.dependents.get(following.chunkId) ?? new Set<string>();
+          owners.add(job.id);
+          this.dependents.set(following.chunkId, owners);
+          next = probe;
+          crossChunk = true;
+          if (probe.tagName === "table")
+            adjacentTable = adjacent.records.find(record => record.field === "tables" &&
+              (record.value as unknown as { nodeId: string }).nodeId === probe.nodeId);
+        }
+      }
+    }
     let directoryProbe = false;
     const lookahead = (): WordNodeView | undefined => {
       const sample = next && this.directoryBatch(next, 0, 2);
       directoryProbe = !!sample;
-      const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
+      const probe = !crossChunk && next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
       if (probe && sourceNodes + wordNodeCost(probe) > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
       return probe;
     };
@@ -778,11 +809,12 @@ export class OffscreenMeasurePool {
     let dom: Awaited<ReturnType<typeof createWordChunkDom>> | ReturnType<typeof restoreWordReflowUnit>;
     try {
       const measurementView = { ...view, records: [...view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)), ...tableContexts.flatMap(item => item.record ? [item.record] : [])] };
+      if (adjacentTable) measurementView.records.push(adjacentTable);
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
       const sequenceChunk = hasWordSequenceFields(view);
       const latestDescriptor = sequenceChunk ? this.session.getStyles().word.chunks.find(item => item.chunkId === job.id) ?? descriptor : descriptor;
-      const eligible = !storyViews.length && !tableCarriers.length && !finalEndnotes.length && !this.index.draft &&
+      const eligible = !crossChunk && !storyViews.length && !tableCarriers.length && !finalEndnotes.length && !this.index.draft &&
         columns === 1 && !rows && !sequenceChunk && !node.properties.continuationNext && !node.properties.continuationOf;
       const entry = this.reflowEntry(view), cursor = progress.cursor;
       const existing = entry?.units.get(cursor);

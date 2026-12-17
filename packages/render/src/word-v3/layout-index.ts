@@ -166,6 +166,11 @@ export class WordLayoutIndex {
   get version(): number { return this.metricsVersion; }
   getChunk(id: string): WordChunkLayout { return this.entry(id).metrics; }
   descriptor(id: string): WordChunkDescriptor { return this.entry(id).descriptor; }
+  /** A same-section keep-next probe never traverses the document. */
+  followingInSection(id: string): WordChunkDescriptor | undefined {
+    const entry = this.entry(id), next = this.groups[entry.group]!.entries[entry.local + 1];
+    return next?.descriptor.sectionIndex === entry.descriptor.sectionIndex ? next?.descriptor : undefined;
+  }
   setupForChunk(id: string): DeepReadonly<PageSetup> { return this.groups[this.entry(id).group]!.setup; }
   pitchForChunk(id: string): number { return this.groups[this.entry(id).group]!.pitch; }
   chunkTop(id: string): number { const e = this.entry(id); return this.groupHeights.prefix(e.group) + this.groups[e.group]!.heights.prefix(e.local); }
