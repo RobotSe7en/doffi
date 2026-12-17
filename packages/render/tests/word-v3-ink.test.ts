@@ -57,3 +57,33 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
     }
   } finally { await h.close(); }
 }, 30000);
+
+it("keeps both lines of inherited exact paragraphs together unless widow control is off", async () => {
+  const h = await createMacosWordBrowser();
+  try {
+    for (const control of ["", '<w:widowControl w:val="0"/>']) {
+      const files = unzipSync(drawingWrapFixture());
+      // 8,560 twips of available height fit 23 lines of 360 twips each.
+      const spacing = '<w:spacing w:before="0" w:after="0" w:line="360" w:lineRule="exact"/>';
+      files["word/styles.xml"] = strToU8(strFromU8(files["word/styles.xml"]!).replace(
+        /(<w:style [^>]*w:styleId="Normal"[^>]*>)/, "$1<w:pPr>" + spacing + "</w:pPr>",
+      ));
+      const body = '<w:p><w:r><w:t>序</w:t></w:r></w:p>'.repeat(22) +
+        "<w:p><w:pPr>" + control + "</w:pPr><w:r><w:t>甲</w:t><w:br/><w:t>乙</w:t></w:r></w:p>";
+      files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]!).replace(/<w:p>[\s\S]*?(?=<w:sectPr>)/, body));
+      const store = new InMemoryChunkStore({formatVersion:2,documentId:"widows",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+      await importDocxToChunkedPackage(zipSync(files), store, {documentId:"widows"});
+      const pages = await h.page.evaluate(async input => {
+        const w = window as unknown as Record<string, any>;
+        const session = w.wordV3.createWordKernelSession({actorId:"widows",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
+        await session.open();
+        const print = await w.wordV3.renderWordV3Print(session);
+        const result = print.pages.map((page: HTMLElement) => page.querySelector(".word-v3-body")?.textContent);
+        print.dispose();
+        await session.dispose();
+        return result;
+      }, await wordStoreData(store));
+      expect(pages).toEqual(control ? ["序".repeat(22) + "甲", "乙"] : ["序".repeat(22), "甲乙"]);
+    }
+  } finally { await h.close(); }
+}, 30000);

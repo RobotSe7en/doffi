@@ -270,6 +270,12 @@ export function composeWordTypography(
     }
   }
   for (const { paragraph, exact, exactRuns, kinsoku, wrap, inkShift } of paragraphWrites) {
+    // The line rule may be inherited from a paragraph style. Preserve its
+    // resolved value on the view so pagination sees the same rule.
+    if (exact || paragraph.hasAttribute("data-sdk-word-exact-line")) {
+      ownViewAttribute(paragraph, "data-sdk-word-exact-line");
+      paragraph.toggleAttribute("data-sdk-word-exact-line", exact);
+    }
     if (exact) {
       ownViewStyle(paragraph, "min-height");
       paragraph.style.minHeight = "0";
