@@ -278,7 +278,7 @@ function reserveSourceIds(source: WordSourceNode, ids: Set<string>): void {
   if (source.attributes["data-node-id"]) ids.add(source.attributes["data-node-id"]);
   for (const child of source.children) reserveSourceIds(child, ids);
 }
-function reserveNodeIds(node: WordNodeView, ids: Set<string>): void {
+export function reserveNodeIds(node: WordNodeView, ids: Set<string>): void {
   ids.add(node.nodeId);
   if (node.properties.opaque) reserveSourceIds(node.properties.opaque as unknown as WordSourceElement, ids);
   for (const run of node.runs ?? []) { for (const path of run.path) reserveSourceIds(path, ids); if (run.embed) reserveSourceIds(run.embed.source, ids); }

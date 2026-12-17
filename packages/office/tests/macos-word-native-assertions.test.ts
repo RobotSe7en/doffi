@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWordKernelSession, InMemoryChunkStore, formatWordBibliography, formatWordCitation, wordNodeHtml, WORD_ART_PAGE_BORDER_STYLES } from "@doffi/core";
 import type { WordCitationSource } from "@doffi/core";
+import { wordTableLayout } from "../../core/src/word-v3/table-layout.js";
 import { wordNativeText } from "../../core/src/word-v3/block-projection.js";
 import { dailyWord } from "../../core/tests/word-v3-parity-fixture.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../src/docx-chunk-codec.js";
@@ -327,5 +328,63 @@ it("distinguishes authored zero blur from native zero angle through DOCX reopen 
       const again = (await exportChunkedPackageToDocx(next.store)).bytes;
       expect(nativeText(again)).toContain('w14:blurRad="25400" w14:dist="38100" w14:dir="0"');
     } finally { await next.session.dispose(); }
+  } finally { await session.dispose(); }
+});
+it("MAC-1TO1 splitting a styled table partitions native style bindings and rebases merged-cell continuations through undo, redo and strict reopen", async () => {
+  const row = (left: string, right: string, merge: string, color: string) =>
+    '<w:tr><w:tc><w:tcPr><w:vMerge w:val="' + merge + '"/><w:shd w:val="clear" w:fill="' + color + '"/></w:tcPr>' +
+    (left ? '<w:p><w:r><w:t>' + left + '</w:t></w:r></w:p>' : '<w:p/>') +
+    '</w:tc><w:tc><w:p><w:r><w:t>' + right + '</w:t></w:r></w:p></w:tc></w:tr>';
+  const input = mutateDocx("04-styles-sections.docx", {
+    "word/styles.xml": () => styles('<w:style w:type="paragraph" w:styleId="Normal" w:default="1"/>' +
+      '<w:style w:type="table" w:styleId="Grid"><w:name w:val="Grid"/><w:tblStylePr w:type="firstRow">' +
+      '<w:tcPr><w:shd w:val="clear" w:fill="4472C4"/></w:tcPr></w:tblStylePr></w:style>'),
+    "word/document.xml": source => body(source,
+      '<w:tbl><w:tblPr><w:tblStyle w:val="Grid"/><w:tblLook w:val="04A0"/></w:tblPr>' +
+      '<w:tblGrid><w:gridCol w:w="1440"/><w:gridCol w:w="2880"/></w:tblGrid>' +
+      row("A", "a1", "restart", "CCCCCC") + row("", "a2", "continue", "DDEEFF") +
+      row("B", "b1", "restart", "EEEEEE") + row("", "b2", "continue", "FFFF88") +
+      '</w:tbl><w:p/>'),
+  });
+  const { session, store } = await reopen(input, "split-styled-table");
+  try {
+    const chunkId = session.loadedChunkIds.find(id => session.getChunk(id)!.blocks.some(node => node.kind === "table"))!;
+    const records = () => session.getChunk(chunkId)!.records.filter(r => r.field === "tables")
+      .map(r => r.value as unknown as {nodeId: string; styleContexts: {kind: string; nodeId: string}[]; continuationFormats: {row: number}[]});
+    const original = records()[0]!;
+    expect(original.styleContexts.filter(c => c.kind === "run").length).toBeGreaterThanOrEqual(6);
+    expect(original.continuationFormats.map(f => f.row)).toEqual([1, 3]);
+    const second = await session.splitTable(original.nodeId, 2);
+    const checkSplit = async () => {
+      const tables = records();
+      expect(tables.map(t => t.nodeId)).toEqual([original.nodeId, second]);
+      for (const t of tables) {
+        expect(t.styleContexts.find(c => c.kind === "table")?.nodeId).toBe(t.nodeId);
+        expect(t.styleContexts.filter(c => c.kind === "run")).toHaveLength(3);
+        expect(t.continuationFormats.map(f => f.row)).toEqual([1]);
+      }
+      expect(tables.flatMap(t => t.styleContexts.map(c => c.nodeId)).sort()).toEqual(
+        [...original.styleContexts.map(c => c.nodeId), second].sort());
+      await session.flush();
+      const bytes = (await exportChunkedPackageToDocx(store)).bytes;
+      const xml = nativeText(bytes);
+      expect(xml.match(/<w:tblStyle w:val="Grid"/g)).toHaveLength(2);
+      expect(xml).toMatch(/<\/w:tbl>\s*<w:p[\s\S]*?<w:tbl>/);
+      const next = await reopen(bytes, "split-styled-reopen");
+      try {
+        const blocks = next.session.loadedChunkIds.flatMap(id => next.session.getChunk(id)!.blocks);
+        expect(blocks.map(b => b.kind).slice(0, 3)).toEqual(["table", "paragraph", "table"]);
+        expect(blocks.filter(b => b.kind === "table").map(n => wordTableLayout(n).rows.length)).toEqual([2, 2]);
+        expect(wordNodeHtml(blocks[0]!)).toContain("a2");
+        expect(wordNodeHtml(blocks[2]!)).toContain("b2");
+      } finally { await next.session.dispose(); }
+    };
+    await checkSplit();
+    await session.undo();
+    expect(records()).toEqual([original]);
+    await session.flush();
+    expect(nativeText((await exportChunkedPackageToDocx(store)).bytes).match(/<w:tbl>/g)).toHaveLength(1);
+    await session.redo();
+    await checkSplit();
   } finally { await session.dispose(); }
 });
