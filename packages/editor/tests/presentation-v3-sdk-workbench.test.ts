@@ -775,3 +775,34 @@ it("keeps chart drafts isolated from remote changes, detects same-data conflicts
   })()`);
   expect(result).toEqual({unrelated:true,retained:true,conflict:true,reloaded:true,refreshed:true,beforeAdvanced:0,advanced:72,saved:72,failures:[]});
 });
+
+it("reorders a non-current thumbnail by dragging to the lower half, preserving slide identity and one-step undo", async () => {
+  const page = harness.page;
+  await page.evaluate(`(async()=>{
+    window.dragDeck=await window.createPresentationWorkbench();
+    const {session, instance}=dragDeck;
+    for (let i=0;i<3;i++) await session.addSlide();
+    await instance.settled();
+  })()`);
+  try {
+    const order = () => page.evaluate<string[]>("dragDeck.session.getSlides().map(s=>s.chunkId)");
+    const before = await order();
+    const item = (id: string) => page.locator('.wb-ppt-thumbnails button[data-slide-chunk-id="' + id + '"]');
+    const target = item(before[3]!);
+    await target.waitFor();
+    const bounds = (await target.boundingBox())!;
+    await item(before[1]!).dragTo(target, { targetPosition: { x: 10, y: bounds.height * .8 } });
+    await page.evaluate("dragDeck.instance.settled()");
+    expect(await order()).toEqual([before[0], before[2], before[3], before[1]]);
+    expect(await page.evaluate("dragDeck.instance.editor.stage.activeChunkId")).toBe(before[1]);
+    await page.evaluate(`(async()=>{
+      await dragDeck.instance.executeCommand("undo");await dragDeck.instance.settled();
+    })()`);
+    expect(await order()).toEqual(before);
+    await page.evaluate("dragDeck.instance.setMode('readonly')");
+    expect(await item(before[1]!).getAttribute("draggable")).toBe("false");
+    expect(await page.evaluate("dragDeck.failures")).toEqual([]);
+  } finally {
+    await page.evaluate(`(async()=>{await dragDeck.instance.dispose();await dragDeck.session.dispose()})()`);
+  }
+});
