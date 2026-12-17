@@ -1793,3 +1793,37 @@ it("reports the requested final page despite a visible strip of the previous she
     expect(result.first).toEqual(0);
   } finally { await h.close(); }
 });
+
+it("macOS table split and undo keep the focused row visible exactly once and editable in its current table", async () => {
+  const rows = ["标题", "今日交付", "明日计划"].map(text =>
+    "<w:tr><w:tc>" + wordParagraph(wordRun(text)) + "</w:tc></w:tr>").join("");
+  const h = await openMacParityWorkbench(macosWordDocx(
+    wordParagraph(wordRun("进度")) + '<w:tbl><w:tblGrid><w:gridCol w:w="4200"/></w:tblGrid>' + rows + "</w:tbl>"));
+  const { page } = h;
+  const tables = page.locator(".word-v3-body table");
+  const source = tables.locator("td").filter({ hasText: "今日交付" });
+  const counts = async () => {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.idle());
+    return tables.evaluateAll(elements => elements.map(t => (t as HTMLTableElement).rows.length));
+  };
+  try {
+    await source.click();
+    await page.getByRole("tab", {name:"表格布局",exact:true}).click();
+    await page.getByRole("button", {name:"拆分表格",exact:true}).click();
+    expect(await counts()).toEqual([1, 2]);
+    expect(await source.count()).toBe(1);
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await counts()).toEqual([3]);
+    await page.getByRole("button", {name:"重做",exact:true}).click();
+    expect(await counts()).toEqual([1, 2]);
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await counts()).toEqual([3]);
+    await source.click();
+    await page.keyboard.insertText("已核");
+    expect(await counts()).toEqual([3]);
+    expect(await tables.locator("tr").nth(1).textContent()).toContain("已核");
+    await page.evaluate(() => (window as any).mac.reopen());
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

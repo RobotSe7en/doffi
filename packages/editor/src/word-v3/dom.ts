@@ -44,11 +44,14 @@ function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): vo
  * shared huge-table row placeholders. No second layout or HTML parser runs. */
 export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordV3Point, focusPage?: number): void {
   const changed = new Set(chunkIds), protectedNodes = new Set<Node>();
-  for (const source of focus ? canvas.stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(focus.nodeId) + '"]') : []) {
+  const selector = focus && '[data-word-source-node="' + CSS.escape(focus.nodeId) + '"]';
+  let focusedTable: HTMLTableElement | null = null;
+  for (const source of selector ? canvas.stage.querySelectorAll<HTMLElement>(selector) : []) {
     if (source.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== focus!.chunkId) continue;
     if (focusPage !== undefined && Number(source.closest<HTMLElement>("[data-word-page-index]")?.dataset.wordPageIndex) !== focusPage) continue;
     const block = source.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li");
     if (!block) continue;
+    focusedTable = block.closest("table");
     // Preserve the focused paragraph and every element on its mounted chain.
     for (let node: Node | null = block; node && node !== canvas.stage; node = node.parentNode) protectedNodes.add(node);
   }
@@ -72,6 +75,16 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
         const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
         wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
         wrapper.append(instantiateWordDomData(flow.ownerDocument, fragment.data)); next.append(wrapper);
+      }
+      // Splitting a table (or undoing a split) reparents the focused row.
+      // Keeping its obsolete chain would leave a second copy over the new
+      // table. Selection is suspended here and restored on the moved source.
+      if (focusedTable && selector && protectedNodes.has(flow)) {
+        const owner = next.querySelector(selector)?.closest("table");
+        if (owner && owner.dataset.nodeId !== focusedTable.dataset.nodeId) {
+          morph(flow, next, new Set());
+          return;
+        }
       }
       morph(flow, next, protectedNodes);
     };
