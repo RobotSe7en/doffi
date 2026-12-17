@@ -130,6 +130,11 @@ export class PresentationV3TextInput {
     const root = element.getRootNode();
     if (root !== element.ownerDocument) { root.addEventListener("selectionchange", selectionChanged); this.off.push(() => root.removeEventListener("selectionchange", selectionChanged)); }
     element.focus();
+    // A non-editable list marker can leave the editing host focused without
+    // a DOM range. In that state the browser drops typed characters.
+    const selection = this.nativeSelection();
+    if (!selection?.rangeCount || !element.contains(selection.anchorNode))
+      this.select({ from: 0, to: 0 }, 0);
   }
   private listen<T extends keyof HTMLElementEventMap>(name: T, listener: (event: HTMLElementEventMap[T]) => void): void { this.element.addEventListener(name, listener as EventListener); this.off.push(() => this.element.removeEventListener(name, listener as EventListener)); }
   private node(): SlideNodeView { const node = this.session.getSlide(this.target.chunkId)?.nodes.get(this.target.nodeId); if (!node) throw new DocumentError("RevisionConflict", "The editing text node was removed."); return node; }

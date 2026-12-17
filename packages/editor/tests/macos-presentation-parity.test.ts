@@ -148,6 +148,58 @@ it("MAC-PPT-TINY keeps subpixel native group text, images and zero-height rules 
   } finally { await close(); }
 });
 
+it("keeps the clicked table cell as the target for both double-click and Enter", async () => {
+  await fixture("08-table-merges", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
+    const original = await cells.allTextContents();
+    for (const [index, gesture] of [[1, "double-click"], [2, "enter"]] as const) {
+      const cell = cells.nth(index);
+      if (gesture === "double-click") await cell.dblclick();
+      else { await cell.click(); await page.keyboard.press("Enter"); }
+      await page.evaluate("e.idle()");
+      expect(await cell.getAttribute("contenteditable")).toBe("true");
+      await page.keyboard.insertText("编辑");
+      await page.evaluate("e.idle()");
+      expect(await cell.textContent()).toContain("编辑");
+      await page.keyboard.press("Escape");
+      await page.evaluate("e.idle()");
+      expect(await cell.textContent()).toContain("编辑");
+      expect(await cells.nth(0).textContent()).toBe(original[0]);
+      await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+      expect(await cells.allTextContents()).toEqual(original);
+    }
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
+it("starts a real caret after a generated bullet and keeps the first text edit undoable", async () => {
+  await fixture("01-rich-text", parts => {
+    const slide = "ppt/slides/slide1.xml";
+    const paragraph = '<a:p><a:pPr marL="300000" indent="-300000"><a:buChar char="▪"/></a:pPr><a:r><a:t>条目</a:t></a:r></a:p>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<a:p>[\s\S]*<\/a:p>/, paragraph.repeat(2)));
+  });
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const item = page.locator(".presentation-v3-slide p[data-office-bullet]").first();
+    await item.dblclick();
+    await page.keyboard.insertText("新增");
+    await page.evaluate("e.idle()");
+    expect(await item.textContent()).toContain("新增");
+    await page.keyboard.press("Escape");
+    await page.evaluate("e.idle()");
+    const source = "s.getSlide(s.loadedChunkIds[0]).nodes.get(e.selectedNodeIds[0]).text";
+    expect(await page.evaluate(source)).toBe("新增条目条目");
+    await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    expect(await page.evaluate(source)).toBe("条目条目");
+    expect(await item.textContent()).toBe("▪条目");
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
 it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restores focus and the editing slide", async () => {
   await fixture("13-multi-slide", () => {});
   try {

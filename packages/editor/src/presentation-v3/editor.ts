@@ -450,7 +450,9 @@ export class PresentationV3Editor {
     const cell = element.closest<HTMLElement>("[data-presentation-table-cell]");
     if (object?.dataset.nodeId && cell?.dataset.nodeId) this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId);
     const at = this.point(event), original = new Map(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(o => [o.node.nodeId, o.geometry]));
-    const target = handle ?? object ?? this.stage.slide;
+    // Pointer capture retargets the ensuing click and double-click. Keep
+    // the actual cell so both gestures can identify its text surface.
+    const target = handle ?? cell ?? object ?? this.stage.slide;
     const parents = new Map([...original.keys()].map(id => [id, this.session.slideToObjectParentTransform(this.target(id))]));
     this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
     this.stage.holdRendering(true); target.setPointerCapture(event.pointerId); event.preventDefault(); this.element.focus();
@@ -759,7 +761,7 @@ export class PresentationV3Editor {
     else if (ctrl && ["b", "i", "u"].includes(key)) { event.preventDefault(); this.run(() => this.toggleFormat(key === "b" ? "bold" : key === "i" ? "italic" : "underline")); }
     else if (["delete", "backspace"].includes(key)) { event.preventDefault(); this.run(() => this.deleteSelection()); }
     else if (["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key)) { event.preventDefault(); const step = event.shiftKey ? 10 : 1; this.run(() => this.moveSelection(key === "arrowleft" ? -step : key === "arrowright" ? step : 0, key === "arrowup" ? -step : key === "arrowdown" ? step : 0)); }
-    else if (key === "enter" && this.selected.size === 1) { event.preventDefault(); this.run(() => this.beginTextEdit(this.selectedNodeIds[0]!)); }
+    else if (key === "enter" && this.selected.size === 1) { event.preventDefault(); this.run(() => this.beginTextEdit(this.selectedNodeIds[0]!, this.activeTableCell?.cellNodeId)); }
   }
   private makeToolbar(): void {
     const toolbar = this.toolbar; if (!toolbar) return;
