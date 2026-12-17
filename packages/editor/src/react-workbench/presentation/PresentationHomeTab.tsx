@@ -1,3 +1,5 @@
+import { DocumentError, type PresentationObject } from "@doffi/core";
+import { OfficeDialog } from "../OfficeDialog.js";
 import { quotePresentationFont } from "../../presentation-v3/state.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { useRef, useState } from "react";
@@ -25,6 +27,7 @@ export interface PresentationHomeTabProps {
 interface PresentationMenuToolProps {
   readonly runtime: PresentationRuntime;
   readonly id: string;
+  readonly disabled?: boolean;
   readonly label: string;
   readonly items: () => readonly WorkbenchContextMenuItem[];
 }
@@ -32,20 +35,21 @@ export function PresentationMenuTool({
   runtime,
   id,
   label,
+  disabled,
   items,
 }: PresentationMenuToolProps): ReactElement {
   const [open, setOpen] = useState(false),
     anchor = useRef<HTMLSpanElement | null>(null),
-    command = runtime.registry.commands().find((command) => command.id === id);
+    inactive = disabled ?? !runtime.registry.commands().find((command) => command.id === id)?.enabled;
   return (
-    <span ref={anchor} className="wb-split-button">
+    <span ref={anchor} tabIndex={-1} className="wb-split-button">
       <RibbonTool
         commandId={id}
         label={label}
         target={runtime.registry}
         onError={runtime.report}
         onClick={() => setOpen(!open)}
-        disabled={!command?.enabled}
+        disabled={inactive}
       />
       {open && (
         <OfficeMenu
@@ -60,11 +64,89 @@ export function PresentationMenuTool({
     </span>
   );
 }
+type Layout = NonNullable<Extract<PresentationObject, { kind: "text" | "geometry" }>["text"]>;
+
+function selectedTextBoxes(runtime: PresentationRuntime): Layout[] {
+  const chunkId = runtime.editor.stage.activeChunkId;
+  const view = chunkId && runtime.editor.session.getSlide(chunkId);
+  if (!view) return [];
+  return (runtime.state?.selectedObjects ?? []).flatMap(({ nodeId }) => {
+    const object = view.nodes.get(nodeId)?.properties.object as unknown as PresentationObject | undefined;
+    return object?.kind === "text" || object?.kind === "geometry" ? [object.text ?? {}] : [];
+  });
+}
+
+function onSelected(runtime: PresentationRuntime, selection: string, work: () => Promise<void>): Promise<void> {
+  return runtime.run(() => {
+    if (runtime.key() !== selection) throw new DocumentError("RevisionConflict", "命令等待期间选区已改变。");
+    return work();
+  });
+}
+
+function ColumnDialog({ runtime, close }: { runtime: PresentationRuntime; close: () => void }): ReactElement {
+  const [selection] = useState(() => runtime.key());
+  const [boxes] = useState(() => selectedTextBoxes(runtime));
+  const draft = useRef<{ columns?: number; columnSpacing?: number }>({});
+  const field = (key: "columns" | "columnSpacing", label: string, min: number, max: number) => {
+    const value = boxes[0]?.[key] ?? min;
+    const mixed = boxes.some(box => (box[key] ?? min) !== value);
+    return (
+      <label>
+        {label}
+        <input type="number" aria-label={label} step={key === "columns" ? 1 : "any"}
+          min={min} max={max} defaultValue={mixed ? "" : value} required={!mixed}
+          placeholder={mixed ? "混合" : ""} onInput={event => {
+            if (event.currentTarget.value) draft.current[key] = event.currentTarget.valueAsNumber;
+            else delete draft.current[key];
+          }} />
+      </label>
+    );
+  };
+  return (
+    <OfficeDialog open title="分栏" width="292px" selectionKey={() => runtime.key()} onClose={close}
+      restoreFocus={(_, changed) => { if (!changed && !runtime.disposed) runtime.editor.focusTextSelection(); }}
+      onSubmit={() => {
+        if (Object.keys(draft.current).length)
+          return onSelected(runtime, selection, () => runtime.editor.setParagraphAndTextLayout({ textBox: draft.current }));
+        return undefined;
+      }}>
+      {field("columns", "栏数", 1, 16)}
+      {field("columnSpacing", "间距 (磅)", 0, 10000)}
+    </OfficeDialog>
+  );
+}
+
+function ShapeColorMenu({ runtime, selection, outline }: { runtime: PresentationRuntime; selection: string; outline: boolean }): ReactElement {
+  const state = runtime.state;
+  const selected = state?.selectedObjects ?? [];
+  const field = outline ? "strokeColor" : "fillColor";
+  const colors = selected.map(object => object[field] ?? "transparent");
+  const theme = state?.selectionTextFormat?.themeColors;
+  const editable = state?.mode === "edit" && !state.presenting && !runtime.unavailable()
+    && selected.length > 0 && selected.every(object =>
+      object.type === "geometry" || object.type === "text" || (outline && object.type === "connector"));
+  return (
+    <OfficeColorMenu key={selection} label={outline ? "形状轮廓" : "形状填充"}
+      commandId={outline ? "shape-line" : "shape-fill"}
+      split={false} fill={!outline} outline={outline} disabled={!editable}
+      value={colors[0] ?? "transparent"} mixed={colors.some(color => color !== colors[0])}
+      {...(theme?.length ? { themeColors: theme } : {})}
+      apply={color => onSelected(runtime, selection, () =>
+        runtime.editor.setSelectionStyle({ [field]: color === "transparent" ? null : color }))}
+      onError={runtime.report}
+    />
+  );
+}
+
 export function PresentationHomeTab({
   runtime,
 }: PresentationHomeTabProps): ReactElement {
+  const [columnsOpen, setColumnsOpen] = useState(false);
   if (!runtime) return <></>;
+  const selection = runtime.key();
   const state = runtime.state,
+    layoutEnabled = state?.mode === "edit" && !state.presenting && !runtime.unavailable()
+      && state.selectedObjects.length > 0 && state.selectedObjects.every(item => item.type === "text" || item.type === "geometry"),
     format = state?.textEditing ?? state?.selectionTextFormat,
     commands = runtime.registry.commands(),
     enabled = (id: string): boolean =>
@@ -380,12 +462,25 @@ export function PresentationHomeTab({
               },
             ]}
           />
-          <RibbonTool
-            commandId="deferred:columns"
+          <PresentationMenuTool
+            key={"columns" + selection}
+            id="columns"
+            runtime={runtime}
             label="栏"
-            icon="columns"
-            disabled
+            disabled={!layoutEnabled}
+            items={() => {
+              const boxes = selectedTextBoxes(runtime);
+              return [
+                ...["一栏", "两栏", "三栏"].map((label, index) => ({
+                  label, active: boxes.every(box => (box.columns ?? 1) === index + 1),
+                  run: () => onSelected(runtime, selection, () =>
+                    runtime.editor.setParagraphAndTextLayout({ textBox: { columns: index + 1 } })),
+                })),
+                { label: "更多栏…", run: () => setColumnsOpen(true) },
+              ];
+            }}
           />
+          {columnsOpen && <ColumnDialog runtime={runtime} close={() => setColumnsOpen(false)} />}
         </RibbonRow>
         <RibbonRow>
           {tools([
@@ -400,11 +495,21 @@ export function PresentationHomeTab({
             icon="distributed"
             disabled
           />
-          <RibbonTool
-            commandId="deferred:text-direction"
+          <PresentationMenuTool
+            key={"direction" + selection}
+            id="text-direction"
+            runtime={runtime}
             label="文字方向"
-            icon="textDirection"
-            disabled
+            disabled={!layoutEnabled}
+            items={() => {
+              const boxes = selectedTextBoxes(runtime);
+              return ([["horizontal", "横排"], ["vertical", "竖排"], ["vertical270", "旋转 270°"]] as const)
+                .map(([direction, label]) => ({
+                  label, active: boxes.every(box => (box.direction ?? "horizontal") === direction),
+                  run: () => onSelected(runtime, selection, () =>
+                    runtime.editor.setParagraphAndTextLayout({ textBox: { direction } })),
+                }));
+            }}
           />
 
           <PresentationMenuTool
@@ -491,18 +596,8 @@ export function PresentationHomeTab({
           disabled
         />
         <RibbonStack>
-          <RibbonTool
-            commandId="deferred:shape-fill"
-            label="形状填充"
-            icon="fill"
-            disabled
-          />
-          <RibbonTool
-            commandId="deferred:shape-line"
-            label="形状轮廓"
-            icon="pen"
-            disabled
-          />
+          <ShapeColorMenu runtime={runtime} selection={selection} outline={false} />
+          <ShapeColorMenu runtime={runtime} selection={selection} outline />
           <RibbonTool
             commandId="deferred:shape-effects"
             label="形状效果"

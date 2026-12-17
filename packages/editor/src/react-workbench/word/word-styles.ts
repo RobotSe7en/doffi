@@ -205,10 +205,17 @@ export const wordWorkbenchStyles: string = `
 .doffi-wb-root[data-kind="document"] .wb-word-status-part input[type="number"]::-webkit-outer-spin-button {
   appearance: none;
 }
+.doffi-wb-root[data-kind="document"][data-compact="true"] .wb-styles-pane-group + .ribbon-group {
+  width: 64px;
+}
+.doffi-wb-root[data-kind="document"][data-compact="true"] .wb-styles-pane-group + .ribbon-group + .ribbon-group {
+  width: 61px;
+}
 .doffi-wb-root[data-kind="document"] .wb-word-status-part form button[type="submit"] {
   display: none;
 }
-.doffi-wb-root[data-kind="document"] .wb-word-status-part form:focus-within button[type="submit"] {
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form label:focus-within ~ button[type="submit"],
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form button[type="submit"]:focus {
   display: inline-flex;
   margin-inline-start: 4px;
 }

@@ -658,6 +658,7 @@ const commandIcons: Readonly<Record<string, OfficeIconName>> = {
   "decrease-decimals": "decimalsLess",
   "wrap-text": "wrapText",
   "text-direction": "textDirection",
+  columns: "columns",
   "cell-styles": "cellStyles",
   "fill-down": "fill",
   "fill-up": "fill",
