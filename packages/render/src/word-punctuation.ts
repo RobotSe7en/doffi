@@ -958,6 +958,11 @@ export function wordPunctuationLayout(
               !(glyph.grid && word.doNotWrapTextWithPunct) &&
               glyph.prior &&
               lineRuleSets[script].hang.has(base) &&
+              // Two zero-advance closers would paint on top of one another.
+              // Let native line breaking keep the cluster with its base,
+              // including when adjacent marks come from different runs.
+              !lineRuleSets[script].hang.has(glyph.prior.text) &&
+              !(glyph.next && lineRuleSets[script].hang.has(glyph.next.text)) &&
               (!hangingCandidates || hangingCandidates.has(glyph)),
           ),
           mark = (glyph.fullWidth || fullWidth.test(base)) && /[\p{P}\p{Zs}]/u.test(base),

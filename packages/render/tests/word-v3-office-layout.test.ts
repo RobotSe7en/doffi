@@ -248,6 +248,19 @@ it("honors the East Asian script even with English proofing and updates adjacent
   expect(second?.gaps[1]).toBeGreaterThanOrEqual(3);
 });
 
+it("keeps consecutive closing marks readable at a line break across native runs", async () => {
+  const fonts = '<w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/><w:lang w:eastAsia="zh-CN"/></w:rPr>';
+  const run = (text: string) => `<w:r>${fonts}<w:t>${text}</w:t></w:r>`;
+  const head = "文".repeat(29);
+  const paired = head + "）；接续";
+  const { paper, modes } = await nativeFlow(
+    "<w:p>" + run(paired) + "</w:p><w:p>" + run(head + "）") + run("；接续") + "</w:p>",
+  );
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper[0]!.paragraphs.map(p => p.text)).toEqual([paired, paired]);
+  for (const p of paper[0]!.paragraphs) expect(p.hanging).toEqual([]);
+});
+
 it.each(["paragraph", "table"])("keeps a heading with a %s across storage chunks", async kind => {
   const block = (value: string, line: number, keep = false) =>
     `<w:p><w:pPr>${keep ? "<w:keepNext/>" : ""}<w:spacing w:before="0" w:after="0" w:line="${line}" w:lineRule="exact"/></w:pPr><w:r><w:t>${value}</w:t></w:r></w:p>`;
