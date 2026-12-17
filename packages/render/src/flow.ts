@@ -749,7 +749,7 @@ export function pageFlow(
       return line.rect.bottom + descent <= end + 0.5;
     });
   }
-  function fixCellAlignment(cells: HTMLTableCellElement[], fragmentEnd?: number): void {
+  function fixCellAlignment(cells: HTMLTableCellElement[], fragmentEnd?: number) {
     const aligned = cells
       .filter((cell) => !alignedCells.has(cell))
       .map((cell) => {
@@ -761,7 +761,7 @@ export function pageFlow(
         return { cell, alignment, inset };
       })
       .filter(({ alignment }) => alignment === "middle" || alignment === "bottom")
-      .map(({ cell, inset }) => {
+      .map(({ cell, inset, alignment }) => {
         const content = markViewNode(document.createElement("div"), "unwrap");
         content.style.display = "flow-root";
         content.append(...cell.childNodes);
@@ -771,9 +771,9 @@ export function pageFlow(
           value: cell.style.getPropertyValue("vertical-align"),
           priority: cell.style.getPropertyPriority("vertical-align"),
         });
-        return { cell, content, inset };
+        return { cell, content, inset, alignment };
       });
-    // Freeze the unbroken alignment before synthetic page spacers enlarge the
+    // Freeze the alignment on the first fragment before page spacers enlarge the
     // row. Otherwise browsers recenter short cells into the page gutter.
     const tops = aligned.map(({ content }) => content.getBoundingClientRect().top);
     for (const { cell } of aligned) {
@@ -787,6 +787,7 @@ export function pageFlow(
       if (offsets[index]! > 0.1) content.style.paddingTop = offsets[index]! + "px";
     });
     if (aligned.length) cachedFlowTop = undefined;
+    return aligned;
   }
   function table(element: HTMLTableElement): void {
     const headers = headerRows(element),
@@ -866,10 +867,27 @@ export function pageFlow(
           )
         ) {
           fixCellAlignment(continuing, end);
-          fixCellAlignment(cells);
+          const positioned = fixCellAlignment(cells, end), gapStart = gaps.length;
           // The row break rule takes precedence over paragraph keep-lines.
           for (const cell of blocks)
             for (const block of cell) paragraph(block, height, true);
+          // A whole line may move to the next page. Center or bottom-align
+          // short cells against the last actual split on this fragment.
+          if (positioned.length && gaps.length > gapStart) {
+            let edge = box.top;
+            for (let i = gapStart; i < gaps.length; i++) {
+              const y = gaps[i]!.getBoundingClientRect().top;
+              if (y <= end + 0.5) edge = Math.max(edge, y);
+            }
+            if (edge > box.top && edge < end) {
+              for (const { content, alignment } of positioned) {
+                const offset = parseFloat(content.style.paddingTop);
+                if (!offset || content.querySelector(".sdk-page-gap")) continue;
+                const shift = (end - edge) * (alignment === "middle" ? 0.5 : 1);
+                content.style.paddingTop = Math.max(0, offset - shift) + "px";
+              }
+            }
+          }
           finishRow(element, box.top, row.getBoundingClientRect().bottom);
           continue;
         }
