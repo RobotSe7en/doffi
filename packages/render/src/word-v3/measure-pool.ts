@@ -113,7 +113,10 @@ export function fragmentData(element: HTMLElement, top: number, bottom: number, 
       const slice = visit(child.node); if (!slice) continue;
       children.push(slice.data); first = Math.min(first, child.offset + slice.from); last = Math.max(last, child.offset + slice.to);
     }
-    if (item.childNodes.length && !children.length && !["colgroup", "col"].includes(item.localName)) return undefined;
+    // A split row can have text in just one cell on the next page. Keep
+    // the other intersecting grid slots (including spans and borders)
+    // without projecting text or source ranges from the previous page.
+    if (item.childNodes.length && !children.length && !["colgroup", "col", "td", "th"].includes(item.localName)) return undefined;
     const attrs = Object.fromEntries([...item.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
     if (attrs["data-word-from"] !== undefined && first !== Infinity) {
       const base = Number(attrs["data-word-from"]); attrs["data-word-from"] = String(base + first); attrs["data-word-to"] = String(base + last);

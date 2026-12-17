@@ -142,6 +142,12 @@ export class WordPagePainter {
     behind.className = "word-v3-behind"; front.className = "word-v3-front";
     page.append(behind, body, front);
     this.paintFragments(band, { body, behind, front });
+    // Native table edges may extend into the side margins. The page still
+    // clips the paper edges, and the text area still clips vertically.
+    if (body.querySelector("table")) {
+      body.style.overflow = "visible";
+      body.style.clipPath = `inset(0 ${-wordPx(band.setup.margins.right)}px 0 ${-wordPx(band.setup.margins.left)}px)`;
+    }
     if (!this.index.draft) await this.stories(page, band);
     await this.fields(page, band);
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;

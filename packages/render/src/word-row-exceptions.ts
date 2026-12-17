@@ -33,6 +33,13 @@ export function composeWordRowExceptions(
         wordRowGeometryProperties(resolver.specified(project(row.dataset.nodeId!))),
       );
     if (!properties.some((css) => css.alignment)) continue;
+    // Word often repeats the table's centering on every row. Re-boxing
+    // those cells paints their fill and borders only around the text and
+    // also detaches them from the collapsed grid when a row spans pages.
+    if (properties.every(css => !css.alignment || css.alignment === "center")) {
+      const style = resolver.get(project(info.nodeId));
+      if (style["margin-left"] === "auto" && style["margin-right"] === "auto") continue;
+    }
     const bounds = table.getBoundingClientRect(),
       total = info.grid.reduce((a, b) => a + b, 0),
       occupied: number[] = [];
