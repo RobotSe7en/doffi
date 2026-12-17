@@ -1649,3 +1649,44 @@ it("stage 7 Word: the Ribbon switches review projections and decides exactly one
     expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
   }finally{await h.close();}
 },30000);
+
+it("W13 keeps inline pictures with native aspect locks visible, editable and proportional on reopen", async () => {
+  const parts = new Map(readDocumentZip(new Uint8Array(await readFile("examples/docx/03-images.docx"))));
+  const xml = new TextDecoder().decode(parts.get("word/document.xml"));
+  parts.set("word/document.xml", new TextEncoder().encode(xml.replace("<a:graphic>",
+    '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>')));
+  const h = await openMacParityWorkbench(writeOpcZip(parts));
+  try {
+    const { page } = h;
+    const locked = await page.evaluate(() => (window as any).mac.session.getDrawings()
+      .find((d: any) => d.kind === "image" && d.layout.lockAspectRatio));
+    expect(locked).toBeDefined();
+    const frame = page.locator('[data-sdk-word-object="' + locked.nodeId + '"]');
+    const setMode = (mode: string) => page.evaluate(async (value) => {
+      const editor = (window as any).mac.adapter.handle.editor;
+      editor.setMode(value);
+      await editor.idle();
+    }, mode);
+    await setMode("readonly");
+    await frame.waitFor({ state: "visible" });
+    const original = (await frame.boundingBox())!;
+    expect(original.width).toBeCloseTo(96, 1);
+    expect(original.height).toBeCloseTo(96, 1);
+    await setMode("edit");
+    await frame.click();
+    const handle = (await page.getByRole("button", { name: "缩放对象 se", exact: true }).boundingBox())!;
+    await page.mouse.move(handle.x + 4, handle.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 36, handle.y + 12);
+    await page.mouse.up();
+    await page.waitForFunction(id => (window as any).mac.session.getDrawings()
+      .find((d: any) => d.nodeId === id)?.geometry.width > 72, locked.nodeId);
+    const resized = await page.evaluate(async () => (await (window as any).mac.reopen())
+      .find((d: any) => d.layout.lockAspectRatio));
+    expect(resized.geometry.width).toBeGreaterThan(72);
+    expect(resized.geometry.height).toBeCloseTo(resized.geometry.width, 3);
+    await page.getByRole("button", { name: "撤销", exact: true }).first().click();
+    await expect.poll(async () => (await frame.boundingBox())?.width).toBeCloseTo(original.width, 2);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+}, 30000);

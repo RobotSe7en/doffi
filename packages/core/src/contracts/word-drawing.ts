@@ -46,6 +46,7 @@ export const WordDrawingLayoutSchema = z.strictObject({
   allowOverlap: z.boolean().optional(),
   layoutInCell: z.boolean().optional(),
   locked: z.boolean().optional(),
+  lockAspectRatio: z.boolean().optional(),
   zOrder: z.number().int().nonnegative().optional(),
   relativeWidth: z
     .strictObject({

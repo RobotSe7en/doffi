@@ -303,6 +303,9 @@ export function importWordDrawing(
       left: points(frame, "distL", 0),
     },
   };
+  const locks = child(child(frame, "cNvGraphicFramePr", WP), "graphicFrameLocks", A);
+  if (locks && attr(locks, "noChangeAspect", "") !== undefined)
+    layout.lockAspectRatio = valueBool(locks, "noChangeAspect");
   const effectExtent = child(frame, "effectExtent", WP);
   if (effectExtent && ["l", "t", "r", "b"].some(key => integer(effectExtent, key, 0) !== 0))
     layout.effectExtent = { left: points(effectExtent, "l", 0), top: points(effectExtent, "t", 0), right: points(effectExtent, "r", 0), bottom: points(effectExtent, "b", 0) };
