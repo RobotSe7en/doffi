@@ -25,6 +25,13 @@ describe("ES2019 / FF115 ESR / Chrome109 / LAN HTTP gate", () => {
     expect(checkJavaScriptCompatibility("const sheet = `.a:has(.b){color:red}`;").length).toBeGreaterThan(0);
     expect(checkJavaScriptCompatibility("const sheet = `@media print {.a:hover{color:red}}`;")).toEqual([]);
   });
+  it("continues checking CSS after a packed worker's incomplete regex template", () => {
+    const fragment = "[0-9]{2})$";
+    checkCssCompatibility(".".repeat(fragment.length) + "(");
+    expect(checkCssCompatibility(fragment)).toEqual([]);
+    expect(checkJavaScriptCompatibility('const suffix = "' + fragment + '"; const css = ".a:has(.b){}"'))
+      .toEqual(["inline.ts: CSS :has() is forbidden"]);
+  });
   it("passes current sources and generated browser artifacts", () => expect(checkCompatibility()).toEqual([]));
   it("ships self-contained classic ES2019 artifacts", () => {
     for (const file of ["packages/core/dist/worker/kernel-worker.js", "packages/render/dist/browser-script.js"]) {
