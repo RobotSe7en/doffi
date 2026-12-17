@@ -319,6 +319,34 @@ export const presentationWorkbenchStyles: string = `
 `;
 
 export const presentationRibbonStyles: string = `
+.doffi-wb-root .wb-ppt-find {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: minmax(55px, 1fr) auto repeat(3, 26px);
+  gap: 4px;
+  padding: 10px;
+  width: min(362px, calc(100% - 28px));
+  align-items: center;
+  background: white;
+  border: 1px solid #d9d9d9;
+  border-radius: 12px;
+  box-shadow: 0 4px 14px #0002;
+}
+.doffi-wb-root .wb-ppt-find input[type="search"] {
+  min-width: 0;
+  height: 26px;
+  border-radius: 6px;
+  padding-inline: 7px;
+  border: 1px solid #b1b1b1;
+}
+.doffi-wb-root .wb-ppt-find label {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+}
 .doffi-wb-root[data-kind="presentation"]
   .wb-ppt-two-rows
   > .ribbon-group-content {
@@ -327,11 +355,59 @@ export const presentationRibbonStyles: string = `
   justify-content: center;
   gap: 5px;
 }
-.doffi-wb-root[data-kind="presentation"] .font-group {
+.doffi-wb-root[data-kind="presentation"] .font-group > .ribbon-group-content,
+.doffi-wb-root[data-kind="presentation"] .paragraph-group > .ribbon-group-content {
+  gap: 10px;
+}
+.doffi-wb-root[data-kind="presentation"] .wb-ppt-insert-group > .ribbon-group-content {
+  align-items: flex-start;
+  gap: 0;
+}
+.doffi-wb-root[data-kind="presentation"] .wb-ppt-drawing-group {
+  width: 203px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .clipboard-group {
+  width: 122px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .clipboard-group .ribbon-tool-stack > .ribbon-tool {
   width: auto;
 }
-.doffi-wb-root[data-kind="presentation"] .paragraph-group {
-  width: 226px;
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .clipboard-group .ribbon-tool-stack > .ribbon-tool > span:last-child {
+  display: inline;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-slides-group {
+  width: 132px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .font-group {
+  width: 342px;
+  padding-inline: 10px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .font-group .font-family-field {
+  width: 173px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .font-group .ribbon-font-selects {
+  gap: 1px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .font-group .ribbon-font-selects > .ribbon-tool:not(.wb-ribbon-menu-tool) {
+  width: 20px;
+  padding-inline: 0;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .paragraph-group {
+  width: 293px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .paragraph-group .ribbon-icon-row,
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .font-group .ribbon-icon-row:not(.ribbon-font-selects) {
+  width: 100%;
+  justify-content: space-between;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-insert-group {
+  width: 169px;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-insert-group > .ribbon-group-content {
+  justify-content: space-between;
+}
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-drawing-group + .ribbon-group {
+  width: 57px;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-two-rows .ribbon-icon-row {
   height: 24px;
@@ -348,8 +424,5 @@ export const presentationRibbonStyles: string = `
 }
 .doffi-wb-root[data-kind="presentation"] .font-group .font-family-field {
   width: 100px;
-}
-.doffi-wb-root[data-kind="presentation"] .wb-ppt-drawing-group {
-  width: 268px;
 }
 `;

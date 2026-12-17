@@ -489,6 +489,79 @@ it("distinguishes slide and arrangement actions, maps table deletes and stacks f
   expect(harness.errors).toEqual([]);
 });
 
+it("MAC-DESKTOP-PPT exposes the native Home groups and opens layout from the slide group", async () => {
+  const page = harness.page;
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.evaluate(async () => { const w = window as any; w.current = await w.createPresentationWorkbench(); });
+  await page.locator('.doffi-wb-root[data-width="wide"]').waitFor();
+  expect(await page.locator(".wb-ribbon .ribbon-group:visible").evaluateAll(groups =>
+    groups.slice(0, 7).map(group => group.getBoundingClientRect().right),
+  )).toEqual([139, 271, 613, 906, 1075, 1278, 1335]);
+  expect(await page.locator(".wb-ppt-insert-group .ribbon-tool.large").allTextContents()).toEqual(["图片", "形状", "文本框"]);
+  const layout = page.getByRole("button", { name: "版式", exact: true });
+  await layout.click();
+  const select = page.getByRole("dialog", {name:"幻灯片版式", exact:true}).locator('select[name="layout"]');
+  await select.waitFor({ timeout: 3000 });
+  await select.press("Escape");
+  await select.waitFor({ state: "hidden" });
+  await page.evaluate(async () => {
+    const { instance, session } = (window as any).current;
+    await instance.dispose(); await session.dispose();
+  });
+});
+
+it("MAC-DESKTOP-PPT finds literal ranges, navigates both ways, wraps in readonly and never edits the deck", async () => {
+  const page = harness.page;
+  await page.evaluate(async () => {
+    const w = window as any;
+    const current = w.deck = await w.createPresentationWorkbench();
+    const e = current.instance.editor;
+    await e.insertTextBox("😀 Demo.x demo.x");
+    await e.addSlide();
+    await e.insertTextBox("demo.x Example");
+    await e.showSlide(0);
+    await e.idle();
+    current.before = current.session.getSlides().map((s: any) => current.session.getSlide(s.chunkId));
+  });
+  const input = page.getByLabel("幻灯片查找内容", { exact: true });
+  const status = page.locator('.wb-ppt-find [role="status"]');
+  const slide = () => page.evaluate(() => (window as any).deck.instance.editor.getState().activeSlideIndex);
+  await page.getByRole("button", { name: "查找", exact: true }).click();
+  await input.fill("demo.x");
+  await input.press("Enter");
+  await expect.poll(() => status.innerText()).toBe("1 / 3");
+  const mark = page.locator(".wb-ppt-match").first();
+  await mark.waitFor({ timeout: 3000 });
+  expect(await mark.evaluate(el => [getComputedStyle(el).position, getComputedStyle(el).pointerEvents])).toEqual(["absolute", "none"]);
+  await input.press("Shift+Enter");
+  await expect.poll(() => status.innerText()).toBe("3 / 3");
+  expect(await slide()).toBe(1);
+  await input.press("Escape");
+  expect(await page.locator(".wb-ppt-match").count()).toBe(0);
+  await page.evaluate(async () => {
+    const { instance } = (window as any).deck;
+    await instance.setMode("readonly"); instance.editor.element.focus();
+  });
+  await page.keyboard.press("Meta+f");
+  await input.fill("Demo.x");
+  await page.getByLabel("区分大小写", { exact: true }).check();
+  await page.getByRole("button", { name: "下一个匹配" }).click();
+  await expect.poll(() => status.innerText()).toBe("1 / 1");
+  expect(await slide()).toBe(0);
+  await input.fill("demo.*");
+  await input.press("Enter");
+  await expect.poll(() => status.innerText()).toBe("未找到");
+  await page.getByRole("button", { name: "关闭查找", exact: true }).click();
+  const result = await page.evaluate(async () => {
+    const { instance, session, before, failures } = (window as any).deck;
+    const unchanged = session.getSlides().every((s: any, i: number) => before[i] === session.getSlide(s.chunkId));
+    await instance.dispose(); await session.dispose();
+    return { unchanged, failures };
+  });
+  expect(result).toEqual({ unchanged: true, failures: [] });
+  expect(harness.errors).toEqual([]);
+});
+
 it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via the show controls", async () => {
   const page=harness.page;
   await page.evaluate(async () => {

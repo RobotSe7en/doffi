@@ -148,7 +148,7 @@ function StatisticsPanel({ runtime: r }: { readonly runtime: WordWorkbenchRuntim
       request?.abort();
       request = new AbortController();
       const { signal } = request;
-      void wordStatistics(r.editor.session, signal).then(result => {
+      void wordStatistics(r.editor.session, signal, "desktop").then(result => {
         if (!signal.aborted) setStats(result);
       }).catch(error => { if (!signal.aborted) r.report(error); });
     };

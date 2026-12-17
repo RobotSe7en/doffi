@@ -62,6 +62,7 @@ export function createPresentationRuntime(
   changeTab: (id: string) => void,
   dialog: (kind: "font" | "paragraph", tab?: "字体" | "字符间距") => void,
   errorMessage: (message: string) => void,
+  openFind: () => void,
 ): PresentationRuntime {
   const document = hostElement.ownerDocument,
     session = options.session;
@@ -178,6 +179,10 @@ export function createPresentationRuntime(
   const global = () => session.canEditDefinitions && config.hostActions?.canEditPresentationDefinitions !== false;
   const currentComment = () => state?.comments.find(c=>c.annotationId===current().currentCommentId) ?? state?.comments[0];
   const specs: WorkbenchCommandSpec[] = [
+    command("find", "查找", async () => {
+      await current().finishTextEdit();
+      if (!disposed) openFind();
+    }, false),
     command("comment", "新建批注", () => panels?.toggleComments(true)),
     command("prev-comment", "上一条批注", async () => { panels?.toggleComments(true); await current().stepComment(-1); }, false),
     command("next-comment", "下一条批注", async () => { panels?.toggleComments(true); await current().stepComment(1); }, false),
@@ -900,6 +905,16 @@ export function createPresentationRuntime(
       !event.composedPath().includes(root)
     )
       return;
+    if (
+      (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+      event.key.toLowerCase() === "f" && !state?.presenting && !event.isComposing &&
+      !unavailable() && !root.querySelector("dialog[open]")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      execute("find");
+      return;
+    }
     if (
       (event.ctrlKey || event.metaKey) &&
       !event.altKey &&
