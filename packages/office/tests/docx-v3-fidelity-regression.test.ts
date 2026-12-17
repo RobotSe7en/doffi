@@ -48,6 +48,20 @@ function fixture(content: string, extras: Record<string, (source: string) => str
 }
 
 describe("Word v3 native fidelity across two strict reopens", () => {
+  it.each([true, false])("retains single/double byte tracking = %s through edits and native reopen", async enabled => {
+    const flag = enabled ? "<w:balanceSingleByteDoubleByteWidth/>" : '<w:balanceSingleByteDoubleByteWidth w:val="0"/>';
+    const text = '<w:p><w:r><w:rPr><w:rFonts w:eastAsia="SimHei"/><w:b/><w:spacing w:val="-10"/><w:w w:val="80"/></w:rPr><w:t>字距</w:t></w:r></w:p>';
+    const source = fixture(text, {
+      "word/settings.xml": () => `<w:settings xmlns:w="${W}"><w:compat>${flag}</w:compat></w:settings>`,
+    });
+    await roundtrip(source, bytes => {
+      expect(native(bytes).snapshot().metadata.word?.balanceSingleByteDoubleByteWidth).toBe(enabled);
+      expect(xml(bytes, "word/settings.xml").match(/<w:balanceSingleByteDoubleByteWidth\b/g)).toHaveLength(1);
+      expect(xml(bytes)).toContain('w:spacing w:val="-10"');
+      expect(xml(bytes)).not.toContain("text-stroke");
+    });
+  });
+
   it("retains page background, vertical alignment, line numbers, borders, unequal columns, properties and protection", async () => {
     const section = '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/><w:vAlign w:val="center"/><w:lnNumType w:countBy="2" w:start="1" w:restart="newPage"/><w:pgBorders w:offsetFrom="page"><w:top w:val="single" w:sz="8" w:space="12" w:color="4472C4"/></w:pgBorders><w:cols w:equalWidth="0" w:sep="1"><w:col w:w="2400" w:space="360"/><w:col w:w="4800"/></w:cols></w:sectPr>';
     const source = fixture(p("两栏正文") + section, {

@@ -25,6 +25,27 @@ export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shado
 .word-v3-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
 .word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
 .word-v3-page{color:#000}
+/* The Mac editing window rasterizes heavier edges than Word's PDF output.
+   Limit optical compensation and pixel snapping to the live canvas. */
+@media screen and (max-resolution:1.499dppx){
+  .word-v3-stage[data-word-mac-screen] .word-v3-page{
+    --sdk-word-edge-delta:clamp(-0.45px, (var(--sdk-word-pixel,1) - 1) * 1px, 1.75px);
+    --sdk-word-mac-stroke:calc(0.53px + max(0px,0.61px - 0.043em) + 0.96 * var(--sdk-word-edge-delta));
+    --sdk-word-mac-cjk-stroke:calc(0.45px + max(0px,0.61px - 0.043em) + 0.85 * var(--sdk-word-edge-delta));
+    --sdk-word-mac-edge:0.18px;
+    --sdk-word-mac-display-stroke:0.31px;
+    --sdk-word-mac-symbol-stroke:0.6px;
+    --sdk-word-mac-rule:1;
+    --sdk-word-mac-smoothing:auto
+  }
+  .word-v3-stage[data-word-mac-screen][data-word-scaled-down] [data-sdk-word-hairline]{
+    stroke-width:calc(0.75px * var(--sdk-word-pixel));
+    shape-rendering:crispEdges
+  }
+}
+@media screen and (min-resolution:1.5dppx){
+  .word-v3-stage .word-v3-page{--sdk-word-hidpi-stroke:min(0.041em,max(0.025em,0.021em + 0.23px,min(0.044em,0.54px)))}
+}
 .word-main{widows:1;orphans:1;font-kerning:none}
 .word-main td,.word-main th{overflow-wrap:anywhere}
 .word-v3-page .word-v3-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
@@ -73,8 +94,8 @@ export class WordPagePainter {
           wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
           wrapper.append(instantiateWordDomData(document, fragment.data));
           if (layer !== "body" && wrapper.firstElementChild?.matches('[data-sdk-word-height="0"],[data-sdk-word-width="0"]')) {
-            // Retain the subpixel part of a hairline's anchor through SVG
-            // rasterization. Snapping its origin changes the visible weight.
+            // Preserve fractional anchors for print. Mac Word centers a
+            // one-pixel rule on the nearest pixel in its editing window.
             const svg = wrapper.firstElementChild.querySelector("svg");
             if (svg) {
               const x = fragment.leftPx - Math.round(fragment.leftPx);
@@ -82,6 +103,17 @@ export class WordPagePainter {
               svg.style.left = -x + "px";
               svg.style.top = -y + "px";
               svg.style.transform = `translate(${x}px,${y}px)`;
+              // Keep the SVG viewport, selection and print coordinates fixed.
+              // Only the painted 0.75 pt path moves. Its local units are pt.
+              const object = wrapper.firstElementChild;
+              const rule = svg.querySelector<SVGPathElement>('path[stroke-width="0.75"]');
+              if (rule) {
+                rule.setAttribute("data-sdk-word-hairline", "");
+                const center = (offset: number): number => ((offset < 0 ? -0.5 : 0.5) - offset) * 0.75;
+                const dx = object.getAttribute("data-sdk-word-width") === "0" ? center(x) : 0;
+                const dy = object.getAttribute("data-sdk-word-height") === "0" ? center(y) : 0;
+                rule.style.transform = `translate(calc(${dx}px * var(--sdk-word-mac-rule,0)),calc(${dy}px * var(--sdk-word-mac-rule,0)))`;
+              }
             }
           }
           flow.append(wrapper);

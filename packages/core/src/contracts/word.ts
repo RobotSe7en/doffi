@@ -309,6 +309,7 @@ export const WordMetadataSchema = z.strictObject({
   typography: WordTypographySchema.optional(),
   doNotWrapTextWithPunct: z.boolean().optional(),
   noColumnBalance: z.boolean().optional(),
+  balanceSingleByteDoubleByteWidth: z.boolean().optional(),
   adjustLineHeightInTable: z.boolean().optional(),
   defaultRunCssClass: IdentifierSchema.optional(),
   styles: z.array(WordStyleSchema),

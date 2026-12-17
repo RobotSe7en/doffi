@@ -5,6 +5,7 @@ import type { XmlNode } from "./xml.js";
  * producer flags that the current document model does not interpret. */
 export const wordCompatibilityNames = [
   "noColumnBalance",
+  "balanceSingleByteDoubleByteWidth",
   "adjustLineHeightInTable",
   "doNotWrapTextWithPunct",
 ] as const;

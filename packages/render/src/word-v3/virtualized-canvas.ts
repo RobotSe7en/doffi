@@ -122,6 +122,12 @@ export class VirtualizedWordCanvas {
     const clamped = this.clampedPageIndex;
     const top = this.element.scrollTop / this.scale;
     this.clampedJump = undefined;
+    // The page transform scales CSS strokes as well as glyphs. Word keeps
+    // part of a synthetic bold edge at screen-pixel thickness across zooms.
+    if (this.stage.hasAttribute("data-word-mac-screen")) {
+      this.stage.style.setProperty("--sdk-word-pixel", String(1 / zoom));
+      this.stage.toggleAttribute("data-word-scaled-down", zoom < 1);
+    }
     this.magnification = zoom; this.extent(); this.element.scrollTop = top * this.scale;
     if (this.mode === "draft") { await this.rebuildLayout(); return; }
     for (const mounted of this.mounted.values()) this.scalePage(mounted.page.element);
@@ -159,6 +165,7 @@ export class VirtualizedWordCanvas {
     const sheet = document.createElement("style"); sheet.textContent = WORD_V3_CSS;
     const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; applyWordTheme(theme, session.getStyles()); this.appliedThemeCss = session.getStyles().themeCss;
     this.stage = document.createElement("div"); this.stage.className = "word-v3-stage";
+    if (document.defaultView?.navigator.platform.startsWith("Mac")) this.stage.dataset.wordMacScreen = "";
     this.root.append(sheet, theme, this.stage); host.append(this.element);
     this.styleWord = session.getStyles().word.metadata.word;
     this.formattingMarks = new WordFormattingMarks(this.stage);
@@ -471,7 +478,16 @@ export class VirtualizedWordCanvas {
           if (this.measuringAll && this.measurePool.get(slice.chunkId)?.metrics.estimated === false) continue;
           void this.measurePool.request(slice.chunkId, priority).catch(error => { if (!(error instanceof DocumentError && error.code === "OperationCancelled")) this.error(error); });
         }
-        const fragments = band.chunkSlices.flatMap(slice => this.measurePool.get(slice.chunkId)?.fragments.filter(f => f.page === i - this.layout.firstPageForChunk(slice.chunkId)) ?? []);
+        // The index also lists estimated slices which the page painter skips.
+        // Pin only sources contributing to this paint. During a long reflow
+        // the previous band may otherwise hold whole batches of unseen text.
+        const paintedSlices: WordChunkSlice[] = [];
+        const fragments = band.chunkSlices.flatMap(slice => {
+          const measured = this.measurePool.get(slice.chunkId);
+          if (!measured) return [];
+          paintedSlices.push(slice);
+          return measured.fragments.filter(f => f.page === i - this.layout.firstPageForChunk(slice.chunkId));
+        });
         const signature = band.sectionIndex + ":" + band.rect.y + ":" + band.chunkSlices.map(s => s.chunkId + ":" + s.offsetPx + (this.layout.descriptor(s.chunkId).tableRows ? ":" + this.layout.getChunk(s.chunkId).heightPx : "")).join("|");
         const protectedMount = this.mounted.get(i);
         if (protectedMount && this.protectedPage(i, protectedMount)) {
@@ -485,7 +501,7 @@ export class VirtualizedWordCanvas {
               (fragments.length !== protectedMount.fragments.length || fragments.some((f,j)=> f !== protectedMount.fragments[j]))) {
             const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.refinePinnedFlow(surface, band, available)) {
-              protectedMount.slices = band.chunkSlices;
+              protectedMount.slices = paintedSlices;
               protectedMount.fragments = fragments;
               // After the input lease ends repaint from the canonical flow.
               protectedMount.signature = "";
@@ -495,7 +511,7 @@ export class VirtualizedWordCanvas {
           } else if (fragments.length > protectedMount.fragments.length && protectedMount.fragments.every((f, j) => f === fragments[j])) {
             const available = Math.min(this.reservedStageNodes - this.mountedNodeCount, remaining);
             if (this.painter.appendFragments(protectedMount.page, band, fragments.slice(protectedMount.fragments.length), available)) {
-              protectedMount.slices = band.chunkSlices;
+              protectedMount.slices = paintedSlices;
               protectedMount.fragments = fragments;
               pageNodes = surface.querySelectorAll("*").length;
               void protectedMount.page.activate().catch(error => this.error(error));
@@ -534,7 +550,7 @@ export class VirtualizedWordCanvas {
             const surface = mounted.page.element; mounted.page.dispose(false); page.reuseSurface(surface); this.mountedNodeCount -= mounted.nodeCount;
           } else this.stage.append(page.element);
           this.scalePage(page.element); this.mountedNodeCount += nodeCount;
-          mounted = { page, slices: band.chunkSlices, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
+          mounted = { page, slices: paintedSlices, fragments, signature, nodeCount }; this.mounted.set(i, mounted);
           void page.activate().catch(error => this.error(error));
         } else await this.painter.fields(mounted.page.element, band);
         mounted.page.element.style.top = this.pagePhysicalTop(band.rect.y) + "px";

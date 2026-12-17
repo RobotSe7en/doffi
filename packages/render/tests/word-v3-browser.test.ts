@@ -120,6 +120,41 @@ describe("Word v3 actual Chromium", () => {
     expect(result.stories).toBe(0);
   }, 30000);
 
+  it("does not pin estimated text while background measurements run ahead of the next paint", async () => {
+    const html = Array.from({length: 64}, (_, i) =>
+      `<p data-node-id="p${i}" style="break-before:page;font-weight:bold">Heading ${i}</p>`).join("");
+    await install(await store(plan(html,1,1,true)));
+    const result = await harness.page.evaluate(async () => {
+      const w = window as unknown as Record<string,any>, api = w.wordV3;
+      const session = api.createWordKernelSession({actorId:"ahead",store:w.testStore,clientOptions:{inlineFallback:true}});
+      await session.open();
+      const host = document.getElementById("host")!;
+      const canvas = new api.VirtualizedWordCanvas(host,session,{fonts:w.wordV3Fonts,background:false});
+      const frame = window.requestAnimationFrame;
+      try {
+        // Paint with only the first source ready. Hold this frame while the
+        // remaining estimates are resolved by background message tasks.
+        window.requestAnimationFrame = () => 0;
+        await canvas.measurePool.request(canvas.layout.chunkIds[0],"viewport");
+        await canvas.syncViewport();
+        await canvas.ready;
+        for (const id of canvas.layout.chunkIds) await canvas.measurePool.request(id,"background");
+        await session.idle();
+        return { loaded:session.loadedChunkIds.length, paint:canvas.measurePool.measuredChunkIds.length,
+          first:!!session.getChunk(canvas.layout.chunkIds[0]), text:canvas.stage.textContent };
+      } finally {
+        window.requestAnimationFrame = frame;
+        canvas.dispose();
+        await session.dispose();
+        host.replaceChildren();
+      }
+    });
+    expect(result.loaded).toBeLessThan(48);
+    expect(result.paint).toBeLessThanOrEqual(32);
+    expect(result.first).toBe(true);
+    expect(result.text).toContain("Heading 0");
+  }, 30000);
+
   it("composes words-only underline through section flows before and after an edit", async () => {
     const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/01-text-numbering.docx", import.meta.url)))));
     files.set("word/document.xml", enc.encode(dec.decode(files.get("word/document.xml")!).replace(/<w:body>[\s\S]*<\/w:body>/, '<w:body><w:p><w:r><w:rPr><w:u w:val="words"/></w:rPr><w:t>Alpha Beta</w:t></w:r></w:p></w:body>')));

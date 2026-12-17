@@ -122,7 +122,6 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
     eastAsian: boolean;
   }[] = [];
   const zeroLineHeightRuns: HTMLElement[] = [];
-  const syntheticBold: HTMLElement[] = [];
   for (const [paragraph, multiple] of multipliers) {
     wordAutoLineMultipliers.set(paragraph, multiple);
     // A large default paragraph font must not inflate a cell whose
@@ -136,12 +135,6 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
     const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
     for (const node of nodes) {
       const css = view.getComputedStyle(node);
-      // SimSun has no separate bold face. Word widens the synthesized
-      // glyph advance by 2% while Blink leaves its advance unchanged.
-      if (node.hasAttribute("data-sdk-word-script-view") && node.dataset.wordScript === "eastAsia" &&
-          /^"?(?:SimSun|宋体)"?(?:,|$)/i.test(css.fontFamily) && Number(css.fontWeight) >= 600 &&
-          css.letterSpacing === "normal")
-        syntheticBold.push(node);
       nodeFontSnapshots.push({
         node,
         multiple,
@@ -196,10 +189,6 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
   for (const [node, value] of lineHeightWrites) {
     ownViewStyle(node, "line-height");
     node.style.lineHeight = value;
-  }
-  for (const node of syntheticBold) {
-    ownViewStyle(node, "letter-spacing");
-    node.style.letterSpacing = "0.02em";
   }
   for (const run of zeroLineHeightRuns) {
     ownViewStyle(run, "line-height");

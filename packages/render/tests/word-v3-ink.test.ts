@@ -39,6 +39,9 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
           clearance: fixed!.getBoundingClientRect().top - anchor!.getBoundingClientRect().bottom + parseFloat(getComputedStyle(anchor!).paddingTop),
           ink: getComputedStyle(fixed!).color,
           fit: painted.querySelector("svg")?.getAttribute("preserveAspectRatio"),
+          mac: navigator.platform.startsWith("Mac") && devicePixelRatio < 1.5,
+          offset: new DOMMatrix(getComputedStyle(painted.querySelector("svg")!).transform).f,
+          paintOffset: new DOMMatrix(getComputedStyle(painted.querySelector("svg path")!).transform).f,
           relative: painted.getBoundingClientRect().top - painted.parentElement!.getBoundingClientRect().top,
           exact: parseFloat(fixed!.style.getPropertyValue("--sdk-word-ink-shift")),
           auto: parseFloat(multi!.style.getPropertyValue("--sdk-word-ink-shift")),
@@ -48,12 +51,23 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
       editor.setMode("edit");
       await editor.idle();
       result.push(read(editor.canvas.stage.querySelector(".word-v3-page")));
+      const width = (page: HTMLElement) =>
+        parseFloat(getComputedStyle(page.querySelector(".word-v3-front svg path")!).strokeWidth);
+      await editor.canvas.setZoom(.5);
+      const half = width(editor.canvas.stage), paper = width(print.pages[0]);
+      await editor.canvas.setZoom(1);
+      const restored = width(editor.canvas.stage);
       print.dispose();
       await editor.dispose();
       await session.dispose();
-      return result;
+      return {result, half, paper, restored};
     }, await wordStoreData(store));
-    for (const view of values) {
+    expect(values.half).toBe(values.result[0]!.mac ? 1.5 : .75);
+    expect(values.paper).toBe(.75);
+    expect(values.restored).toBe(.75);
+    for (const [index,view] of values.result.entries()) {
+      expect(view.offset).toBeCloseTo(0, 2);
+      expect(view.paintOffset).toBeCloseTo(view.mac && index !== 1 ? .375 : 0, 3);
       expect(view.clearance).toBeCloseTo(20, 0);
       expect(view.relative).toBeCloseTo(0, 1);
       expect(view.fit).toBe("none");
@@ -90,6 +104,62 @@ it("keeps both lines of inherited exact paragraphs together unless widow control
         return result;
       }, await wordStoreData(store));
       expect(pages).toEqual(control ? ["序".repeat(22) + "甲", "乙"] : ["序".repeat(22), "甲乙"]);
+    }
+  } finally { await h.close(); }
+}, 30000);
+
+it("uses a synthetic Chinese face and the host's bold Latin face in one native run across surfaces", async () => {
+  const files = unzipSync(drawingWrapFixture());
+  const properties = '<w:rFonts w:ascii="LatinPair" w:hAnsi="LatinPair" w:eastAsia="SimHei"/>';
+  const body = '<w:p><w:r><w:rPr>' + properties + '<w:b/><w:color w:val="DB1717"/><w:sz w:val="24"/>' +
+    '</w:rPr><w:t>山海AZ</w:t></w:r><w:r><w:rPr>' + properties + '</w:rPr><w:t>书</w:t></w:r></w:p>';
+  files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]!).replace(/<w:p>[\s\S]*?(?=<w:sectPr>)/, body));
+  const store = new InMemoryChunkStore({formatVersion:2,documentId:"faces",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
+  await importDocxToChunkedPackage(zipSync(files),store,{documentId:"faces"});
+  const h = await createMacosWordBrowser();
+  try {
+    const views = await h.page.evaluate(async input => {
+      const w = window as unknown as Record<string, any>;
+      const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
+      await session.open();
+      // A fixed open-source fixture makes face availability deterministic on CI.
+      const fonts = [["SimHei","400"],["LatinPair","400"],["LatinPair","700"]].map(([family,weight]) =>
+        ({family,aliases:[],weight,style:"normal",load:w.wordV3Fonts[0].load}));
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+        session, mode:"readonly",canvas:{background:false,fonts},
+      });
+      await editor.ready;
+      await editor.canvas.measureAll();
+      const read = (root: HTMLElement) =>
+        [...root.querySelectorAll<HTMLElement>(".word-v3-body [data-sdk-word-script-view]")].map(node => {
+          const css = getComputedStyle(node);
+          return { text:node.textContent, color:css.webkitTextStrokeColor, weight:css.fontWeight,
+            stroke:parseFloat(css.webkitTextStrokeWidth), spacing:parseFloat(css.letterSpacing) || 0 };
+        });
+      const print = await w.wordV3.renderWordV3Print(session,{fonts});
+      const result = [read(editor.canvas.stage),read(print.pages[0])];
+      editor.setMode("edit");
+      await editor.idle();
+      result.push(read(editor.canvas.stage));
+      for (const zoom of [.5, 1.25, 1]) {
+        await editor.canvas.setZoom(zoom);
+        result.push(read(editor.canvas.stage));
+      }
+      result.push(read(print.pages[0]));
+      print.dispose();
+      await editor.dispose();
+      await session.dispose();
+      return {result, lowDensityMac:navigator.platform.startsWith("Mac") && devicePixelRatio < 1.5};
+    }, await wordStoreData(store));
+    for (const [index,view] of views.result.entries()) {
+      const screen = views.lowDensityMac && index !== 1 && index !== 6;
+      expect(view).toHaveLength(3);
+      expect(view[0]).toMatchObject({text:"山海",weight:"700",color:"rgb(219, 23, 23)"});
+      const delta = index === 3 ? .85 : index === 4 ? -.17 : 0;
+      expect(view[0]!.stroke).toBeCloseTo(screen ? 1.046 + delta : .596, 2);
+      expect(view[0]!.spacing).toBeCloseTo(16 * 5 / 256, 3);
+      expect(view[1]).toMatchObject({text:"AZ",weight:"700",stroke:screen ? .18 : 0,spacing:0});
+      expect(view[2]).toMatchObject({text:"书",weight:"400",stroke:0,spacing:0});
     }
   } finally { await h.close(); }
 }, 30000);

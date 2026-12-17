@@ -1,6 +1,7 @@
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
+import { wordBoldProjection } from "./word-bold.js";
 import { composeWordAutoLineSpacing } from "./word-line-spacing.js";
-import { markViewNode, ownViewStyle } from "./view-nodes.js";
+import { markViewNode } from "./view-nodes.js";
 
 export function decorate(
   document: Document,
@@ -32,32 +33,15 @@ export function decorate(
     if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
   }
   const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
-  const emboldened: { node: HTMLElement; spacing?: string }[] = [];
-  for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
+  const bold = wordBoldProjection(document, !!word.balanceSingleByteDoubleByteWidth);
+  for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run],.sdk-number-marker")) {
     const computed = view.getComputedStyle(run);
-    if (Number(computed.fontWeight) >= 600) {
-      // Word outlines SimSun's single regular face when bold is requested.
-      // Resolve each script separately so a Latin face with its own bold
-      // glyphs in the same source run keeps its authored appearance.
+    if (Number(computed.fontWeight) >= 600 || computed.getPropertyValue("--word-bold-cs").trim() === "1") {
+      // Each script may select a different face or override the run weight.
       const spans = run.querySelectorAll<HTMLElement>("[data-sdk-word-script-view]");
-      for (const node of spans.length ? spans : [run]) {
-        const css = node === run ? computed : view.getComputedStyle(node);
-        if (!/^"?(?:SimSun|宋体)"?(?:,|$)/i.test(css.fontFamily) ||
-            Number(css.fontWeight) < 600 || parseFloat(css.webkitTextStrokeWidth) > 0) continue;
-        const tracked = node.closest('[data-sdk-word-exact-line],[data-office-story="textBox"]');
-        if (!tracked) {
-          emboldened.push({ node });
-          continue;
-        }
-        // Mac Word measures bold Song at 261/256 em. Width is truncated
-        // to 1/128 before rounding the advance to a design unit. Tracking
-        // stays in points, outside the width transform applied by the view.
-        const width = Number(css.getPropertyValue("--word-run-native-w")) / 100;
-        const scale = width >= 0.01 && width <= 6 ? width : 1;
-        const advance = Math.round(Math.floor(scale * 128) * 261 / 128) / 256;
-        const tracking = (parseFloat(css.letterSpacing) || 0) * 2 / scale;
-        emboldened.push({ node, spacing: `calc(${advance / scale - 1}em + ${tracking}px)` });
-      }
+      if (spans.length) {
+        for (const node of spans) bold.measure(node, view.getComputedStyle(node));
+      } else bold.measure(run, computed);
     }
     const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
     if (Number.isFinite(threshold))
@@ -100,17 +84,7 @@ export function decorate(
     if (direction === "btLr") cell.style.transform = "rotate(180deg)";
   }
   for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
-  for (const { node, spacing } of emboldened) {
-    // Use currentColor for fill and stroke. A fractional device-independent
-    // correction keeps small text legible without doubling large strokes.
-    ownViewStyle(node, "font-synthesis-weight", "-webkit-text-stroke-width");
-    node.style.setProperty("font-synthesis-weight", "none");
-    node.style.webkitTextStrokeWidth = "max(0.0234em, calc(0.017em + 0.32px))";
-    if (spacing !== undefined) {
-      ownViewStyle(node, "letter-spacing");
-      node.style.letterSpacing = spacing;
-    }
-  }
+  bold.apply();
   for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;
   for (const { paragraph, distributed, hyphens } of paragraphWrites) {
     if (distributed) {

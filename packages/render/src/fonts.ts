@@ -1,3 +1,4 @@
+import { macWordBoldFace, separateWordFallback } from "./word-mac-fonts.js";
 import type { FontResolution } from "./contracts.js";
 import type { FontProbeCache } from "./font-probe-cache.js";
 import { FNV1A_OFFSET, fnv1aStep, fnv1aUint32 } from "./fnv1a.js";
@@ -385,7 +386,7 @@ export function resolvePreviewFontFamily(document: Document, stack: string, prob
   const choice = choosePreviewFontFamily(stack, family => previewFontAvailable(family, context, probes), loadedAliases.get(document));
   return { stack: choice.family, resolution: { requestedFamily: choice.first, selectedFamily: choice.rendered, substituted: choice.rendered !== choice.first && !choice.preferred?.equivalentAliases, missingCharacters: [], glyphAuditComplete: false } };
 }
-function previewFontAvailable(family: string, context: () => CanvasRenderingContext2D, probes?: FontProbeCache): boolean {
+export function previewFontAvailable(family: string, context: () => CanvasRenderingContext2D, probes?: FontProbeCache): boolean {
   if (generic.has(family.toLowerCase()))
     return true;
   const measure = (): boolean => {
@@ -401,11 +402,14 @@ function previewFontAvailable(family: string, context: () => CanvasRenderingCont
   };
   return probes ? probes.available(family, measure) : measure();
 }
-const legacyCjkFamilies = new Map<string, readonly string[]>();
-for (const names of [["FangSong_GB2312", "仿宋_GB2312"], ["KaiTi_GB2312", "楷体_GB2312"]]) {
-  for (const name of names) legacyCjkFamilies.set(name.toLowerCase(), names);
+const distinctCjkFamilies = new Map<string, readonly string[]>();
+for (const names of [
+  ["FangSong_GB2312", "仿宋_GB2312"], ["KaiTi_GB2312", "楷体_GB2312"],
+  ["STSong", "华文宋体"], ["STHeiti", "华文黑体"], ["STFangsong", "华文仿宋"], ["STKaiti", "华文楷体"],
+]) {
+  for (const name of names) distinctCjkFamilies.set(name.toLowerCase(), names);
 }
-function choosePreviewFontFamily(source: string, available: (family: string) => boolean, hosted?: HostedWordFonts, latin = false): {
+function choosePreviewFontFamily(source: string, available: (family: string) => boolean, hosted?: HostedWordFonts, latin = false, word = false): {
   first: string;
   rendered: string;
   preferred: HostedWordFont | undefined;
@@ -413,10 +417,10 @@ function choosePreviewFontFamily(source: string, available: (family: string) => 
 } {
   const requested = families(source), first = requested[0] ?? "sans-serif", candidate = hosted?.get(first.toLowerCase());
   const configured = typeof candidate === "string" ? { family: candidate } : candidate;
-  // Older GB2312 faces have their own advances. A hosted modern face
-  // may list the legacy family as an alias even when it is installed.
-  const native = legacyCjkFamilies.get(first.toLowerCase());
-  if (native && (!configured || configured.fallbackOnly || configured.equivalentAliases)) {
+  // GB2312 and ST faces have distinct outlines and advances. A hosted face
+  // may list a different family as an alias even when it is installed.
+  const native = distinctCjkFamilies.get(first.toLowerCase());
+  if (native && (word || native[0]!.endsWith("_GB2312")) && (!configured || configured.fallbackOnly || configured.equivalentAliases)) {
     const exact = native.find(available);
     if (exact) return {
       first, rendered: exact, preferred: { family: exact, equivalentAliases: true },
@@ -442,7 +446,7 @@ function choosePreviewFontFamily(source: string, available: (family: string) => 
 }
 /** Limit private probes/window diagnostics to their owning surface. A selector
  * in another mounted document must not participate in font substitution. */
-export function resolvePreviewFontsInScope(document: Document, scope: ParentNode, selector: string, probes?: FontProbeCache, hosted?: HostedWordFonts): readonly FontResolution[] {
+export function resolvePreviewFontsInScope(document: Document, scope: ParentNode, selector: string, probes?: FontProbeCache, hosted?: HostedWordFonts, maxNodes = 0): readonly FontResolution[] {
   hosted ??= loadedAliases.get(document);
   probes?.watch(document.fonts);
   let context: CanvasRenderingContext2D | undefined;
@@ -484,6 +488,7 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
   // any inline style so large documents trigger one browser style calculation
   // instead of O(N) interleaved style recalculations.
   const pendingWrites: { node: HTMLElement; ownStyle: boolean; fontFamily: string }[] = [];
+  const partial: { node: HTMLElement; primary: string; secondary: string }[] = [];
   const eastAsiaChildCache = new WeakMap<HTMLElement, boolean>();
   const hasEastAsiaSibling = (parent: HTMLElement | null): boolean => {
     if (!parent) return false;
@@ -504,22 +509,33 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
     return list;
   };
   for (const node of nodes) {
-    const sourceFamily = view.getComputedStyle(node).fontFamily;
+    const computed = view.getComputedStyle(node), sourceFamily = computed.fontFamily;
     const requested = parsedFamilies(sourceFamily);
     if (!requested.length) continue;
     const latin = (node.dataset.officeScript === "ascii" || node.dataset.officeScript === "h-ansi" || node.dataset.wordScript === "ascii" || node.dataset.wordScript === "hAnsi") && !hasEastAsiaSibling(node.parentElement);
-    const { first, rendered, preferred } = choosePreviewFontFamily(sourceFamily, available, hosted, latin);
+    const first = requested[0]!;
+    const word = node.hasAttribute("data-sdk-word-script-view");
+    const mac = word && hosted && Number(computed.fontWeight) >= 600 && view.navigator.platform.startsWith("Mac")
+      ? macWordBoldFace(node, first, hosted, available) : undefined;
+    const { rendered, preferred } = mac && !mac.fallback
+      ? { rendered: mac.family, preferred: { family: mac.family, equivalentAliases: false } }
+      : choosePreviewFontFamily(sourceFamily, available, hosted, latin, word);
     let effectiveFamily = sourceFamily;
-    if (rendered !== first) {
+    if (mac?.fallback && rendered === first) {
+      partial.push({ node, primary: first, secondary: mac.family });
+      effectiveFamily = JSON.stringify(first) + "," + JSON.stringify(mac.family);
+      pendingWrites.push({ node, ownStyle: true, fontFamily: effectiveFamily });
+    } else if (rendered !== first) {
       const cssFamily = generic.has(rendered.toLowerCase()) ? rendered : JSON.stringify(rendered);
       const nextFamily = cssFamily + (preferred ? "," + sourceFamily : "");
       effectiveFamily = nextFamily;
       pendingWrites.push({ node, ownStyle: Boolean(preferred), fontFamily: nextFamily });
     }
-    selected.set(node, first);
+    const key = mac && !mac.fallback ? first + "\0" + rendered : first;
+    selected.set(node, key);
     resolvedFontByNode.set(node, effectiveFamily);
-    if (!resolutions.has(first))
-      resolutions.set(first, {
+    if (!resolutions.has(key))
+      resolutions.set(key, {
         requestedFamily: first,
         selectedFamily: rendered,
         substituted: rendered !== first && !preferred?.equivalentAliases,
@@ -651,6 +667,11 @@ export function resolvePreviewFontsInScope(document: Document, scope: ParentNode
         unavailableAudits.add(font); resolution.glyphAuditComplete = false; break;
       }
     }
+  }
+  let budget = maxNodes - nodes.length;
+  for (const { node, primary, secondary } of partial) {
+    if (budget <= 0) break;
+    budget -= separateWordFallback(node, primary, secondary, probe, probes, budget);
   }
   return Object.freeze(
     [...resolutions.values()].map((item) =>
