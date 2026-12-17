@@ -11,6 +11,12 @@ export function nextPresentationV3FontScale(scale: number, metrics: Presentation
 export function growPresentationV3TextBox(width: number, height: number, metrics: PresentationV3TextMetrics): { readonly width: number; readonly height: number } {
   return { width: width + Math.max(0, metrics.contentWidth - metrics.availableWidth) * .75, height: height + Math.max(0, metrics.contentHeight - metrics.availableHeight) * .75 };
 }
+// Mac PowerPoint advances full-width SimSun characters in eighths of a
+// point. Keep the original em and adjust only the untracked glyph advances.
+export function songAdvanceAdjustment(sizePx: number): number {
+  return Math.round(sizePx * 6) / 6 - sizePx;
+}
+
 function measure(content: HTMLElement): PresentationV3TextMetrics {
   const style = content.ownerDocument.defaultView!.getComputedStyle(content), top = parseFloat(style.paddingTop) || 0, bottom = parseFloat(style.paddingBottom) || 0, left = parseFloat(style.paddingLeft) || 0, right = parseFloat(style.paddingRight) || 0;
   const blocks = [...content.children].filter((element): element is HTMLElement => element instanceof content.ownerDocument.defaultView!.HTMLElement);
@@ -33,9 +39,27 @@ export function fitPresentationV3Text(content: HTMLElement, properties: DrawingT
     p.style.fontFamily = face;
     for (const span of p.querySelectorAll<HTMLElement>("span[data-node-id]")) span.style.fontFamily = face;
   }
-  const view = content.ownerDocument.defaultView!, targets = [...content.querySelectorAll<HTMLElement>("p,li,span")], fonts = targets.map(node => { const css = view.getComputedStyle(node), size = parseFloat(css.fontSize); return { node, size, line: Number.isFinite(parseFloat(css.lineHeight)) ? parseFloat(css.lineHeight) : size * 1.2 }; });
+  const view = content.ownerDocument.defaultView!;
+  const fonts = [...content.querySelectorAll<HTMLElement>("p,li,span")].map(node => {
+    const css = view.getComputedStyle(node), size = parseFloat(css.fontSize), line = parseFloat(css.lineHeight);
+    const song = node.dataset.officeScript === "east-asia" &&
+      /^"?(?:SimSun|宋体)"?(?:,|$)/i.test(css.fontFamily) && css.letterSpacing === "normal" &&
+      Number(css.fontWeight) < 600;
+    return { node, size, line: Number.isFinite(line) ? line : size * 1.2, song };
+  });
   const reduction = properties.lineSpacingReduction ?? 0, maxPasses = input.maxPasses ?? 12; let scale = properties.fontScale ?? 1, width = input.width, height = input.height;
-  const apply = (): void => { for (const font of fonts) { font.node.style.fontSize = font.size * scale + "px"; if (reduction || scale !== 1) font.node.style.lineHeight = font.line * scale * (1 - reduction) + "px"; } content.dataset.presentationFontScale = String(scale); };
+  const apply = (): void => {
+    for (const font of fonts) {
+      const size = font.size * scale;
+      font.node.style.fontSize = size + "px";
+      if (font.song) {
+        const spacing = songAdvanceAdjustment(size);
+        font.node.style.letterSpacing = Math.abs(spacing) > 0.0001 ? spacing + "px" : "";
+      }
+      if (reduction || scale !== 1) font.node.style.lineHeight = font.line * scale * (1 - reduction) + "px";
+    }
+    content.dataset.presentationFontScale = String(scale);
+  };
   const hanging = (): void => { if (!input.rotated && content.style.writingMode !== "vertical-rl") applyPresentationHangingPunctuation(content); };
   apply(); hanging();
   if (properties.autoFit === "normal") for (let pass = 0; pass < maxPasses; pass++) { const metrics = measure(content); if (metrics.contentWidth <= metrics.availableWidth + 1 && metrics.contentHeight <= metrics.availableHeight + 1) break; scale = nextPresentationV3FontScale(scale, metrics); apply(); hanging(); }
