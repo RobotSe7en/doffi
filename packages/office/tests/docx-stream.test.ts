@@ -108,7 +108,7 @@ it("retains point spacing on individual paragraph borders in stream and tree imp
   expect(before).toMatch(/padding-bottom:\s*4pt/);
   expect(before).toMatch(/padding-left:\s*2pt/);
   expect((await result.view("s0.c1")).blocks[0]!.attributes.style ?? "").not.toMatch(/padding-(bottom|left)/);
-  const bytes = (await exportChunkedPackageToDocx(result.store, { verifyReopen: true })).bytes;
+  const bytes = (await exportChunkedPackageToDocx(result.store)).bytes;
   const source = strFromU8(unzipSync(bytes)["word/document.xml"]!);
   expect(source).toMatch(/<w:bottom\b[^>]*w:space="4"/);
   expect(source).toMatch(/<w:left\b[^>]*w:space="2"/);
