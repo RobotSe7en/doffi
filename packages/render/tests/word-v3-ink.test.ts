@@ -26,7 +26,9 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
       const w = window as unknown as Record<string, any>;
       const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {session, mode:"readonly", canvas:{background:false}});
+      const host = document.getElementById("host")!;
+      host.style.color = "rgb(41, 41, 41)";
+      const editor = w.WordV3Editor.mountWordV3Editor(host, {session, mode:"readonly", canvas:{background:false}});
       await editor.ready;
       await editor.canvas.measureAll();
       const print = await w.wordV3.renderWordV3Print(session);
@@ -35,6 +37,7 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
         const painted = page.querySelector<HTMLElement>('.word-v3-front [data-word-drawing]')!;
         return {
           clearance: fixed!.getBoundingClientRect().top - anchor!.getBoundingClientRect().bottom + parseFloat(getComputedStyle(anchor!).paddingTop),
+          ink: getComputedStyle(fixed!).color,
           fit: painted.querySelector("svg")?.getAttribute("preserveAspectRatio"),
           relative: painted.getBoundingClientRect().top - painted.parentElement!.getBoundingClientRect().top,
           exact: parseFloat(fixed!.style.getPropertyValue("--sdk-word-ink-shift")),
@@ -54,6 +57,7 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
       expect(view.clearance).toBeCloseTo(20, 0);
       expect(view.relative).toBeCloseTo(0, 1);
       expect(view.fit).toBe("none");
+      expect(view.ink).toBe("rgb(0, 0, 0)");
       expect(view.exact).toBeGreaterThan(0);
       expect(view.auto).toBeLessThan(0);
     }
