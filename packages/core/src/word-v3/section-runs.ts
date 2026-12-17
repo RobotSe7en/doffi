@@ -82,7 +82,7 @@ export function sectionIndexAt(shared: WordSharedData, view: WordChunkView, node
 
 /** Partition the source only at the explicit export boundary. A copied
  * paragraph, table or embedded run never gets new identity here. */
-export function sectionShell(shared: WordSharedData, views: ReadonlyMap<string, WordChunkView>): WordSourceNode {
+export function sectionShell(shared: WordSharedData, views: ReadonlyMap<string, { readonly chunkId: string; readonly blocks: readonly { readonly nodeId: string }[] }>): WordSourceNode {
   if (!shared.sectionStarts) return shared.shell;
   const starts = new Map(shared.sectionStarts.map((start, i) => [start.nodeId, i]));
   const parts = shared.metadata.sections.map((): WordSourceNode[] => []);

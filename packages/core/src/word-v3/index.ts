@@ -29,3 +29,9 @@ export type { EquationInput, WordEquationValue, EditableChart } from "./rich-obj
 
 export type { WordControlInput, WordControlChanges } from "./controls.js";
 export {projectWordRevisionView, type WordRevisionDisplay} from "./revision-view.js";
+
+export { walkWordSource, walkWordNode, checkWordString, wordNativeOffset, type WordSourceVisitor, type WordProjectionOptions } from "./block-projection.js";
+export { joinWordViews, copyWordMetadata, applyWordRecords, assembleWordAnnotations } from "./package-assembly.js";
+export { overlayWordDefinitions, wordDefinitionRecord } from "./definition-overlay.js";
+export { sectionShell } from "./section-runs.js";
+export { nativeReview } from "./native-review.js";

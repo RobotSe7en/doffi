@@ -8,6 +8,8 @@ import { RestartWordImport } from "./docx-native-import.js";
 import { WordImportScratch } from "./docx-stream.js";
 import { documentMain, importDocxStream, importDocxModel } from "./docx-import.js";
 import type { DocxImportOptions, DocxImportReport } from "./docx-import.js";
+import { streamWordExport } from "./docx-stream-export.js";
+import { RestartWordExport } from "./docx-stream-properties.js";
 import { exportDocx } from "./docx-export.js";
 import type { DocxExportOptions, DocxExportResult } from "./docx-export.js";
 export interface DocxChunkImportOptions extends DocxImportOptions, OfficeImportControl, Omit<WordChunkModelOptions, "assets"> {
@@ -19,7 +21,9 @@ export interface DocxChunkImportResult {
   readonly report: DocxImportReport;
   readonly chunkIds: readonly string[];
 }
-export interface DocxChunkExportOptions extends DocxExportOptions {
+export interface DocxChunkExportOptions extends DocxExportOptions, OfficeImportControl {
+  /** @internal Whole-package reference implementation for equivalence tests. */
+  readonly forceAssemble?: boolean;
 }
 function writable(store: ChunkStore & AssetStreamProvider): WordPackageStore {
   const value = store as Partial<WordPackageStore>;
@@ -109,22 +113,39 @@ export async function importDocxToChunkedPackage(bytes: Uint8Array, store: Chunk
   }
   return { manifest: decodeChunkManifest(await target.readManifest()), report, chunkIds };
 }
-/** Sequential chunk assembly is confined to the native export boundary. */
+/** Stream the main story unless preservation requires a global native graph rewrite. */
 export async function exportChunkedPackageToDocx(store: ChunkStore & AssetStreamProvider, options: DocxChunkExportOptions = {}): Promise<DocxExportResult> {
   options = withNativeLimits("docx", options);
-  const target = writable(store), { manifest } = await readChunkPackage(target), storedStyles = await target.readStyles(), sourceStyles = readWordStyles(storedStyles.tokens, storedStyles.themeCss);
+  const control = new ImportControl(options);
+  control.check();
+  const target = writable(store), { manifest } = await readChunkPackage(target);
+  if (manifest.kind !== "document") throw new DocumentError("UnsupportedFormat", "Expected a Word package.");
+  const storedStyles = await target.readStyles(), sourceStyles = readWordStyles(storedStyles.tokens, storedStyles.themeCss);
+  if (!options.forceAssemble) {
+    try { return await streamWordExport(target, manifest, sourceStyles, options, control); }
+    catch (error) {
+      if (error instanceof DocumentError) throw error;
+      if (!(error instanceof RestartWordExport))
+        throw new DocumentError("InvalidDocument", "Invalid Word export source.");
+    }
+  }
   const assets = { ...sourceStyles.word.assets };
   const styles = setWordStyles(sourceStyles.tokens, sourceStyles.themeCss, { ...sourceStyles.word, assets });
   async function* chunks(): AsyncGenerator<WordChunkView> {
+    let completed = 0;
     for (const descriptor of sourceStyles.word.chunks) {
       const snapshot = await readIndexedChunk(store, manifest, descriptor.chunkId), kernel = createDocumentKernel({ actorId: "word-native-export", allowDirectCommit: true });
       kernel.loadDecodedChunk(snapshot);
       const view = projectWordChunk(kernel.projectChunk(descriptor.chunkId), sourceStyles);
       for (const ref of wordChunkAssetReferences(view)) assets[ref.path] = ref;
       yield view;
+      await control.checkpoint({phase:"content",completed:++completed,total:sourceStyles.word.chunks.length});
     }
   }
   const files = await assembleWordPackage(manifest.documentId, styles, chunks(), new Map());
   const model = await openContentModelFromCas(files, store, styles.word.assets, { kind: "document", limits: options.limits! });
-  return exportDocx(model, options);
+  await control.checkpoint({ phase: "zip", completed: 0, total: 1 });
+  const result = exportDocx(model, options);
+  await control.checkpoint({ phase: "zip", completed: 1, total: 1 });
+  return result;
 }

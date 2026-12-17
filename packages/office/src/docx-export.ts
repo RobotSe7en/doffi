@@ -29,6 +29,8 @@ import type {
   ContentDocumentSnapshot,
   PageSetup,
   WordMetadata,
+  WordLocalRecords,
+  WordCasReference,
   WordDocumentMetadata,
   WordDrawing,
 } from "@doffi/core";
@@ -116,7 +118,7 @@ interface InlineRevision {
   revision: DeepReadonly<WordMetadata["revisions"][number]>;
 }
 const paragraphTags = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
-const blockTags = new Set([
+export const blockTags: ReadonlySet<string> = new Set([
   ...paragraphTags,
   "table",
   "div",
@@ -148,7 +150,114 @@ const date = (raw: string | undefined): string | undefined => {
 /** Microsoft Word rejects fractional seconds (.xxxZ) on tracked-change w:date attributes. */
 const revisionDate = (raw: string | undefined): string | undefined =>
   date(raw)?.replace(/\.\d+(?=(?:Z|[+-]\d\d:\d\d)$)/, "");
-class Exporter {
+/** Shared anonymous flow and emission rules for compilation and comment probes. */
+export class WordFlow {
+  readonly flowStyles: WeakMap<SourceElement, Css> = new WeakMap();
+  readonly emittedText: WeakSet<SourceNode> = new WeakSet();
+  private readonly visibility = new WeakMap<SourceNode, boolean>();
+  constructor(private readonly css: ExportCss, private readonly marker: (id: string) => boolean) {}
+  markText(elements: readonly SourceElement[]): void {
+    const mark = (node: SourceNode): void => {
+      if (!element(node)) this.emittedText.add(node);
+      else node.children.forEach(mark);
+    };
+    for (const parent of elements)
+      if (
+        paragraphTags.has(parent.tag) ||
+        ["article", "section", "div", "li", "td", "th"].includes(parent.tag)
+      ) {
+        for (const node of this.flow(parent.children, parent))
+          if (!element(node) || this.flowStyles.has(node) || !blockTags.has(node.tag)) mark(node);
+      }
+  }
+  /** Group anonymous inline flow before writing paragraphs. Whitespace-only
+   * nodes between blocks are formatting only under normal white-space; spaces
+   * within an inline run and all pre-wrap characters retain their source leaf. */
+  flow(nodes: readonly SourceNode[], container: SourceElement | undefined = nodes[0]?.parent): SourceNode[] {
+    const result: SourceNode[] = [];
+    let pending: SourceNode[] = [];
+    const flush = (): void => {
+      if (!pending.length) return;
+      const visible = pending.some((node) => this.visible(node));
+      if (!visible) {
+        for (const node of pending)
+          if (
+            element(node) &&
+            (this.marker(node.attrs["data-node-id"] ?? "") ||
+              !!node.attrs["data-word-native-boundary"])
+          )
+            result.push(node);
+      } else {
+        const parent = container ?? pending[0]!.parent!;
+        const paragraph: SourceElement = {
+          tag: "p",
+          attrs: {},
+          parent,
+          children: pending,
+          from: pending[0]!.from,
+          to: pending.at(-1)!.to,
+        };
+        const css = this.css.get(parent);
+        this.flowStyles.set(
+          paragraph,
+          ["td", "th"].includes(parent.tag)
+            ? {
+                ...this.css.emptyStyle(),
+                ...pick(css, [
+                  ...runKeys,
+                  "text-align",
+                  "text-indent",
+                  "line-height",
+                  "widows",
+                  "orphans",
+                  ...Object.keys(css).filter((key) => key.startsWith("--")),
+                ]),
+                "background-color": "transparent",
+                "vertical-align": "baseline",
+              }
+            : css,
+        );
+        result.push(paragraph);
+      }
+      pending = [];
+    };
+    for (const node of nodes) {
+      if (element(node) && blockTags.has(node.tag)) {
+        flush();
+        result.push(node);
+      } else pending.push(node);
+    }
+    flush();
+    return result;
+  }
+  private visible(node: SourceNode): boolean {
+    const known = this.visibility.get(node);
+    if (known !== undefined) return known;
+    const result = element(node)
+      ? ["img", "br"].includes(node.tag) || node.children.some((child) => this.visible(child))
+      : /[^\t\n\r\f ]/.test(node.text) ||
+        (node.text.length > 0 && this.css.get(node.parent)["white-space"] !== "normal");
+    this.visibility.set(node, result);
+    return result;
+  }
+}
+
+interface StreamSource {
+  css?: ExportCss;
+  snapshot: ContentDocumentSnapshot;
+  tree: SourceTree;
+  output: Buffer;
+  budget: { nodes: number; bytes: number; files: number };
+  defer(path: string, src: string): WordCasReference;
+  annotations: ExportAnnotations;
+}
+interface CompiledParts {
+  files: ReadonlyMap<string, Uint8Array>;
+  parsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>;
+  report: DocxExportReport;
+  nativeComments: readonly NativeCommentBinding[];
+}
+export class Exporter {
   private readonly files: Pick<DocumentPackage, "get">;
   private readonly snapshot: ContentDocumentSnapshot & {
     readonly metadata: DeepReadonly<WordDocumentMetadata>;
@@ -158,11 +267,14 @@ class Exporter {
   private readonly styles: ExportStyles;
   private readonly annotations: ExportAnnotations;
   private readonly opc: OutputOpc;
-  private readonly packageBudget = { bytes: 0, nodes: 0, files: 0 };
+  private readonly packageBudget: StreamSource["budget"];
+  private readonly stream?: StreamSource;
+  private markers = true;
+  private get streamingMain(): boolean { return !!this.stream && this.part === "word/document.xml"; }
   private readonly charts: WordChartWriter;
   private readonly fields: ReadonlyMap<string, Field>;
   private readonly fieldEnds: ReadonlyMap<string, Field>;
-  private readonly links: ReadonlyMap<string, DeepReadonly<WordMetadata["hyperlinks"][number]>>;
+  private readonly links: Map<string, DeepReadonly<WordMetadata["hyperlinks"][number]>>;
   private readonly linkEnds: ReadonlySet<string>;
   private readonly revisionIds = new Map<DeepReadonly<WordMetadata["revisions"][number]>, number>();
   private readonly paragraphRevisions = new Map<
@@ -208,27 +320,26 @@ class Exporter {
   private readonly drawings: ReadonlyMap<string, DeepReadonly<WordDrawing>>;
   private mappedCells = 0;
   private tableWork = 0;
-  private readonly flowStyles = new WeakMap<SourceElement, Css>();
+  private readonly flow: WordFlow;
   private readonly runDifferences = new WeakMap<Css, WeakMap<Css, Map<string, Css>>>();
   private readonly tableDifferences = new WeakMap<Css, WeakMap<Css, Map<string, Css>>>();
   private readonly paragraphContexts = new Map<string | undefined, Css>();
   private readonly paragraphDifferences = new WeakMap<Css, WeakMap<Css, Css>>();
-  private readonly visibility = new WeakMap<SourceNode, boolean>();
-  private readonly emittedText = new WeakSet<SourceNode>();
+
   private readonly hasNative: boolean;
   private readonly dnNs: string;
-  private readonly nativeMarkedIds: ReadonlySet<string>;
-  private readonly nativeRunOwnerIds: ReadonlySet<string>;
-  private readonly tabsByParagraph: ReadonlyMap<string, DeepReadonly<WordMetadata["tabs"][number]>>;
-  private readonly controlsByNodeId: ReadonlyMap<
+  private readonly nativeMarkedIds: Set<string>;
+  private readonly nativeRunOwnerIds: Set<string>;
+  private readonly tabsByParagraph: Map<string, DeepReadonly<WordMetadata["tabs"][number]>>;
+  private readonly controlsByNodeId: Map<
     string,
     DeepReadonly<NonNullable<WordMetadata["controls"]>[number]>
   >;
-  private readonly equationsByNodeId: ReadonlyMap<
+  private readonly equationsByNodeId: Map<
     string,
     DeepReadonly<NonNullable<WordMetadata["equations"]>[number]>
   >;
-  private readonly noteRefsByNodeId: ReadonlyMap<
+  private readonly noteRefsByNodeId: Map<
     string,
     DeepReadonly<NonNullable<WordMetadata["noteReferences"]>[number]>
   >;
@@ -241,7 +352,7 @@ class Exporter {
     string,
     DeepReadonly<ContentDocumentSnapshot["manifest"]["assets"][number]>
   >;
-  private readonly tablesByNodeId: ReadonlyMap<string, DeepReadonly<WordMetadata["tables"][number]>>;
+  private readonly tablesByNodeId: Map<string, DeepReadonly<WordMetadata["tables"][number]>>;
   private readonly continuationFormatsByTable = new Map<
     string,
     Map<
@@ -250,16 +361,18 @@ class Exporter {
     >
   >();
   constructor(
-    document: ContentDocumentModel,
+    document: ContentDocumentModel | StreamSource,
     private readonly limits: DocumentReadLimits,
     files: Pick<DocumentPackage, "get">,
   ) {
-    const snapshot = document.snapshot();
+    if ("tree" in document) this.stream = document;
+    this.packageBudget = this.stream?.budget ?? { bytes: 0, nodes: 0, files: 0 };
+    const snapshot = "tree" in document ? document.snapshot : document.snapshot();
     if (snapshot.metadata.presentation !== undefined)
       unsupported("PPT sources cannot be exported as DOCX.");
     this.files = files;
     this.snapshot = { ...snapshot, metadata: snapshot.metadata };
-    this.tree = sourceTreeFromModel(document, limits);
+    this.tree = "tree" in document ? document.tree : sourceTreeFromModel(document, limits);
     const word = this.snapshot.metadata.word;
     this.hasNative = Boolean(word?.nativeContent);
     this.dnNs = this.hasNative ? ' xmlns:dn="' + NATIVE_MARKER + '"' : "";
@@ -286,24 +399,7 @@ class Exporter {
     this.storiesById = new Map((word?.stories ?? []).map((s) => [s.storyId, s]));
     this.assetsByPath = new Map(snapshot.manifest.assets.map((a) => [a.path, a]));
     this.tablesByNodeId = new Map((word?.tables ?? []).map((t) => [t.nodeId, t]));
-    for (const table of word?.tables ?? []) {
-      if (table.continuationFormats?.length) {
-        const byCell = new Map<
-          string,
-          DeepReadonly<NonNullable<WordMetadata["tables"][number]["continuationFormats"]>[number]>
-        >();
-        for (const item of table.continuationFormats) {
-          const k = item.row + ":" + item.column;
-          if (!byCell.has(k)) byCell.set(k, item);
-        }
-        this.continuationFormatsByTable.set(table.nodeId, byCell);
-      }
-    }
-    for (const item of word?.conditionalFormats ?? [])
-      this.conditionalFormats.set(item.nodeId, item.format);
-    for (const table of word?.tables ?? [])
-      for (const context of table.styleContexts ?? [])
-        this.tableContexts.set(context.nodeId, context);
+    if (word) this.indexTableFormats(word);
     for (const [index, revision] of (word?.revisions ?? []).entries()) {
       this.revisionIds.set(revision, index);
       if (revision.kind.startsWith("paragraph")) {
@@ -320,7 +416,7 @@ class Exporter {
     this.drawings = new Map((word?.drawings ?? []).map((item) => [item.nodeId, item]));
     for (const item of word?.drawings ?? []) this.drawingIds.set(item.nodeId, ++this.drawingId);
     this.directCss = new ExportCss([], limits);
-    this.css = new ExportCss(
+    this.css = this.stream?.css ?? new ExportCss(
       this.snapshot.styles.map((style) => style.css),
       limits,
       new Set(word?.revisions.map((item) => item.nodeId)),
@@ -345,7 +441,10 @@ class Exporter {
         .map((story) => this.tree.byId.get(story.rootNodeId)!) ?? main;
     this.opc = new OutputOpc(new XmlParts(limits, this.packageBudget));
     this.charts = new WordChartWriter(this.opc, this.files, limits, this.packageBudget);
-    this.output = this.opc.part(
+    if (this.stream) {
+      this.opc.registerStreamedPart(this.part, contentType("document.main"));
+      this.output = this.stream.output;
+    } else this.output = this.opc.part(
       this.part,
       "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
     );
@@ -381,26 +480,84 @@ class Exporter {
           relation: this.opc.relate(this.part, story.kind, path.slice(5)),
         });
       }
-    const mark = (node: SourceNode): void => {
-      if (!element(node)) this.emittedText.add(node);
-      else node.children.forEach(mark);
-    };
-    for (const parent of this.tree.elements)
-      if (
-        paragraphTags.has(parent.tag) ||
-        ["article", "section", "div", "li", "td", "th"].includes(parent.tag)
-      ) {
-        for (const node of this.flow(parent.children, parent))
-          if (!element(node) || this.flowStyles.has(node) || !blockTags.has(node.tag)) mark(node);
-      }
-    this.annotations = new ExportAnnotations(
+    this.flow = new WordFlow(this.css, id => this.bookmarkStarts.has(id) || this.bookmarkEnds.has(id) || this.moveStarts.has(id) || this.moveEnds.has(id));
+    this.flow.markText(this.tree.elements);
+    this.annotations = this.stream?.annotations ?? new ExportAnnotations(
       this.tree,
       this.snapshot.annotations,
       stories,
       limits.maxNodes * 128,
-      (node) => this.emittedText.has(node),
+      (node) => this.flow.emittedText.has(node),
       word,
     );
+  }
+  private indexTableFormats(word: DeepReadonly<WordLocalRecords>): void {
+    for (const table of word?.tables ?? []) {
+      if (table.continuationFormats?.length) {
+        const byCell = new Map<
+          string,
+          DeepReadonly<NonNullable<WordMetadata["tables"][number]["continuationFormats"]>[number]>
+        >();
+        for (const item of table.continuationFormats) {
+          const k = item.row + ":" + item.column;
+          if (!byCell.has(k)) byCell.set(k, item);
+        }
+        this.continuationFormatsByTable.set(table.nodeId, byCell);
+      }
+    }
+    for (const item of word?.conditionalFormats ?? [])
+      this.conditionalFormats.set(item.nodeId, item.format);
+    for (const table of word?.tables ?? [])
+      for (const context of table.styleContexts ?? [])
+        this.tableContexts.set(context.nodeId, context);
+  }
+  /** Install only this chunk's lookups alongside resident auxiliary stories. */
+  bindChunk(local: WordLocalRecords, links: WordMetadata["hyperlinks"], fragments: NonNullable<WordMetadata["nativeContent"]>["fragments"]): () => void {
+    for (const tab of local.tabs) this.tabsByParagraph.set(tab.paragraphNodeId, tab);
+    for (const item of local.controls ?? []) this.controlsByNodeId.set(item.nodeId, item);
+    for (const item of local.equations ?? []) this.equationsByNodeId.set(item.nodeId, item);
+    for (const item of local.noteReferences ?? []) this.noteRefsByNodeId.set(item.nodeId, item);
+    for (const item of local.tables) this.tablesByNodeId.set(item.nodeId, item);
+    for (const link of links) this.links.set(link.nodeId, link);
+    for (const f of fragments) if (f.nodeId) {
+      this.nativeMarkedIds.add(f.nodeId);
+      if (f.ownerName === "r") this.nativeRunOwnerIds.add(f.nodeId);
+    }
+    this.indexTableFormats(local);
+    this.review.chunkTables = local.tables;
+    this.width = 468;
+    return () => {
+      this.review.chunkTables = [];
+      for (const tab of local.tabs) this.tabsByParagraph.delete(tab.paragraphNodeId);
+      for (const item of local.controls ?? []) this.controlsByNodeId.delete(item.nodeId);
+      for (const item of local.equations ?? []) this.equationsByNodeId.delete(item.nodeId);
+      for (const item of local.noteReferences ?? []) this.noteRefsByNodeId.delete(item.nodeId);
+      for (const item of local.conditionalFormats ?? []) this.conditionalFormats.delete(item.nodeId);
+      for (const table of local.tables) {
+        this.tablesByNodeId.delete(table.nodeId);
+        this.continuationFormatsByTable.delete(table.nodeId);
+        for (const context of table.styleContexts ?? []) this.tableContexts.delete(context.nodeId);
+      }
+      for (const link of links) this.links.delete(link.nodeId);
+      for (const f of fragments) if (f.nodeId) {
+        this.nativeMarkedIds.delete(f.nodeId);
+        this.nativeRunOwnerIds.delete(f.nodeId);
+      }
+    };
+  }
+  writeSegment(elements: readonly SourceElement[], nodes: readonly SourceNode[], section: DocumentSection,
+    endSection: boolean, hasFollowing: boolean, markers: boolean): void {
+    this.markers = markers;
+    this.annotations.suppressMarkers = true;
+    this.width = 468;
+    for (const node of elements) this.assertFormatting(node, this.css.get(node));
+    this.width = this.sectionTextWidth(section);
+    this.blocks(nodes, endSection ? this.sectionProperties(section) : undefined, undefined, hasFollowing);
+    this.flushRun();
+  }
+  finalSection(section: DocumentSection, markers: boolean): string {
+    this.markers = markers;
+    return this.sectionProperties(section);
   }
   private flushRun(): void {
     if (!this.pendingRun) return;
@@ -724,7 +881,7 @@ class Exporter {
     return r || changes ? "<w:rPr>" + r + changes + "</w:rPr>" : "";
   }
   private nativeMark(nodeId: string | undefined): string {
-    return nodeId && this.nativeMarkedIds.has(nodeId)
+    return this.markers && nodeId && this.nativeMarkedIds.has(nodeId)
       ? ' dn:node="' + escapeXml(nodeId) + '"'
       : "";
   }
@@ -738,7 +895,7 @@ class Exporter {
     return undefined;
   }
   private nativeRunReset(node: SourceNode): string {
-    if (!this.snapshot.metadata.word?.nativeContent) return "";
+    if (!this.markers || !this.hasNative) return "";
     for (let current: SourceNode | undefined = node; current; current = current.parent)
       if (
         element(current) &&
@@ -971,6 +1128,7 @@ class Exporter {
         writeWordDrawing(
           {
             word: this.snapshot.metadata.word!,
+            suppressIdentity: this.streamingMain,
             tree: this.tree,
             css: (node) => this.css.get(node),
             raw: (node) => this.css.specified(node),
@@ -991,7 +1149,7 @@ class Exporter {
               while (container && !container.attrs["data-word-run"]) container = container.parent;
               return (
                 this.nativeMark(node.attrs["data-node-id"]!) +
-                (this.snapshot.metadata.word?.nativeContent && container
+                (this.markers && this.hasNative && container
                   ? ' dn:container="' + escapeXml(container.attrs["data-node-id"]!) + '"'
                   : "")
               );
@@ -1370,12 +1528,17 @@ class Exporter {
       };
       if (!ext[descriptor.mimeType])
         unsupported("An image container is outside the native DOCX export profile.");
-      const bytes = this.files.get(src);
-      if (!bytes)
-        throw new DocumentError("AssetUnavailable", "An exported image resource is missing.");
       path = "word/media/image" + (this.media.size + 1) + "." + ext[descriptor.mimeType];
       this.media.set(src, path);
-      this.opc.binary(path, descriptor.mimeType, bytes);
+      if (this.stream) {
+        const ref = this.stream.defer(path, src);
+        this.opc.deferBinary(path, descriptor.mimeType, ref.byteLength);
+      } else {
+        const bytes = this.files.get(src);
+        if (!bytes)
+          throw new DocumentError("AssetUnavailable", "An exported image resource is missing.");
+        this.opc.binary(path, descriptor.mimeType, bytes);
+      }
     }
     return this.opc.relate(targetPart, "image", path.slice(5));
   }
@@ -1563,7 +1726,7 @@ class Exporter {
     paragraphId?: string,
     list?: { id: string; level: number },
   ): void {
-    const css = this.flowStyles.get(node) ?? this.css.get(node),
+    const css = this.flow.flowStyles.get(node) ?? this.css.get(node),
       id = node.attrs["data-node-id"] ?? "",
       style = node.attrs["data-word-style"];
     // Word represents Drop Caps as a dedicated 1-character framed paragraph (w:framePr w:dropCap)
@@ -1754,86 +1917,13 @@ class Exporter {
     }
     this.add("</w:p>");
   }
-  /** Group anonymous inline flow before writing paragraphs. Whitespace-only
-   * nodes between blocks are formatting only under normal white-space; spaces
-   * within an inline run and all pre-wrap characters retain their source leaf. */
-  private flow(nodes: readonly SourceNode[], container = nodes[0]?.parent): SourceNode[] {
-    const result: SourceNode[] = [];
-    let pending: SourceNode[] = [];
-    const flush = (): void => {
-      if (!pending.length) return;
-      const visible = pending.some((node) => this.visible(node));
-      if (!visible) {
-        for (const node of pending)
-          if (
-            element(node) &&
-            (this.bookmarkStarts.has(node.attrs["data-node-id"] ?? "") ||
-              this.bookmarkEnds.has(node.attrs["data-node-id"] ?? "") ||
-              this.moveStarts.has(node.attrs["data-node-id"] ?? "") ||
-              this.moveEnds.has(node.attrs["data-node-id"] ?? "") ||
-              !!node.attrs["data-word-native-boundary"])
-          )
-            result.push(node);
-      } else {
-        const parent = container ?? pending[0]!.parent!;
-        const paragraph: SourceElement = {
-          tag: "p",
-          attrs: {},
-          parent,
-          children: pending,
-          from: pending[0]!.from,
-          to: pending.at(-1)!.to,
-        };
-        const css = this.css.get(parent);
-        this.flowStyles.set(
-          paragraph,
-          ["td", "th"].includes(parent.tag)
-            ? {
-                ...this.css.emptyStyle(),
-                ...pick(css, [
-                  ...runKeys,
-                  "text-align",
-                  "text-indent",
-                  "line-height",
-                  "widows",
-                  "orphans",
-                  ...Object.keys(css).filter((key) => key.startsWith("--")),
-                ]),
-                "background-color": "transparent",
-                "vertical-align": "baseline",
-              }
-            : css,
-        );
-        result.push(paragraph);
-      }
-      pending = [];
-    };
-    for (const node of nodes) {
-      if (element(node) && blockTags.has(node.tag)) {
-        flush();
-        result.push(node);
-      } else pending.push(node);
-    }
-    flush();
-    return result;
-  }
-  private visible(node: SourceNode): boolean {
-    const known = this.visibility.get(node);
-    if (known !== undefined) return known;
-    const result = element(node)
-      ? ["img", "br"].includes(node.tag) || node.children.some((child) => this.visible(child))
-      : /[^\t\n\r\f ]/.test(node.text) ||
-        (node.text.length > 0 && this.css.get(node.parent)["white-space"] !== "normal");
-    this.visibility.set(node, result);
-    return result;
-  }
   private blocks(
     nodes: readonly SourceNode[],
     finalSection?: string,
     paragraphId?: string,
     hasFollowing = false,
   ): void {
-    const significant = this.flow(nodes);
+    const significant = this.flow.flow(nodes);
     if (!significant.length) {
       if (hasFollowing && !finalSection && !paragraphId) return;
       this.add(
@@ -2235,7 +2325,7 @@ class Exporter {
     items.forEach((item, index) => {
       if (item.attrs.value !== undefined) id = create(Number(item.attrs.value));
       let first = true;
-      const content = this.flow(item.children, item);
+      const content = this.flow.flow(item.children, item);
       let pending: SourceNode[] = [];
       const emit = (nodes: SourceNode[], last: boolean): void => {
         if (!nodes.length) return;
@@ -2243,8 +2333,8 @@ class Exporter {
           nodes.length === 1 && element(nodes[0]!) && paragraphTags.has(nodes[0]!.tag)
             ? (nodes[0] as SourceElement)
             : { ...item, tag: "p", children: nodes };
-        if (!this.flowStyles.has(paragraph) && paragraph.tag === "p" && paragraph !== nodes[0])
-          this.flowStyles.set(paragraph, this.css.get(item));
+        if (!this.flow.flowStyles.has(paragraph) && paragraph.tag === "p" && paragraph !== nodes[0])
+          this.flow.flowStyles.set(paragraph, this.css.get(item));
         this.paragraph(
           paragraph,
           last && index === items.length - 1 ? section : undefined,
@@ -2309,12 +2399,7 @@ class Exporter {
       this.inlineRevisions = previous.inlineRevisions;
     }
   }
-  write(): {
-    files: ReadonlyMap<string, Uint8Array>;
-    parsedXml?: ReadonlyMap<string, { readonly root: XmlNode; readonly nodes: number }>;
-    report: DocxExportReport;
-    nativeComments: readonly NativeCommentBinding[];
-  } {
+  beginDocument(): void {
     for (const kind of ["footnote", "endnote"] as const) {
       let next = 1;
       for (const note of this.snapshot.metadata.word?.notes ?? [])
@@ -2330,6 +2415,9 @@ class Exporter {
                   : next++,
           );
     }
+  }
+  write(): CompiledParts {
+    this.beginDocument();
     const sections = this.snapshot.metadata.sections
       .map((section) => ({
         section,
@@ -2391,6 +2479,11 @@ class Exporter {
     });
     this.add(this.sectionProperties(sections.at(-1)!.section) + "</w:body></w:document>");
     this.finishPart();
+    return this.finishDocument({ nodes: 0 });
+  }
+  finishDocument(budget: { nodes: number }, intervals?: ReadonlySet<number>): CompiledParts {
+    this.markers = true;
+    this.annotations.suppressMarkers = false;
     if (this.fieldStack.length) unsupported("The main story has an unclosed field.");
     const sectionByAuxStory = new Map<string, DeepReadonly<DocumentSection>>();
     for (const section of this.snapshot.metadata.sections) {
@@ -2432,10 +2525,9 @@ class Exporter {
     );
     writeWordBibliography(this.opc, this.snapshot.metadata.word?.bibliography);
     writeDocxTheme(this.opc, this.snapshot);
-    writeDocxSettings(this.opc, this.snapshot, (kind) => this.noteSettings(kind));
+    writeDocxSettings(this.opc, this.snapshot, (kind) => this.noteSettings(kind), intervals);
     writeDocxPackageProperties(this.opc, this.snapshot);
     this.opc.finish();
-    const budget = { nodes: 0 };
     const parsedXml = this.hasNative
       ? new Map<string, { readonly root: XmlNode; readonly nodes: number }>()
       : undefined;

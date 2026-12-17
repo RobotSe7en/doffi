@@ -9,6 +9,25 @@ import type { KernelChunkSnapshot, OpEnvelope } from "../src/kernel/types.js";
 function local(kernel: ReturnType<typeof createDocumentKernel>, payload: OpEnvelope["payload"], chunkId = "c"): OpEnvelope { const op = kernel.createLocalOp(chunkId, payload); kernel.applyLocalOps([op]); return op; }
 
 describe("concurrent suggestions, exact compensation and compaction", () => {
+  it("borrows the same main projection before and after a conflicting suggestion decision", () => {
+    const a = createDocumentKernel({ actorId: "A" }), b = createDocumentKernel({ actorId: "B" });
+    const agent = createDocumentKernel({ actorId: "agent", actorKind: "agent" });
+    const base = a.insertText("c", 0, "X");
+    local(a, { kind: "tree-create", nodeId: "p", parentId: null, position: "0", nodeKind: "paragraph" });
+    local(a, { kind: "map-set", nodeId: "p", key: "style", value: { color: "red" } });
+    local(a, { kind: "mark", start: base.opId, end: base.opId, key: "bold", value: true, expand: "none" });
+    expect(a.projectChunkBorrowed("c")).toEqual(a.projectChunk("c"));
+    agent.applyRemoteOps([base]);
+    a.applyRemoteOps([agent.deleteText("c", 0, 1, { agentRunId: "r" })]);
+    b.loadChunk(a.exportChunk("c"));
+    a.acceptBranch("sug:r");
+    expect(a.projectChunkBorrowed("c").text).toBe("");
+    local(b, { kind: "map-set", nodeId: "other", key: "x", value: 1 }, "other");
+    a.applyRemoteOps(b.rejectBranch("sug:r").operations);
+    const restored = a.projectChunkBorrowed("c");
+    expect(restored.text).toBe("X");
+    expect(restored).toEqual(a.projectChunk("c"));
+  });
   it("parses external envelopes once and skips schema walks for minted local operations", () => {
     const parse = vi.spyOn(OpEnvelopeSchema, "parse"), k = createDocumentKernel({ actorId: "h" });
     try {

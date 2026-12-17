@@ -259,6 +259,17 @@ export class XmlParts {
     readonly limits: DocumentReadLimits,
     private readonly budget: XmlPartBudget = { bytes: 0, nodes: 0, files: 0 },
   ) {}
+  private readonly reserved = new Set<string>();
+  reserve(path: string, byteLength: number): void {
+    if (this.files.has(path) || this.reserved.has(path))
+      throw new DocumentError("ExportFailed", "An OPC output part was repeated.");
+    if (!Number.isSafeInteger(byteLength) || byteLength < 0 || byteLength > this.limits.maxFileBytes ||
+        this.budget.bytes + byteLength > this.limits.maxPackageBytes || this.budget.files >= this.limits.maxFiles)
+      throw new DocumentError("ResourceLimitExceeded", "Native Office output exceeds its package budget.");
+    this.budget.bytes += byteLength;
+    this.budget.files++;
+    this.reserved.add(path);
+  }
   buffer(path: string): { add(value: string): void; finish(): void } {
     const chunks: string[] = [];
     let length = 0;
@@ -282,7 +293,7 @@ export class XmlParts {
         chunks.push(value);
       },
       finish: () => {
-        if (this.files.has(path) || this.budget.files >= this.limits.maxFiles) {
+        if (this.files.has(path) || this.reserved.has(path) || this.budget.files >= this.limits.maxFiles) {
           throw new DocumentError(
             "ResourceLimitExceeded",
             "Native Office part count exceeds its budget.",
@@ -307,7 +318,7 @@ export class XmlParts {
     };
   }
   put(path: string, data: string | Uint8Array): void {
-    if (this.files.has(path)) {
+    if (this.files.has(path) || this.reserved.has(path)) {
       throw new DocumentError("ExportFailed", "An OPC output part was repeated.");
     }
     const bytes = typeof data === "string" ? encodeUtf8(data) : new Uint8Array(data);

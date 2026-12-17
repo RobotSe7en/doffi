@@ -12,7 +12,7 @@ function identity(kind: string, raw: string): string {
 }
 /** Each OOXML range family owns a separate ID namespace. Paired boundaries
  * can live in different preserved fragments of the same original part. */
-function family(node: XmlNode, parent?: XmlNode): string | undefined {
+export function wordIdentityFamily(node: Pick<XmlNode, "uri" | "name">, parent?: Pick<XmlNode, "uri" | "name">): string | undefined {
   if (node.uri !== W) return;
   if (node.name === "id" && parent?.uri === W && parent.name === "sdtPr") return "control";
   if (["bookmarkStart", "bookmarkEnd"].includes(node.name)) return "bookmark";
@@ -52,10 +52,12 @@ export class NativeWordIdentities {
     roots: readonly XmlNode[],
     private readonly origin: (node: XmlNode) => Origin | undefined,
     reservedRevisions: Iterable<string> = [],
+    reserved?: ReadonlyMap<string, ReadonlySet<string>>,
   ) {
+    for (const [kind, ids] of reserved ?? []) this.used.set(kind, new Set(ids));
     const visit = (node: XmlNode, word = true, parent?: XmlNode): void => {
       word = (node.uri === W && (word || node.name === "txbxContent")) || (node.uri === MC && word);
-      const kind = word ? family(node, parent) : undefined,
+      const kind = word ? wordIdentityFamily(node, parent) : undefined,
         id = node.attrs.get(W + (kind === "control" ? " val" : " id"));
       if (kind && id !== undefined) {
         let used = this.used.get(kind);
@@ -76,7 +78,7 @@ export class NativeWordIdentities {
     const visit = (node: XmlNode, word = true, parent?: XmlNode): void => {
       word = (node.uri === W && (word || node.name === "txbxContent")) || (node.uri === MC && word);
       const origin = this.origin(node),
-        kind = word ? family(node, parent) : undefined,
+        kind = word ? wordIdentityFamily(node, parent) : undefined,
         attribute = W + (kind === "control" ? " val" : " id"),
         old = node.attrs.get(attribute);
       if (origin && kind && old !== undefined) {

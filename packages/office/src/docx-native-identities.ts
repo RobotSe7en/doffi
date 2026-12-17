@@ -13,7 +13,7 @@ interface Origin {
   part: string;
   scope: string;
 }
-const kind = (node: XmlNode): "frame" | "object" | undefined =>
+export const drawingIdentityKind: (node: Pick<XmlNode, "uri" | "name">) => "frame" | "object" | undefined = (node): "frame" | "object" | undefined =>
   node.uri === WP && node.name === "docPr"
     ? "frame"
     : node.name === "cNvPr" && [A, PIC, WPS, WPG].includes(node.uri)
@@ -33,15 +33,17 @@ export class NativeDrawingIdentities {
   private readonly vml = new Map<string, string>();
   private readonly usedVml = new Set<string>();
   private nextVml = 1;
-  constructor(native: Native, roots: Iterable<XmlNode>, reservedRevisions: Iterable<string> = []) {
+  constructor(native: Native, roots: Iterable<XmlNode>, reservedRevisions: Iterable<string> = [],
+    reserved?: { drawing: ReadonlySet<string>; word: ReadonlyMap<string, ReadonlySet<string>> }) {
+    if (reserved) for (const id of reserved.drawing) this.used.add(id);
     const documents = [...roots];
     this.word = new NativeWordIdentities(
       documents,
       (node) => this.origins.get(node),
-      reservedRevisions,
+      reservedRevisions, reserved?.word,
     );
     const scan = (node: XmlNode): void => {
-      const type = kind(node),
+      const type = drawingIdentityKind(node),
         id = node.attrs.get(" id"),
         owner = node.attrs.get(MARKER + " identity");
       if (node.uri === VML && node.attrs.has(" id")) this.usedVml.add(node.attrs.get(" id")!);
@@ -84,7 +86,7 @@ export class NativeDrawingIdentities {
     const documents = [...roots];
     const definitions = (node: XmlNode): void => {
       const origin = this.origins.get(node),
-        type = kind(node),
+        type = drawingIdentityKind(node),
         id = node.attrs.get(" id");
       if (origin && node.uri === VML && id) {
         const key = origin.part + "\n" + id;

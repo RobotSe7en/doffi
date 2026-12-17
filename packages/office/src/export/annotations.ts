@@ -31,6 +31,7 @@ interface Range {
 }
 /** Ranges bind to concrete source leaves. Equal paragraph-end/start offsets do
  * not accidentally move a comment onto the neighbouring paragraph. */
+export type ChunkAnnotationEvents = Map<number,Map<number,{starts:string[];ends:string[];references:string[]}>>;
 export class ExportAnnotations {
   readonly comments: ExportComment[] = [];
   readonly messages: ExportComment[] = [];
@@ -311,6 +312,23 @@ export class ExportAnnotations {
         });
     }
   }
+  suppressMarkers: boolean = false;
+  /** Once finalized, no candidate leaf or ancestor needs to stay resident. */
+  capture(sites: readonly (readonly [number, SourceNode])[]): ChunkAnnotationEvents {
+    const result: ChunkAnnotationEvents = new Map();
+    for (const [index, node] of sites) {
+      const events = this.events.get(node);
+      if (events) result.set(index,events);
+    }
+    return result;
+  }
+  bind(events: ChunkAnnotationEvents, order: readonly SourceNode[]): void {
+    for (const [index, offsets] of events) {
+      const node = order[index];
+      if (!node) throw new DocumentError("InvalidDocument","A Word comment endpoint changed during export.");
+      this.events.set(node,offsets);
+    }
+  }
   private add(endpoint: Endpoint, id: string, kind: "starts" | "ends" | "references"): void {
     let offsets = this.events.get(endpoint.node);
     if (!offsets) {
@@ -331,7 +349,7 @@ export class ExportAnnotations {
     const event = this.events.get(node)?.get(offset);
     if (!event) return "";
     this.events.get(node)!.delete(offset);
-    const marker = this.native
+    const marker = this.native && !this.suppressMarkers
         ? ' xmlns:dn="urn:doffi:transient:native" dn:comment-reference="1"'
         : "",
       references = event.references

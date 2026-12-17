@@ -114,7 +114,7 @@ it("checks exact normalized byte budgets and isolates visitor data and asset buf
   expect([...actual.byId.keys()]).toEqual([...expected.byId.keys()]);
 });
 
-it.each(["document", "presentation"] as const)("uses one digest per %s descriptor, no import parse or model serialization, and one export parse", async kind => {
+it.each(["document", "presentation"] as const)("uses one digest per %s descriptor, no import parse or model serialization, and only the presentation export parse", async kind => {
   const word = kind === "document", store = empty(kind);
   const parse = vi.spyOn(parser, "parseHtmlTree"), serialize = vi.spyOn(parser, "serializeHtmlTree");
   const second = parse5.parse, sha = vi.spyOn(digest, "assetDigest");
@@ -135,7 +135,7 @@ it.each(["document", "presentation"] as const)("uses one digest per %s descripto
   sha.mockClear();
   if (word) await exportChunkedPackageToDocx(store);
   else await exportChunkedPackageToPptx(store);
-  expect(parse).toHaveBeenCalledTimes(1);
+  expect(parse).toHaveBeenCalledTimes(word ? 0 : 1);
   expect(second).not.toHaveBeenCalled();
   expect(sha).not.toHaveBeenCalled();
   expect(materialize).not.toHaveBeenCalled();

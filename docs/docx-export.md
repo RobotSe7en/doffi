@@ -1,14 +1,31 @@
 # 原生 DOCX 导出
 
-`exportDocx` 从当前已校验的 HTML 文档包、样式、资源及 Word 元数据生成原生 OOXML。无需原始 DOCX；输出包含可编辑的段落、文字、样式、编号、表格、图片、字段、批注和修订，不使用 HTML 附件或 `altChunk` 代替正文。实现与导入、浏览器渲染及宿主存储分开。
+## v3 分块包
+
+宿主将支持共享样式、清单、分块和 CAS 范围读取的存储传给 `exportChunkedPackageToDocx`。导出期间应提供同一个文档版本的读取视图。函数从当前内容、格式、批注和修订生成可编辑的 OOXML，返回完整的 DOCX 字节及导出报告。
 
 ```ts
-import { exportDocx } from "@doffi/office";
+import { exportChunkedPackageToDocx } from "@doffi/office";
 
-const { bytes, report } = exportDocx(session);
-// 宿主保存 bytes；向用户展示 report 中未能导出的批注。
-// 完整协作信息仍可通过 session.serialize() 保存为 HTML 文档包。
+const { bytes, report } = await exportChunkedPackageToDocx(store, {
+  signal,
+  onProgress({ phase, completed, total }) {
+    showProgress(phase, completed, total);
+  },
+});
 ```
+
+`signal` 和 `onProgress` 均可省略。`exportDocxInWorker` 也接受这两个选项。进度按阶段计数，`metadata` 预扫分块，`content` 写入正文，`zip` 写入其余部件。取消会抛出 `OperationCancelled`，宿主不会收到部分文件。
+
+默认先读取分节、故事、定义和批注所需的信息，再逐块编译正文。续段按链合并，分节或批注的边界需要重新定位时会定向重读相关块。流式路径首先压缩 `word/document.xml`，图片等到写入对应 ZIP 条目时才从 CAS 读取并校验。内存开销仍包括当前块及续段、辅助故事、全局索引和压缩结果。单个大型表格可能占据整个块。
+
+可独立恢复的原生属性按块重挂。遇到需要全局重写身份或关系的原生内容时，导出器丢弃暂存结果，转到完整组装路径。两条路径共用 Word 编译和原生恢复逻辑。比较两份导出时，按路径解压后核对部件内容及报告。ZIP 条目顺序和压缩字节可能不同，外来 XML 前缀也可能改为局部声明。
+
+默认压缩文件上限为 256 MiB，单部件 128 MiB，展开总量 512 MiB，最多 8,192 个部件。可通过 `maxZipBytes` 和 `limits` 设置更低的预算。
+
+## 同步模型导出
+
+`exportDocx` 从当前已校验的 HTML 文档包、样式、资源及 Word 元数据生成原生 OOXML。无需原始 DOCX；输出包含可编辑的段落、文字、样式、编号、表格、图片、字段、批注和修订，不使用 HTML 附件或 `altChunk` 代替正文。实现与导入、浏览器渲染及宿主存储分开。
 
 输入是只读 `DocumentModel`，编辑会话也满足该接口。导出先重新打开序列化源进行完整校验，不信任调用者提供的快照。同步执行，不访问 DOM、文件系统、网络、Office 软件、宿主凭据或模型。原包和当前修订均不改变。
 

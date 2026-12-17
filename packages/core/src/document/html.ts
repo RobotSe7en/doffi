@@ -53,7 +53,7 @@ export const bodyTags: ReadonlySet<string> = new Set([
 ]);
 const shellTags = new Set(["html", "head", "body", "meta", "title", "link"]);
 export const supportedTags: ReadonlySet<string> = new Set([...bodyTags, ...shellTags]);
-const structuralTags = new Set(["thead", "tbody", "tfoot", "br"]);
+export const structuralTags: ReadonlySet<string> = new Set(["thead", "tbody", "tfoot", "br"]);
 const containers = new Set(["article", "section", "div"]);
 const globalAttributes = new Set(["id", "class", "title", "lang", "dir", "style"]);
 const tagAttributes: Readonly<Record<string, readonly string[]>> = {
@@ -278,16 +278,8 @@ export function validateTree(
         invalid("Document head elements must be inside head.");
       }
       for (const attr of node.attrs) {
-        if (attr.namespace || attr.prefix || attr.name.startsWith("on"))
-          invalid("Executable or namespaced HTML attributes are not allowed.");
-        const extension = /^data-[a-z0-9-]+$/.test(attr.name) || /^aria-[a-z-]+$/.test(attr.name);
-        if (
-          !globalAttributes.has(attr.name) &&
-          !extension &&
-          !tagAttributes[tag]?.includes(attr.name)
-        ) {
-          unsupported("The HTML attribute is outside the supported document structure.");
-        }
+        if (attr.namespace || attr.prefix) invalid("Namespaced HTML attributes are not allowed.");
+        validateHtmlAttribute(tag, attr.name, attr.value);
         if (attr.name === "style") {
           const source = attr.value;
           const elementEntry = inlineCssCache?.get(node);
@@ -319,26 +311,6 @@ export function validateTree(
             else full.inlineCssStyles.set(attr.value, { nodes, uses: 1 });
           }
         }
-        if (attr.name === "dir" && !["ltr", "rtl", "auto"].includes(attr.value))
-          invalid("The HTML text direction is invalid.");
-        if (
-          ["width", "height", "colspan", "rowspan"].includes(attr.name) &&
-          (!/^\d+$/.test(attr.value) ||
-            !Number.isSafeInteger(Number(attr.value)) ||
-            Number(attr.value) < (attr.name === "rowspan" ? 0 : 1))
-        ) {
-          invalid("HTML dimensions and table spans must be supported integer values.");
-        }
-        if (
-          ["start", "value"].includes(attr.name) &&
-          (!/^-?\d+$/.test(attr.value) || !Number.isSafeInteger(Number(attr.value)))
-        ) {
-          invalid("HTML list numbering must be a safe integer.");
-        }
-        if (attr.name === "scope" && !["row", "col", "rowgroup", "colgroup"].includes(attr.value))
-          invalid("The table header scope is invalid.");
-        if (attr.name === "type" && !["1", "a", "A", "i", "I"].includes(attr.value))
-          invalid("The list numbering type is not supported.");
       }
       const domId = attribute(node, "id");
       if (domId !== undefined) {
@@ -666,4 +638,38 @@ export function buildParsedHtmlFromTree(
       live = undefined;
     },
   };
+}
+
+/** @internal Apply the same HTML allowlist before constructing DOM-free Office source nodes. */
+export function validateHtmlAttribute(tag: string, name: string, value: string): void {
+  if (name.startsWith("on"))
+    invalid("Executable or namespaced HTML attributes are not allowed.");
+  const extension = /^data-[a-z0-9-]+$/.test(name) || /^aria-[a-z-]+$/.test(name);
+  if (
+    !globalAttributes.has(name) &&
+    !extension &&
+    !tagAttributes[tag]?.includes(name)
+  ) {
+    unsupported("The HTML attribute is outside the supported document structure.");
+  }
+  if (name === "dir" && !["ltr", "rtl", "auto"].includes(value))
+    invalid("The HTML text direction is invalid.");
+  if (
+    ["width", "height", "colspan", "rowspan"].includes(name) &&
+    (!/^\d+$/.test(value) ||
+      !Number.isSafeInteger(Number(value)) ||
+      Number(value) < (name === "rowspan" ? 0 : 1))
+  ) {
+    invalid("HTML dimensions and table spans must be supported integer values.");
+  }
+  if (
+    ["start", "value"].includes(name) &&
+    (!/^-?\d+$/.test(value) || !Number.isSafeInteger(Number(value)))
+  ) {
+    invalid("HTML list numbering must be a safe integer.");
+  }
+  if (name === "scope" && !["row", "col", "rowgroup", "colgroup"].includes(value))
+    invalid("The table header scope is invalid.");
+  if (name === "type" && !["1", "a", "A", "i", "I"].includes(value))
+    invalid("The list numbering type is not supported.");
 }

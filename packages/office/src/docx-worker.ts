@@ -7,7 +7,7 @@ import type { DocxExportResult } from "./docx-export.js";
 
 const protocol = "doffi/docx/1";
 type Protocol = typeof protocol | "doffi/pptx/1";
-type Request = { kind: "import"; bytes: Uint8Array; options: object; reportProgress?: boolean } | { kind: "export"; options: object };
+type Request = { kind: "import"; bytes: Uint8Array; options: object; reportProgress?: boolean } | { kind: "export"; options: object; reportProgress?: boolean };
 type Message = { protocol: Protocol } & (Request
   | { kind: "store"; id: number; method: keyof ChunkPackageStore; args: unknown[] }
   | { kind: "reply"; id: number; value: unknown }
@@ -136,8 +136,8 @@ export function importDocxInWorker(endpoint: KernelMessageEndpoint, bytes: Uint8
     kind: "import", bytes, options, ...(onProgress ? { reportProgress: true } : {}),
   }, signal, onProgress);
 }
-export function exportDocxInWorker(endpoint: KernelMessageEndpoint, store: ChunkPackageStore, { signal, ...options }: DocxChunkExportOptions & { signal?: KernelAbortSignal } = {}): Promise<DocxExportResult> {
-  return runNativeCodec(endpoint, protocol, store, { kind: "export", options }, signal);
+export function exportDocxInWorker(endpoint: KernelMessageEndpoint, store: ChunkPackageStore, { signal, onProgress, ...options }: DocxChunkExportOptions & { signal?: KernelAbortSignal } = {}): Promise<DocxExportResult> {
+  return runNativeCodec(endpoint, protocol, store, { kind: "export", options, ...(onProgress ? { reportProgress: true } : {}) }, signal, onProgress);
 }
 export function startDocxCodecWorker(endpoint: KernelMessageEndpoint): void {
   startNativeCodec(endpoint, protocol, (store, message) => message.kind === "import"
@@ -145,5 +145,6 @@ export function startDocxCodecWorker(endpoint: KernelMessageEndpoint): void {
       ...(message.reportProgress ? {
         onProgress: value => endpoint.postMessage({ protocol, kind: "progress", value }),
       } : {}) })
-    : exportChunkedPackageToDocx(store, message.options));
+    : exportChunkedPackageToDocx(store, { ...message.options,
+      ...(message.reportProgress ? { onProgress: value => endpoint.postMessage({ protocol, kind: "progress", value }) } : {}) }));
 }
