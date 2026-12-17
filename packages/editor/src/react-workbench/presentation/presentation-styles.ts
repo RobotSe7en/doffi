@@ -276,8 +276,7 @@ export const presentationWorkbenchStyles: string = `
   padding: 0 2px;
   background: #f5f5f5;
 }
-.doffi-wb-root[data-kind="presentation"]
-  .wb-ppt-rail-actions:hover,
+.doffi-wb-root[data-kind="presentation"] .wb-ppt-rail:hover .wb-ppt-rail-actions,
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-rail-actions:focus-within {
   opacity: 1;
   transform: translateY(0);

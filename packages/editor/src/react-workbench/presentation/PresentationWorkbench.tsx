@@ -488,7 +488,7 @@ export function PresentationWorkbench(
         <div className="wb-ppt-view-controls">
           {runtime && (
             <>
-              <RibbonTool commandId="notes" icon="file" target={runtime.registry} onError={runtime.report} />
+              <RibbonTool commandId="notes" ariaLabel="切换演讲者备注" icon="file" target={runtime.registry} onError={runtime.report} />
               {tools(["comments"])}
               <RibbonTool commandId="preview" icon="panel" target={runtime.registry} onError={runtime.report} />
             </>
