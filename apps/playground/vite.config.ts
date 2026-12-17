@@ -43,6 +43,10 @@ function localConversion(): Plugin {
     ...resolveLocalBrowserOptions(),
     webFonts: playgroundNodeWebFonts(),
     limits: { maxNodes: 300_000, maxPages: 1024, maxPrintNodes: 1_500_000 },
+    // The PDF cost is cumulative across all sheets. A 100-page A4 report
+    // needs about 89 million CSS pixels. Keep the larger allowance local
+    // to the development host and retain the existing byte and time limits.
+    maxPixels: 128 * 1024 * 1024,
     timeoutMs: 120_000,
     maxMessageBytes: 64 * 1024 * 1024,
     maxOutputBytes: 64 * 1024 * 1024,
