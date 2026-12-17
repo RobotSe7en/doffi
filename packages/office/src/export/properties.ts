@@ -98,6 +98,10 @@ export const paragraphKeys: readonly string[] = [
   "--word-drop-cap",
   "--word-drop-cap-lines",
   "--word-drop-cap-space",
+  "padding-top",
+  "padding-right",
+  "padding-bottom",
+  "padding-left",
   ...["top", "right", "bottom", "left"].flatMap((side) =>
     ["width", "style", "color"].map((part) => "border-" + side + "-" + part),
   ),
@@ -686,10 +690,14 @@ export function borders(css: Css, container: string, inside = false): string {
         ? "nil"
         : (styles[style ?? "none"] ??
           unsupported("This border style has no supported DOCX representation."));
+    const gap = container === "pBdr" && css["padding-" + side];
+    const distance = gap ? points(gap, css) : 0;
+    if (!Number.isInteger(distance) || distance < 0 || distance > 31)
+      unsupported("Paragraph border spacing requires a whole number from 0 to 31 points.");
     out += empty("w:" + side, {
       "w:val": nativeStyle,
       "w:sz": Math.max(2, nativeInteger(width, 8, 0)),
-      "w:space": 0,
+      "w:space": distance,
       "w:color": color(rawColor ?? "currentColor", css.color) ?? "auto",
     });
   }

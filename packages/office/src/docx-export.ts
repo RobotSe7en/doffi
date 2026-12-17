@@ -649,9 +649,14 @@ export class Exporter {
           unsupported(
             "Fixed dimensions on this HTML element have no supported native DOCX representation.",
           );
-      for (const side of ["top", "right", "bottom", "left"])
-        if (node.attrs["data-word-cover-page"]!=="true" && css["padding-" + side] && points(css["padding-" + side]!, css, this.width) !== 0)
+      for (const side of ["top", "right", "bottom", "left"]) {
+        const gap = css["padding-" + side];
+        if (!gap || node.attrs["data-word-cover-page"] === "true" || points(gap, css, this.width) === 0) continue;
+        const line = css["border-" + side + "-style"];
+        if (!paragraphTags.has(node.tag) || !line || ["none", "hidden"].includes(line) ||
+            points(css["border-" + side + "-width"] ?? "0.5pt", css) <= 0)
           unsupported("Padding on this HTML element has no supported native DOCX representation.");
+      }
     }
     if (
       node.tag === "table" &&
@@ -1673,7 +1678,17 @@ export class Exporter {
       delete properties["--word-drop-cap-lines"];
       delete properties["--word-drop-cap-space"];
     }
-    for (const side of ["top", "right", "bottom", "left"])
+    for (const side of ["top", "right", "bottom", "left"]) {
+      // A native side is atomic. A changed gap needs its inherited line,
+      // and a changed line needs its inherited gap.
+      const padding = "padding-" + side;
+      const border = "border-" + side + "-";
+      if ((css[padding] || expected[padding]) && css[border + "style"] &&
+          (css[padding] !== expected[padding] || properties[border + "width"] ||
+            properties[border + "style"] || properties[border + "color"])) {
+        for (const key of [padding, border + "style", border + "width", border + "color"])
+          if (css[key] !== undefined) properties[key] = css[key];
+      }
       if (
         !css["border-" + side + "-style"] &&
         expected["border-" + side + "-style"] &&
@@ -1684,6 +1699,7 @@ export class Exporter {
         if (expected[widthKey] !== "0pt") properties[widthKey] = "0pt";
         else delete properties[widthKey];
       }
+    }
     if (cacheable) {
       Object.freeze(properties);
       if (!contexts) this.paragraphDifferences.set(css, contexts = new WeakMap());
