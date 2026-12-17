@@ -25,7 +25,8 @@ export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shado
 .word-v3-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
 .word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
 .word-v3-page{color:#000}
-.word-main{widows:1;orphans:1}
+.word-main{widows:1;orphans:1;font-kerning:none}
+.word-main td,.word-main th{overflow-wrap:anywhere}
 .word-v3-page .word-v3-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
 .word-v3-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not([data-sdk-word-graphic-run]){position:relative;top:var(--sdk-word-ink-shift)}
 

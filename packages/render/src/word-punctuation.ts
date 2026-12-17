@@ -61,6 +61,10 @@ function locale(language: string): Locale | undefined {
   if (/^ko(?:-|$)/.test(language)) return "ko";
   return undefined;
 }
+function chineseIdeograph(previous: string, language: string): boolean {
+  const script = locale(language);
+  return (script === "hans" || script === "hant") && /\p{Script=Han}/u.test(previous);
+}
 function languageKey(value: string): string {
   const tag = value
     .trim()
@@ -661,7 +665,14 @@ export function wordPunctuationLayout(
         // Word uses character compression while justifying or distributing
         // lines. Left, right and centered text retain the native advances.
         compress = css.textAlign === "justify" && spacing && spacing !== "doNotCompress";
-      if (!top && !overflow && !custom && !compress) continue;
+      const raw = paragraph.textContent;
+      // Word also allows the operator between two Han words to end a
+      // line in a table. Leave signed numeric tokens indivisible.
+      const plusBoundary = kinsoku && !overflow && /\p{Script=Han}\+\p{Script=Han}/u.test(raw);
+      if (!top && !overflow && !custom && !compress && !plusBoundary) continue;
+      // UAX #14 treats straight quotes as glue on both sides. Chinese
+      // Word text permits a boundary after Han before a straight quote.
+      const quoteBoundary = kinsoku && /\p{Script=Han}"/u.test(raw);
       // Proportional kana also changes advances in non-justified paragraphs.
       const hangingOnly = overflow && !top && !custom && !compress &&
         spacing !== "compressPunctuationAndJapaneseKana";
@@ -670,9 +681,8 @@ export function wordPunctuationLayout(
         paragraph.getBoundingClientRect().height <=
           (parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.2 || 16) * 1.45
       ) continue;
-      const raw = paragraph.textContent;
       if (
-        !custom &&
+        !custom && !plusBoundary &&
         !/[\p{P}\p{Zs}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw)
       )
         continue;
@@ -859,7 +869,17 @@ export function wordPunctuationLayout(
           sparse[cursor.run]!.set(cursor.offset, glyph);
           return glyph;
         };
+        let hasBoundary = false;
         for (const [run, entry] of textRuns.entries()) {
+          if (quoteBoundary) {
+            for (let i = entry.node.data.indexOf('"'); i >= 0; i = entry.node.data.indexOf('"', i + 1)) {
+              step();
+              const cursor = at(run, i), previous = cursor && neighbor(cursor, -1);
+              if (!cursor || !previous || !chineseIdeograph(previous.text, language(previous))) continue;
+              glyphAt(cursor).guard = "break";
+              hasBoundary = true;
+            }
+          }
           const script = locale(entry.language || inferredLanguage);
           if (!script || (entry.grid && word.doNotWrapTextWithPunct)) continue;
           const hang = lineRuleSets[script].hang;
@@ -885,7 +905,7 @@ export function wordPunctuationLayout(
             candidates.add(glyph);
           }
         }
-        if (!candidates.size) continue;
+        if (!candidates.size && !hasBoundary) continue;
         glyphAt(first!);
         for (let run = textRuns.length - 1; run >= 0; run--) {
           let last: Cursor | undefined;
@@ -899,6 +919,15 @@ export function wordPunctuationLayout(
       }
       if (!glyphs.length) continue;
       for (const glyph of glyphs) glyph.language ||= inferredLanguage;
+      if (quoteBoundary || plusBoundary) {
+        for (const glyph of glyphs) {
+          if (plusBoundary && glyph.prior?.text === "+" && glyph.prior.prior &&
+              chineseIdeograph(glyph.prior.prior.text, glyph.language) && /\p{Script=Han}/u.test(glyph.text))
+            glyph.guard = "break";
+          if (glyph.text === '"' && glyph.prior && chineseIdeograph(glyph.prior.text, glyph.prior.language))
+            glyph.guard = "break";
+        }
+      }
       if (custom) {
         for (const glyph of glyphs) {
           const prev = glyph.prior;
@@ -959,9 +988,8 @@ export function wordPunctuationLayout(
               glyph.prior &&
               lineRuleSets[script].hang.has(base) &&
               // Two zero-advance closers would paint on top of one another.
-              // Let native line breaking keep the cluster with its base,
-              // including when adjacent marks come from different runs.
-              !lineRuleSets[script].hang.has(glyph.prior.text) &&
+              // Only the last mark may hang, and only if the rest of the
+              // cluster still fits with its base on the preceding line.
               !(glyph.next && lineRuleSets[script].hang.has(glyph.next.text)) &&
               (!hangingCandidates || hangingCandidates.has(glyph)),
           ),

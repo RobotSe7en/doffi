@@ -173,6 +173,9 @@ async function nativeFlow(body: string, height = 8000, blocksPerChunk = 128) {
           return {
             text: node.textContent,
             indent: getComputedStyle(node).textIndent,
+            kerning: getComputedStyle(node.querySelector("[data-word-run]") ?? node).fontKerning,
+            breakGuards: node.querySelectorAll("wbr.sdk-word-kinsoku-boundary").length,
+            overflow: node.scrollWidth - node.clientWidth,
             y: rect.top - top, height: rect.height,
             hanging: marks.map(mark => mark.textContent),
             gaps: [...node.querySelectorAll<HTMLElement>("[data-sdk-word-autospace]")].map(space => parseFloat(space.style.wordSpacing)),
@@ -246,6 +249,55 @@ it("honors the East Asian script even with English proofing and updates adjacent
   expect(second?.text).toBe("温度为3度");
   expect(second?.gaps[0]).toBeCloseTo(4, 1);
   expect(second?.gaps[1]).toBeGreaterThanOrEqual(3);
+});
+
+it("wraps a long numeric token inside a fixed Word table cell without invading its neighbor", async () => {
+  const cell = (text: string) => `<w:tc><w:tcPr><w:tcW w:type="dxa" w:w="1080"/></w:tcPr>${p(text)}</w:tc>`;
+  const token = "1234.5678.9012.3456";
+  const { paper, modes } = await nativeFlow(
+    '<w:tbl><w:tblPr><w:tblW w:type="dxa" w:w="2160"/><w:tblLayout w:type="fixed"/></w:tblPr>' +
+    '<w:tblGrid><w:gridCol w:w="1080"/><w:gridCol w:w="1080"/></w:tblGrid>' +
+    '<w:tr>' + cell(token) + cell("OK") + '</w:tr></w:tbl>',
+  );
+  for (const mode of modes) expect(mode).toEqual(paper);
+  const [long, short] = paper[0]!.paragraphs;
+  expect(long?.text).toBe(token);
+  expect(long!.height).toBeGreaterThan(short!.height);
+  expect(long!.overflow).toBe(0);
+});
+
+it("allows a line break before straight quotes in Chinese prose without splitting Latin words", async () => {
+  const run = (text: string) => '<w:r><w:rPr><w:rFonts w:eastAsia="宋体"/><w:lang w:eastAsia="zh-CN"/></w:rPr><w:t>' + text + '</w:t></w:r>';
+  const lead = "说明".repeat(19);
+  const { paper, modes } = await nativeFlow('<w:p>' + run(lead) + run('"示例"测试') + '</w:p>' +
+    '<w:p>' + run('example"example') + '</w:p>');
+  for (const mode of modes) expect(mode).toEqual(paper);
+  const [han, latin] = paper[0]!.paragraphs;
+  expect(han?.text).toBe(lead + '"示例"测试');
+  expect(han!.breakGuards).toBe(2);
+  expect(latin!.breakGuards).toBe(0);
+});
+
+it("only kerns Latin pairs at the explicit Word size threshold", async () => {
+  const test = (threshold: number) =>
+    '<w:p><w:r><w:rPr><w:sz w:val="24"/>' +
+    (threshold ? `<w:kern w:val="${threshold}"/>` : "") + '</w:rPr><w:t>AVATAR</w:t></w:r></w:p>';
+  const { paper, modes } = await nativeFlow(test(0) + test(24) + test(28));
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper[0]!.paragraphs.map(p => p.kerning)).toEqual(["none", "normal", "none"]);
+});
+
+it("allows a Chinese table label to break after a plus sign while keeping a signed number intact", async () => {
+  const { paper, modes } = await nativeFlow(table().replace("FLOAT CELL", "文字+示例+12"));
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper[0]!.paragraphs[0]!.breakGuards).toBe(1);
+});
+
+it("hangs only the trailing mark when a closing bracket still fits with its base", async () => {
+  const run = (text: string) => '<w:r><w:rPr><w:rFonts w:eastAsia="宋体"/><w:sz w:val="24"/></w:rPr><w:t>' + text + '</w:t></w:r>';
+  const { paper, modes } = await nativeFlow("<w:p>" + run("文".repeat(28) + "）") + run("，后文") + "</w:p>");
+  for (const mode of modes) expect(mode).toEqual(paper);
+  expect(paper[0]!.paragraphs[0]!.hanging).toEqual(["，"]);
 });
 
 it("keeps consecutive closing marks readable at a line break across native runs", async () => {
