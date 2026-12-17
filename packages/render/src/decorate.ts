@@ -32,7 +32,7 @@ export function decorate(
     if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
   }
   const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
-  const emboldened: { node: HTMLElement; tracking?: number }[] = [];
+  const emboldened: { node: HTMLElement; spacing?: string }[] = [];
   for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
     const computed = view.getComputedStyle(run);
     if (Number(computed.fontWeight) >= 600) {
@@ -44,11 +44,19 @@ export function decorate(
         const css = node === run ? computed : view.getComputedStyle(node);
         if (!/^"?(?:SimSun|宋体)"?(?:,|$)/i.test(css.fontFamily) ||
             Number(css.fontWeight) < 600 || parseFloat(css.webkitTextStrokeWidth) > 0) continue;
-        // In fixed lines and textbox stories native character spacing is
-        // applied on both sides, in addition to the synthetic advance.
         const tracked = node.closest('[data-sdk-word-exact-line],[data-office-story="textBox"]');
-        const tracking = parseFloat(css.letterSpacing) || 0;
-        emboldened.push({ node, ...(tracked ? {tracking} : {}) });
+        if (!tracked) {
+          emboldened.push({ node });
+          continue;
+        }
+        // Mac Word measures bold Song at 261/256 em. Width is truncated
+        // to 1/128 before rounding the advance to a design unit. Tracking
+        // stays in points, outside the width transform applied by the view.
+        const width = Number(css.getPropertyValue("--word-run-native-w")) / 100;
+        const scale = width >= 0.01 && width <= 6 ? width : 1;
+        const advance = Math.round(Math.floor(scale * 128) * 261 / 128) / 256;
+        const tracking = (parseFloat(css.letterSpacing) || 0) * 2 / scale;
+        emboldened.push({ node, spacing: `calc(${advance / scale - 1}em + ${tracking}px)` });
       }
     }
     const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
@@ -92,15 +100,15 @@ export function decorate(
     if (direction === "btLr") cell.style.transform = "rotate(180deg)";
   }
   for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
-  for (const { node, tracking } of emboldened) {
+  for (const { node, spacing } of emboldened) {
     // Use currentColor for fill and stroke. A fractional device-independent
     // correction keeps small text legible without doubling large strokes.
     ownViewStyle(node, "font-synthesis-weight", "-webkit-text-stroke-width");
     node.style.setProperty("font-synthesis-weight", "none");
     node.style.webkitTextStrokeWidth = "max(0.0234em, calc(0.017em + 0.32px))";
-    if (tracking !== undefined) {
+    if (spacing !== undefined) {
       ownViewStyle(node, "letter-spacing");
-      node.style.letterSpacing = "calc(0.02em + " + 2 * tracking + "px)";
+      node.style.letterSpacing = spacing;
     }
   }
   for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;

@@ -32,7 +32,9 @@ it("paints single-weight Song script in the run's ink without thickening normal 
         '<p><span data-word-run style="font:700 35pt SimSun;color:red;letter-spacing:4pt">通知</span>' +
         '<span data-word-run style="font:400 35pt SimSun;color:red">普通</span>' +
         '<span data-word-run style="font:700 18px SimSun"><span data-sdk-word-script-view>标题</span>' +
-        '<span data-sdk-word-script-view style="font-family:Arial">ABC</span></span></p>';
+        '<span data-sdk-word-script-view style="font-family:Arial">ABC</span></span>' +
+        '<span data-word-run style="font:700 35pt SimSun;--word-run-native-w:90;letter-spacing:-1pt">测试</span>' +
+        '<span data-word-run style="font:700 22pt SimSun;--word-run-native-w:110">测试</span></p>';
       document.body.append(story);
       decorate(document, {tables:[],stories:[],fields:[]}, story);
       return [...story.querySelectorAll("span")].map(s => {
@@ -50,5 +52,7 @@ it("paints single-weight Song script in the run's ink without thickening normal 
     expect(values[2].stroke).toBe(0);
     expect(values[3].stroke).toBeCloseTo(.63, 1);
     expect(values[4].stroke).toBe(0);
+    expect((35 * 4 / 3 + values[5].spacing) * .9).toBeCloseTo(39.99, 2);
+    expect((22 * 4 / 3 + values[6].spacing) * 1.1).toBeCloseTo(32.656, 2);
   } finally { await h.close(); }
 });
