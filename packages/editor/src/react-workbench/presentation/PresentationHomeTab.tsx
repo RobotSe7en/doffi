@@ -100,10 +100,12 @@ export function PresentationHomeTab({
           <RibbonTool commandId="cut" label="剪切" target={runtime.registry} onError={runtime.report} />
           <RibbonTool commandId="copy" label="复制" target={runtime.registry} onError={runtime.report} />
           <RibbonTool
-            commandId="deferred:format-painter"
+            commandId="format-painter"
             label="格式刷"
             icon="brush"
-            disabled
+            target={runtime.registry}
+            onClick={() => runtime.paintFormat()}
+            onDoubleClick={() => runtime.paintFormat(true)}
           />
         </RibbonStack>
       </RibbonGroup>

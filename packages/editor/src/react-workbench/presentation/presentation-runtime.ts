@@ -19,6 +19,7 @@ import type {
   WorkbenchCommandRegistry,
   WorkbenchCommandSpec,
 } from "../command-registry.js";
+import { canSamplePresentationFormat, PresentationFormatPainter } from "./presentation-format-painter.js";
 import type { PresentationPanelHandle } from "./PresentationPanels.js";
 export interface PresentationWorkbenchSettings {
   preset: Extract<PresentationObject, { kind: "geometry" }>["preset"];
@@ -47,6 +48,7 @@ export interface PresentationRuntime {
   format(format: PresentationTextFormat): Promise<void>;
   openFontDialog(tab?: "字体" | "字符间距"): void;
   openParagraphDialog(): void;
+  paintFormat(sticky?: boolean): void;
   projected(version: number): void;
 }
 export interface PresentationRuntimeFiles {
@@ -176,9 +178,24 @@ export function createPresentationRuntime(
       dialog("font", tab),
     openParagraphDialog: (): void => dialog("paragraph"),
   };
+  const painter = new PresentationFormatPainter();
+  const paintFormat = (sticky = false): void => {
+    if (painter.active && !sticky) painter.cancel();
+    else if (!disposed && editable() && !composing())
+      painter.arm(current(), sticky ? "sticky" : "once", job => {
+        if (!unavailable()) void run(job).catch(report);
+      }, refresh);
+    refresh();
+  };
   const global = () => session.canEditDefinitions && config.hostActions?.canEditPresentationDefinitions !== false;
   const currentComment = () => state?.comments.find(c=>c.annotationId===current().currentCommentId) ?? state?.comments[0];
   const specs: WorkbenchCommandSpec[] = [
+    {
+      id: "format-painter", label: "格式刷", editing: true,
+      enabled: () => painter.active || canSamplePresentationFormat(state),
+      active: () => painter.active,
+      run: () => paintFormat(),
+    },
     command("find", "查找", async () => {
       await current().finishTextEdit();
       if (!disposed) openFind();
@@ -860,6 +877,7 @@ export function createPresentationRuntime(
     try {
       state = next ?? editor.getState();
       mode = state.mode;
+      if (painter.active && (!editable() || composing())) painter.cancel();
       const at = cell(),
         nextKey = at?.cellNodeId ?? "";
       if (nextKey !== cellKey) {
@@ -905,6 +923,13 @@ export function createPresentationRuntime(
       !event.composedPath().includes(root)
     )
       return;
+    if (event.key === "Escape" && painter.active && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      painter.cancel();
+      refresh();
+      return;
+    }
     if (
       (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
       event.key.toLowerCase() === "f" && !state?.presenting && !event.isComposing &&
@@ -1087,6 +1112,7 @@ export function createPresentationRuntime(
       offCommands();
       registry.dispose();
       root.removeEventListener("keydown", keydown, true);
+      painter.cancel();
       panels?.dispose();
       if (document.fullscreenElement === editor?.element)
         void document.exitFullscreen().catch(() => {});
@@ -1114,6 +1140,7 @@ export function createPresentationRuntime(
     unavailable,
     key,
     format,
+    paintFormat,
     projected,
     setTab: changeTab,
     openFontDialog: textTools.openFontDialog,
