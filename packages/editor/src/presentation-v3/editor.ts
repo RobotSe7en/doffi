@@ -15,7 +15,7 @@ export interface PresentationV3EditorOptions {
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
-interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
+interface Drag { proportional: boolean; readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 /** Read inert inline custom properties without allocating an offscreen CSSOM node. */
 function officeInlineProperties(style: string): Readonly<Record<string, string>> {
@@ -114,7 +114,14 @@ export class PresentationV3Editor {
     this.listen(this.stage.root, "pointermove", event => this.pointerMove(event as PointerEvent));
     this.listen(this.stage.root, "pointerup", event => this.pointerUp(event as PointerEvent));
     this.listen(this.stage.root, "pointercancel", () => this.cancelDrag());
-    this.listen(this.stage.root, "dblclick", event => { if (this.mode === "readonly" || this.presentationMode) return; const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]"); if (!target || target.dataset.presentationInherited) return; const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error)); });
+    this.listen(this.stage.root, "dblclick", event => {
+      if (this.mode === "readonly" || this.presentationMode) return;
+      const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]");
+      if (!target || target.dataset.presentationInherited || this.input) return;
+      const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]");
+      if (cell || target.querySelector(":scope > [data-presentation-text-object]"))
+        void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error));
+    });
     for (const name of ["copy","cut","paste"]) this.listen(this.element, name, raw => {
       const event = raw as ClipboardEvent;
       if (this.input || this.notesComposing || this.presentationMode || event.defaultPrevented || !event.clipboardData ||
@@ -441,9 +448,22 @@ export class PresentationV3Editor {
     }
   }
   private point(event: PointerEvent): { x: number; y: number } { const rect = this.stage.slide!.getBoundingClientRect(), scale = this.stage.scale; return { x: (event.clientX - rect.left) / scale * .75, y: (event.clientY - rect.top) / scale * .75 }; }
+  private hitObject(element: HTMLElement): HTMLElement | null {
+    const hit = element.closest<HTMLElement>("[data-presentation-object]");
+    if (!hit) return null;
+    // Select a group as a unit before drilling into the selected group.
+    // A group is also open when another one of its members is selected.
+    const path = [hit];
+    for (let group = hit.parentElement?.closest<HTMLElement>('[data-presentation-object="group"]'); group;
+      group = group.parentElement?.closest<HTMLElement>('[data-presentation-object="group"]')) path.unshift(group);
+    for (const group of path.slice(0, -1)) {
+      if (!this.selectedNodeIds.some(id => group.contains(this.stage.objectElement(id) ?? null))) return group;
+    }
+    return hit;
+  }
   private pointerDown(event: PointerEvent): void {
     if (this.disposed || this.mode !== "edit" || this.presentationMode || event.button !== 0 || !this.stage.slide || this.input || (event.target as Element).closest("video,audio,button,[contenteditable=true]")) return;
-    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = element.closest<HTMLElement>("[data-presentation-object]"); if (object?.dataset.presentationInherited) return;
+    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = this.hitObject(element); if (object?.dataset.presentationInherited) return;
     if (handle?.dataset.nodeId) { if (!this.selected.has(handle.dataset.nodeId)) this.select([handle.dataset.nodeId]); }
     else if (object?.dataset.nodeId) { if (event.shiftKey) { const ids = new Set(this.selected); if (ids.has(object.dataset.nodeId)) ids.delete(object.dataset.nodeId); else ids.add(object.dataset.nodeId); this.select([...ids]); } else if (!this.selected.has(object.dataset.nodeId)) this.select([object.dataset.nodeId]); }
     else this.select([]);
@@ -454,10 +474,10 @@ export class PresentationV3Editor {
     // the actual cell so both gestures can identify its text surface.
     const target = handle ?? cell ?? object ?? this.stage.slide;
     const parents = new Map([...original.keys()].map(id => [id, this.session.slideToObjectParentTransform(this.target(id))]));
-    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
+    this.drag = { proportional: event.shiftKey, pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
     this.stage.holdRendering(true); target.setPointerCapture(event.pointerId); event.preventDefault(); this.element.focus();
   }
-  private pointerMove(event: PointerEvent): void { const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.dragFrame = 0; this.paintDrag(); }); }
+  private pointerMove(event: PointerEvent): void { const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.proportional = event.shiftKey; drag.x = at.x; drag.y = at.y; if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.dragFrame = 0; this.paintDrag(); }); }
   private changedGeometry(drag: Drag, g: PresentationGeometry, id: string): PresentationGeometry {
     const m = drag.parents.get(id) ?? [1, 0, 0, 1, 0, 0] as const, startX = m[0] * drag.startX + m[2] * drag.startY + m[4], startY = m[1] * drag.startX + m[3] * drag.startY + m[5], endX = m[0] * drag.x + m[2] * drag.y + m[4], endY = m[1] * drag.x + m[3] * drag.y + m[5];
     const dx = endX - startX, dy = endY - startY;
@@ -465,7 +485,17 @@ export class PresentationV3Editor {
     if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(startY - cy, startX - cx), end = Math.atan2(endY - cy, endX - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
     const minimumWidth = Math.hypot(m[0], m[1]), minimumHeight = Math.hypot(m[2], m[3]);
     const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - minimumWidth) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - minimumHeight) : g.y;
-    return { ...g, x: left, y: top, width: Math.max(minimumWidth, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(minimumHeight, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
+    const width = Math.max(minimumWidth, handle.includes("e") ? g.width + dx : g.width + g.x - left);
+    const height = Math.max(minimumHeight, handle.includes("s") ? g.height + dy : g.height + g.y - top);
+    if (drag.proportional && handle.length === 2 && g.width > 0 && g.height > 0) {
+      const horizontal = width / g.width, vertical = height / g.height;
+      const ratio = Math.max(minimumWidth / g.width, minimumHeight / g.height,
+        Math.abs(horizontal - 1) >= Math.abs(vertical - 1) ? horizontal : vertical);
+      return { ...g, width: g.width * ratio, height: g.height * ratio,
+        x: g.x + (handle.includes("w") ? g.width * (1 - ratio) : 0),
+        y: g.y + (handle.includes("n") ? g.height * (1 - ratio) : 0) };
+    }
+    return { ...g, x: left, y: top, width, height };
   }
   private paintDrag(): void {
     const drag = this.drag; if (!drag) return;
@@ -473,7 +503,7 @@ export class PresentationV3Editor {
     for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original, id), units = Number(element.dataset.presentationCoordinateScale ?? 1); element.style.left = g.x * units + "pt"; element.style.top = g.y * units + "pt"; element.style.width = g.width * units + "pt"; element.style.height = g.height * units + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
   }
   private pointerUp(event: PointerEvent): void {
-    const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
+    const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.proportional = event.shiftKey; drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
     if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0;
     if (drag.kind === "marquee") { this.select(this.objects().filter(o => !o.inherited && o.geometry.x >= Math.min(drag.startX, drag.x) && o.geometry.y >= Math.min(drag.startY, drag.y) && o.geometry.x + o.geometry.width <= Math.max(drag.startX, drag.x) && o.geometry.y + o.geometry.height <= Math.max(drag.startY, drag.y)).map(o => o.node.nodeId)); this.stage.holdRendering(false); return; }
     if (Math.abs(drag.x - drag.startX) + Math.abs(drag.y - drag.startY) < .1) { this.stage.holdRendering(false); return; }

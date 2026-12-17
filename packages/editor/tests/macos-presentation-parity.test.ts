@@ -200,6 +200,39 @@ it("starts a real caret after a generated bullet and keeps the first text edit u
   } finally { await close(); }
 });
 
+it("selects the enclosing group before its member and fixes the opposite corner during Shift resize", async () => {
+  await fixture("05-groups", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const group = page.locator('.presentation-v3-slide [data-presentation-object="group"]').first();
+    const member = group.locator('[data-presentation-object="text"]').first();
+    await member.click();
+    expect(await page.evaluate("e.selectedNodeIds")).toEqual([await group.getAttribute("data-node-id")]);
+    const bounds = () => page.evaluate<Record<string, number>>(`e.getState().selectedObjects[0]`);
+    const before = await bounds();
+    const grip = (await page.locator('[data-presentation-handle="nw"]').boundingBox())!;
+    await page.keyboard.down("Shift");
+    try {
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(grip.x - 40, grip.y - 3, { steps: 4 });
+      await page.mouse.up();
+    } finally { await page.keyboard.up("Shift"); }
+    await page.evaluate("e.idle()");
+    const resized = await bounds();
+    expect(resized.width!).toBeGreaterThan(before.width!);
+    expect(resized.width! / resized.height!).toBeCloseTo(before.width! / before.height!, 5);
+    expect(resized.x! + resized.width!).toBeCloseTo(before.x! + before.width!, 5);
+    expect(resized.y! + resized.height!).toBeCloseTo(before.y! + before.height!, 5);
+    await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    expect(await bounds()).toEqual(before);
+    await member.click();
+    expect(await page.evaluate("e.selectedNodeIds")).toEqual([await member.getAttribute("data-node-id")]);
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
 it("MAC-PPT-SHOW skips hidden slides unless explicitly started there and restores focus and the editing slide", async () => {
   await fixture("13-multi-slide", () => {});
   try {
