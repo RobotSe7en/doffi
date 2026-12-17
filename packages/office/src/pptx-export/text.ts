@@ -137,8 +137,15 @@ export class PresentationTextWriter {
                     visit(nested, local, nextLink);
             };
             nodes.forEach(child => visit(child));
-            const end = p.attrs["data-office-end-style"], endOwn = end ? this.ctx.styles.css.specifiedClass(end) : {}, endCss = end ? this.ctx.styles.css.classStyle(end, computed) : computed;
-            result += "<a:endParaRPr" + runProperties(endCss, endOwn, endOwn) + "</a:endParaRPr></a:p>";
+            // Even an empty endParaRPr changes PowerPoint's line-box metrics.
+            // Keep an authored paragraph mark, never synthesize one.
+            const end = p.attrs["data-office-end-style"];
+            if (end) {
+                const endOwn = this.ctx.styles.css.specifiedClass(end);
+                const endCss = this.ctx.styles.css.classStyle(end, computed);
+                result += "<a:endParaRPr" + runProperties(endCss, endOwn, endOwn) + "</a:endParaRPr>";
+            }
+            result += "</a:p>";
             paragraphs.push({ node: p, start: offset, text: plain });
             strings.push(plain);
             offset += plain.length + 1;

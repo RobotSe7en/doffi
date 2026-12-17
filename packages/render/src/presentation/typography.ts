@@ -102,7 +102,10 @@ export class PresentationTypography {
     let deltaEm = 0;
     if (anchor === "t") {
       const cssBaseline = 0.5 * L + 0.5 * (asc - desc);
-      const targetBaseline = Math.max(0.75 * L, 0.75 * (asc + desc), 1.2 - desc);
+      // With positive leading the CSS line already contains the whole font.
+      // Reserving a second descender pushes compact East Asian faces down.
+      const floor = L >= asc + desc ? cssBaseline : 1.2 - desc;
+      const targetBaseline = Math.max(0.75 * L, 0.75 * (asc + desc), floor);
       deltaEm = targetBaseline - cssBaseline;
     } else {
       const halfLeading = (L - (asc + desc)) / 2;

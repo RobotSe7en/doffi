@@ -23,6 +23,44 @@ async function fixture(name: string, change: (parts: Record<string, Uint8Array>)
 }
 async function close(): Promise<void> { await browser.page.evaluate(`(async()=>{await e.dispose();await s.dispose()})()`); }
 
+it("uses the deck's text-box level, native insets and literal run spacing through editing and print", async () => {
+  await fixture("01-rich-text", parts => {
+    const deck = "ppt/presentation.xml", slide = "ppt/slides/slide1.xml";
+    const defaults = '<p:defaultTextStyle><a:lvl2pPr><a:defRPr sz="1800"><a:ea typeface="Noto Serif CJK SC"/></a:defRPr></a:lvl2pPr></p:defaultTextStyle>';
+    parts[deck] = strToU8(strFromU8(parts[deck]!).replace("</p:presentation>", defaults + "</p:presentation>"));
+    const body = '<p:txBody><a:bodyPr wrap="none" rIns="0"/><a:lstStyle/><a:p><a:pPr lvl="1"/><a:r><a:t>   文   字</a:t></a:r></a:p></p:txBody>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<p:txBody>[\s\S]*?<\/p:txBody>/, body));
+  });
+  try {
+    const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
+      const id = s.getSlide(s.loadedChunkIds[0]).objects.find(o => o.kind === "text").nodeId;
+      const read = root => {
+        const box = root.querySelector('[data-presentation-text-object="'+id+'"]'), css = getComputedStyle(box);
+        const content = box.querySelector("p"), run = content.querySelector('[data-office-script="east-asia"]');
+        const spaces = content.querySelector('[data-office-script]').firstChild;
+        const range = document.createRange();
+        range.setStart(spaces, 0); range.setEnd(spaces, 3);
+        return { text: content.textContent, family: getComputedStyle(run).getPropertyValue("--office-font-east-asia"),
+          size: getComputedStyle(run).fontSize, whiteSpace: getComputedStyle(spaces.parentElement).whiteSpace,
+          width: range.getBoundingClientRect().width, insets: [css.paddingTop, css.paddingRight, css.paddingBottom, css.paddingLeft] };
+      };
+      const before = read(e.stage.slide);
+      e.setMode("edit"); await e.idle(); await e.beginTextEdit(id);
+      const editing = read(e.stage.slide); await e.finishTextEdit();
+      const print = await presentationV3.renderPresentationV3Print(s), printed = read(print.pages[0]);
+      print.dispose();
+      return { before, editing, printed, errors, mutated: s.canUndo };
+    })()`);
+    expect(result.errors).toEqual([]);
+    expect(result.mutated).toBe(false);
+    for (const surface of [result.before, result.editing, result.printed]) {
+      expect(surface).toMatchObject({ text: "   文   字", family: expect.stringContaining("Noto Serif CJK SC"),
+        size: "24px", whiteSpace: "pre", insets: ["4.8px", "0px", "4.8px", "9.6px"] });
+      expect(surface.width).toBeGreaterThan(0);
+    }
+  } finally { await close(); }
+});
+
 it("MAC-PPT-STRUT keeps 10pt runs below inherited 36pt paragraph struts in preview, editing, undo and print", async () => {
   await fixture("01-rich-text", parts => {
     const key = "ppt/slides/slide1.xml", xml = strFromU8(parts[key]!);
@@ -107,6 +145,153 @@ it("MAC-PPT-TINY keeps subpixel native group text, images and zero-height rules 
     await browser.page.evaluate(`(async()=>{await s.undo();await s.undo();await e.idle()})()`);
     expect(await browser.page.evaluate(`s.getSlide(s.loadedChunkIds[0]).nodes.get(tiny.id).attributes`)).toEqual(await browser.page.evaluate(`tiny.attrs`));
     expect(await browser.page.evaluate(`errors`)).toEqual([]);
+  } finally { await close(); }
+});
+
+it("keeps the clicked table cell as the target for both double-click and Enter", async () => {
+  await fixture("08-table-merges", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
+    const original = await cells.allTextContents();
+    for (const [index, gesture] of [[1, "double-click"], [2, "enter"]] as const) {
+      const cell = cells.nth(index);
+      if (gesture === "double-click") await cell.dblclick();
+      else { await cell.click(); await page.keyboard.press("Enter"); }
+      await page.evaluate("e.idle()");
+      expect(await cell.getAttribute("contenteditable")).toBe("true");
+      await page.keyboard.insertText("编辑");
+      await page.evaluate("e.idle()");
+      expect(await cell.textContent()).toContain("编辑");
+      await page.keyboard.press("Escape");
+      await page.evaluate("e.idle()");
+      expect(await cell.textContent()).toContain("编辑");
+      expect(await cells.nth(0).textContent()).toBe(original[0]);
+      await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+      expect(await cells.allTextContents()).toEqual(original);
+    }
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
+it("starts a real caret after a generated bullet and keeps the first text edit undoable", async () => {
+  await fixture("01-rich-text", parts => {
+    const slide = "ppt/slides/slide1.xml";
+    const paragraph = '<a:p><a:pPr marL="300000" indent="-300000"><a:buChar char="▪"/></a:pPr><a:r><a:t>条目</a:t></a:r></a:p>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<a:p>[\s\S]*<\/a:p>/, paragraph.repeat(2)));
+  });
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const item = page.locator(".presentation-v3-slide p[data-office-bullet]").first();
+    await item.dblclick();
+    await page.keyboard.insertText("新增");
+    await page.evaluate("e.idle()");
+    expect(await item.textContent()).toContain("新增");
+    await page.keyboard.press("Escape");
+    await page.evaluate("e.idle()");
+    const source = "s.getSlide(s.loadedChunkIds[0]).nodes.get(e.selectedNodeIds[0]).text";
+    expect(await page.evaluate(source)).toBe("新增条目条目");
+    await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    expect(await page.evaluate(source)).toBe("条目条目");
+    expect(await item.textContent()).toBe("▪条目");
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
+it("selects the enclosing group before its member and fixes the opposite corner during Shift resize", async () => {
+  await fixture("05-groups", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const group = page.locator('.presentation-v3-slide [data-presentation-object="group"]').first();
+    const member = group.locator('[data-presentation-object="text"]').first();
+    await member.click();
+    expect(await page.evaluate("e.selectedNodeIds")).toEqual([await group.getAttribute("data-node-id")]);
+    const bounds = () => page.evaluate<Record<string, number>>(`e.getState().selectedObjects[0]`);
+    const before = await bounds();
+    const grip = (await page.locator('[data-presentation-handle="nw"]').boundingBox())!;
+    await page.keyboard.down("Shift");
+    try {
+      await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+      await page.mouse.down();
+      await page.mouse.move(grip.x - 40, grip.y - 3, { steps: 4 });
+      await page.mouse.up();
+    } finally { await page.keyboard.up("Shift"); }
+    await page.evaluate("e.idle()");
+    const resized = await bounds();
+    expect(resized.width!).toBeGreaterThan(before.width!);
+    expect(resized.width! / resized.height!).toBeCloseTo(before.width! / before.height!, 5);
+    expect(resized.x! + resized.width!).toBeCloseTo(before.x! + before.width!, 5);
+    expect(resized.y! + resized.height!).toBeCloseTo(before.y! + before.height!, 5);
+    await page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    expect(await bounds()).toEqual(before);
+    await member.click();
+    expect(await page.evaluate("e.selectedNodeIds")).toEqual([await member.getAttribute("data-node-id")]);
+    expect(await page.evaluate("errors")).toEqual([]);
+  } finally { await close(); }
+});
+
+it("retains table dimensions through row insertion, divider drags, rectangular paste and undo", async () => {
+  await fixture("01-rich-text", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{
+      e.setMode("edit");await e.idle();
+      window.tableId=await s.insertTable(e.stage.activeChunkId,3,3,{x:40,y:50,width:360,height:180});
+      e.select([tableId]); await e.idle();
+    })()`);
+    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
+    const rows = page.locator(".presentation-v3-slide tr");
+    const undo = () => page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
+    const resize = async (row: boolean) => {
+      const r = (await cells.first().boundingBox())!;
+      const x = row ? r.x + r.width / 2 : r.x + r.width - 1, y = row ? r.y + r.height - 1 : r.y + r.height / 2;
+      await page.mouse.move(x, y); await page.mouse.down();
+      await page.mouse.move(x + (row ? 0 : 16), y + (row ? 16 : 0), { steps: 4 });
+      await page.mouse.up(); await page.evaluate("e.idle()");
+    };
+    const size = () => page.evaluate<number[]>(`[...e.stage.objectElement(tableId).querySelectorAll("tr, col")].map(node=>{
+      const rect=node.getBoundingClientRect();return node.tagName==="TR" ? rect.height : rect.width;
+    })`);
+    const original = await size();
+    await resize(false);
+    let next = await size();
+    expect(next[0]! - original[0]!).toBeCloseTo(16, 0);
+    expect(next[1]! - original[1]!).toBeCloseTo(-16, 0);
+    await undo(); expect(await size()).toEqual(original);
+    await resize(true);
+    next = await size();
+    expect(next[3]! - original[3]!).toBeCloseTo(16, 0);
+    await cells.first().click();
+    await page.evaluate(`(async()=>{await e.insertTableRow();await e.idle()})()`);
+    expect(await rows.count()).toBe(4);
+    expect((await size())[4]!).toBeCloseTo(next[3]!, 0);
+    await cells.nth(4).click();
+    expect(await page.evaluate("e.getState().activeTableCell.row")).toBe(1);
+    await page.evaluate(`(async()=>{await e.deleteTableRow();await e.idle()})()`);
+    expect(await size()).toEqual(next);
+    const start = (await cells.first().boundingBox())!, end = (await cells.nth(4).boundingBox())!;
+    await page.mouse.move(start.x + 12, start.y + 12); await page.mouse.down();
+    await page.mouse.move(end.x + 12, end.y + 12, { steps: 5 }); await page.mouse.up();
+    expect(await page.locator('[data-presentation-decoration="table-cell"]').count()).toBe(4);
+    const clipboard = (action: string, value = "") => page.evaluate(`(async()=>{
+      const data=new DataTransfer();data.setData("text/plain",${JSON.stringify(value)});
+      e.element.dispatchEvent(new ClipboardEvent("${action}",{clipboardData:data,bubbles:true,cancelable:true}));
+      await e.idle();return data.getData("text/plain");
+    })()`);
+    const text = "甲\t乙\n丙\t丁";
+    await clipboard("paste", text);
+    expect(await cells.allTextContents()).toEqual(["甲", "乙", "", "丙", "丁", "", "", "", ""]);
+    expect(await clipboard("copy")).toBe(text);
+    await undo(); expect(await cells.allTextContents()).toEqual(Array(9).fill(""));
+    await cells.nth(1).click();
+    await cells.nth(5).click({ modifiers: ["Shift"] });
+    await clipboard("paste", "同");
+    expect(await cells.allTextContents()).toEqual(["", "同", "同", "", "同", "同", "", "", ""]);
+    await undo(); expect(await cells.allTextContents()).toEqual(Array(9).fill(""));
+    expect(await page.evaluate("errors")).toEqual([]);
   } finally { await close(); }
 });
 
@@ -225,7 +410,7 @@ it("applies the V1 top/bottom line trim, Latin/CJK fallback and synthetic bold t
     // Shape 1: anchor="t" with 150% proportional leading (shifts downward relative to CSS half-leading)
     '<p:sp><p:nvSpPr><p:cNvPr id="101" name="Top150"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="457200"/><a:ext cx="4572000" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="150000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="2400"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>一点五倍行距</a:t></a:r></a:p></p:txBody></p:sp>',
     // Shape 2: anchor="b" with 90% proportional leading (shifts upward to cancel negative half-leading overhang)
-    '<p:sp><p:nvSpPr><p:cNvPr id="102" name="Bot90"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1828800"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="b" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="3200" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>紧行距底对齐</a:t></a:r></a:p></p:txBody></p:sp>',
+    '<p:sp><p:nvSpPr><p:cNvPr id="102" name="Bot90"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="1828800"/><a:ext cx="4572000" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="b" tIns="0" bIns="0"/><a:lstStyle/><a:p><a:pPr><a:lnSpc><a:spcPct val="90000"/></a:lnSpc></a:pPr><a:r><a:rPr sz="3200" b="1"><a:latin typeface="Microsoft YaHei"/><a:ea typeface="Microsoft YaHei"/></a:rPr><a:t>紧行距底对齐</a:t></a:r><a:r><a:rPr sz="3200" b="1"><a:ea typeface="宋体"/></a:rPr><a:t>别名</a:t></a:r></a:p></p:txBody></p:sp>',
     // Shape 3: uninstalled font pure ASCII vs mixed CJK+ASCII runs, plus bold single-weight SimSun vs dual-weight Microsoft YaHei
     '<p:sp><p:nvSpPr><p:cNvPr id="103" name="Fonts"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="457200" y="2971800"/><a:ext cx="6858000" cy="1828800"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr anchor="t"/><a:lstStyle/>' +
       '<a:p><a:r><a:rPr sz="2400"><a:latin typeface="Missing Custom Display 999"/><a:ea typeface="Missing Custom Display 999"/></a:rPr><a:t>2026</a:t></a:r></a:p>' +
@@ -263,6 +448,7 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
     for (const state of [r.before, r.editing, r.print]) {
       expect(parseFloat(state[0].margin)).toBeGreaterThan(0);
       expect(parseFloat(state[1].margin)).toBeLessThan(0);
+      expect(state[1].spans.at(-1)).toEqual(["别名", "SimSun, 宋体", "true", expect.stringContaining("rgb")]);
       const spans = state[2].spans;
       expect(spans[0][1]).toContain(state === r.editing ? "Microsoft YaHei" : "Calibri");
       expect(spans.at(-3)[1]).toContain("Microsoft YaHei");
@@ -336,5 +522,27 @@ it("uses native slide 2 chart title, legend and value-axis font sizes in preview
       for (const label of ["交付", "9", "第一季度"]) expect(Number(sizes.get(label))).toBeCloseTo(10, 3);
       expect(state.errors).toEqual([]);
     }
+  } finally { await close(); }
+});
+
+it("returns focus to the slide on Escape so an immediate undo and redo apply to the just-closed text edit", async () => {
+  await fixture("01-rich-text", () => {});
+  const page = browser.page;
+  try {
+    await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
+    const title = page.locator(".presentation-v3-slide .presentation-v3-text").first();
+    const original = await title.textContent();
+    await title.dblclick();
+    await page.keyboard.insertText("附加");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Meta+z");
+    await page.evaluate("e.idle()");
+    expect(await page.evaluate("document.activeElement === e.element")).toBe(true);
+    expect(await page.evaluate("e.getState().textEditing")).toBeNull();
+    expect(await title.textContent()).toEqual(original);
+    await page.keyboard.press("Meta+Shift+z");
+    await page.evaluate("e.idle()");
+    expect(await title.textContent()).toContain("附加");
+    expect(await page.evaluate("errors")).toEqual([]);
   } finally { await close(); }
 });

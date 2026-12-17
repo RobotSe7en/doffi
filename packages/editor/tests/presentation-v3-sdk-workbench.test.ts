@@ -880,3 +880,91 @@ it.each([0, 7])("keeps physical slide navigation with a displayed starting numbe
   expect(result).toMatchObject({ value: String(first), physical: "幻灯片 1", width: 140, focused: true, failures: [] });
   expect(result.summary).toContain("幻灯片 " + first + " / " + first + " .. ");
 });
+
+it("reorders a non-current thumbnail by dragging to the lower half, preserving slide identity and one-step undo", async () => {
+  const page = harness.page;
+  await page.evaluate(`(async()=>{
+    window.dragDeck=await window.createPresentationWorkbench();
+    const {session, instance}=dragDeck;
+    for (let i=0;i<3;i++) await session.addSlide();
+    await instance.settled();
+  })()`);
+  try {
+    const order = () => page.evaluate<string[]>("dragDeck.session.getSlides().map(s=>s.chunkId)");
+    const before = await order();
+    const item = (id: string) => page.locator('.wb-ppt-thumbnails button[data-slide-chunk-id="' + id + '"]');
+    const target = item(before[3]!);
+    await target.waitFor();
+    const bounds = (await target.boundingBox())!;
+    await item(before[1]!).dragTo(target, { targetPosition: { x: 10, y: bounds.height * .8 } });
+    await page.evaluate("dragDeck.instance.settled()");
+    expect(await order()).toEqual([before[0], before[2], before[3], before[1]]);
+    expect(await page.evaluate("dragDeck.instance.editor.stage.activeChunkId")).toBe(before[1]);
+    await page.evaluate(`(async()=>{
+      await dragDeck.instance.executeCommand("undo");await dragDeck.instance.settled();
+    })()`);
+    expect(await order()).toEqual(before);
+    await page.evaluate("dragDeck.instance.setMode('readonly')");
+    expect(await item(before[1]!).getAttribute("draggable")).toBe("false");
+    expect(await page.evaluate("dragDeck.failures")).toEqual([]);
+  } finally {
+    await page.evaluate(`(async()=>{await dragDeck.instance.dispose();await dragDeck.session.dispose()})()`);
+  }
+});
+
+it("crops and replaces a picture without changing its identity or resetting the crop, including PPTX output", async () => {
+  const page = harness.page;
+  const source = await page.evaluate<Record<string, any>>(`(async()=>{
+    window.photo=await window.createPresentationWorkbench();
+    const e=photo.instance.editor, canvas=document.createElement("canvas");
+    canvas.width=30;canvas.height=20;
+    const file=new File([await new Promise(resolve=>canvas.toBlob(resolve))],"original.png",{type:"image/png"});
+    const id=await e.insertImageFile(file);
+    await e.idle();
+    photo.instance.setTab("object-format");
+    window.pictureState=()=>{const node=e.stage.objectElement(id),img=node.querySelector("img");
+      return {id:node.dataset.nodeId,sha:img.dataset.assetSha256,width:Number(node.dataset.officeWidth),
+        right:Number(node.dataset.officeCropRight??0),sourceWidth:img.getBoundingClientRect().width/e.stage.scale}};
+    return pictureState();
+  })()`);
+  try {
+    const state = () => page.evaluate<Record<string, any>>("pictureState()");
+    const settle = () => page.evaluate("photo.instance.settled()");
+    await page.getByRole("button", { name: "裁剪", exact: true }).click();
+    const grip = (await page.locator('[data-presentation-crop="e"]').boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 22, grip.y + grip.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await settle();
+    const crop = await state();
+    expect(crop.id).toBe(source.id);
+    expect(crop.width).toBeLessThan(source.width);
+    expect(crop.right).toBeCloseTo(1 - crop.width / source.width, 5);
+    expect(crop.sourceWidth).toBeCloseTo(source.sourceWidth, 0);
+    await page.keyboard.press("Escape");
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "更改图片", exact: true }).click();
+    const images = new Map(readDocumentZip(await readFile(new URL("../../../examples/pptx/07-images.pptx", import.meta.url))));
+    const bytes = Buffer.from(images.get("ppt/media/sample.png")!);
+    await (await chooser).setFiles({ name: "replacement.png", mimeType: "image/png", buffer: bytes });
+    await settle();
+    const changed = await state();
+    expect(changed.sha).not.toBe(source.sha);
+    expect(changed).toMatchObject({ id: source.id, width: crop.width, right: crop.right });
+    const output = await page.evaluate<number[]>(`(async()=>{
+      await photo.session.flush();
+      return Array.from((await presentationWorkbenchOffice.exportChunkedPackageToPptx(photo.store)).bytes);
+    })()`);
+    const parts = new Map(readDocumentZip(Uint8Array.from(output), { container: "opc" }));
+    expect([...parts.values()].some(data => bytes.equals(data))).toBe(true);
+    expect(new TextDecoder().decode(parts.get("ppt/slides/slide1.xml"))).toContain('r="' + Math.round(crop.right * 100000) + '"');
+    await page.evaluate("photo.instance.executeCommand('undo')"); await settle();
+    expect(await state()).toEqual(crop);
+    await page.evaluate("photo.instance.executeCommand('undo')"); await settle();
+    expect(await state()).toEqual(source);
+    expect(await page.evaluate("photo.failures")).toEqual([]);
+  } finally {
+    await page.evaluate(`(async()=>{await photo.instance.dispose();await photo.session.dispose()})()`);
+  }
+});

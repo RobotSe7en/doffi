@@ -165,7 +165,14 @@ export function exportPptxParts(document: ContentDocumentModel, options: PptxExp
     main.add("<p:sldIdLst>");
     for (const slide of slides)
         main.add(empty("p:sldId", { id: slide.nativeSlideId!, "r:id": ctx.opc.relate(mainPart, "slide", relativePart(mainPart, slide.part)) }));
-    main.add("</p:sldIdLst>" + empty("p:sldSz", { cx: emu(ctx.p.size.width, 914400, 51206400), cy: emu(ctx.p.size.height, 914400, 51206400) }) + empty("p:notesSz", { cx: emu((ctx.p.notesSize ?? ctx.p.size).width, 1), cy: emu((ctx.p.notesSize ?? ctx.p.size).height, 1) }) + "</p:presentation>");
+    main.add("</p:sldIdLst>" + empty("p:sldSz", { cx: emu(ctx.p.size.width, 914400, 51206400), cy: emu(ctx.p.size.height, 914400, 51206400) }) + empty("p:notesSz", { cx: emu((ctx.p.notesSize ?? ctx.p.size).width, 1), cy: emu((ctx.p.notesSize ?? ctx.p.size).height, 1) }));
+    // Free text boxes use the deck defaults, not a master's otherStyle.
+    // Preserve the imported level definitions without baking fonts into runs.
+    const defaultStyle = "presentation-default";
+    if ([defaultStyle, ...Array.from({ length: 9 }, (_, level) => defaultStyle + "-level-" + level)]
+        .some(name => ctx.styles.css.classKeys(name).length))
+        main.add(textStyle(ctx, masters[0]!, defaultStyle, "p:defaultTextStyle"));
+    main.add("</p:presentation>");
     main.finish();
     writeThemes(ctx, copies);
     const core = ctx.opc.part("docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");

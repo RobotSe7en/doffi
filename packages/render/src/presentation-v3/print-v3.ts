@@ -59,13 +59,14 @@ export async function renderPresentationV3Print(session: PresentationKernelSessi
       page.className = "presentation-v3-slide"; page.dataset.officeKind = "slide"; page.dataset.nodeId = descriptor.rootNodeId; page.dataset.slideChunkId = descriptor.chunkId; page.dataset.pageId = pageId;
       root.append(page);
       const pending: Promise<void>[] = []; let mediaError: unknown;
-      paintPresentationV3Slide(page, scene, { assets: styles.presentation.assets, media, generation, includeComments: false, svgPrefix: pageId + "-",
+      const finishTextLayout = paintPresentationV3Slide(page, scene, { assets: styles.presentation.assets, media, generation, includeComments: false, svgPrefix: pageId + "-",
         observeMedia: work => { pending.push(work.then(() => {}, error => { mediaError ??= error; })); } });
+      fonts.push(...resolvePreviewFontsInScope(document, page, "[data-office-font-role]", probes));
+      finishTextLayout();
       const nodes = page.querySelectorAll("*").length + 1; totalNodes += nodes;
       if (nodes > limits.maxNodes || totalNodes > limits.maxPrintNodes) throw new DocumentError("ResourceLimitExceeded", "Presentation print exceeds its DOM node budget.");
       await Promise.all(pending); if (mediaError !== undefined) throw mediaError;
       await Promise.all([...page.querySelectorAll<HTMLImageElement>("img[src]")].map(image => image.decode()));
-      fonts.push(...resolvePreviewFontsInScope(document, page, "[data-office-font-role]", probes));
       const rect = { x: 0, y: top, width: scene.width, height: scene.height };
       top += scene.height;
       slides.push({ number: scene.slideNumber ?? index + 1, slideId: descriptor.slideId, rootNodeId: descriptor.rootNodeId, index, hidden: descriptor.slide.hidden ?? false, rect });

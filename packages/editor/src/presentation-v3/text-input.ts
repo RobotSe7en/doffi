@@ -4,7 +4,7 @@ import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/co
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
 import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
 import type { PresentationV3TextFormatState } from "./state.js";
-export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
+export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onEscape?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
 const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
@@ -75,7 +75,12 @@ export class PresentationV3TextInput {
     const keydown = (event: KeyboardEvent): void => {
       event.stopPropagation(); if (this.composing || event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; }
-      if (event.key === "Escape") { event.preventDefault(); void this.finish(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (this.options.onEscape) this.options.onEscape();
+        else void this.finish();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); this.typingFormat = {}; this.select({ from: 0, to: contentText(this.element).length }); this.options.onSelectionChange?.(); return; }
       if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.toggleFormat(field).catch(error => this.options.onError?.(error)); }
       if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void this.editParagraph(false).catch(error => this.options.onError?.(error)); }
@@ -130,6 +135,11 @@ export class PresentationV3TextInput {
     const root = element.getRootNode();
     if (root !== element.ownerDocument) { root.addEventListener("selectionchange", selectionChanged); this.off.push(() => root.removeEventListener("selectionchange", selectionChanged)); }
     element.focus();
+    // A non-editable list marker can leave the editing host focused without
+    // a DOM range. In that state the browser drops typed characters.
+    const selection = this.nativeSelection();
+    if (!selection?.rangeCount || !element.contains(selection.anchorNode))
+      this.select({ from: 0, to: 0 }, 0);
   }
   private listen<T extends keyof HTMLElementEventMap>(name: T, listener: (event: HTMLElementEventMap[T]) => void): void { this.element.addEventListener(name, listener as EventListener); this.off.push(() => this.element.removeEventListener(name, listener as EventListener)); }
   private node(): SlideNodeView { const node = this.session.getSlide(this.target.chunkId)?.nodes.get(this.target.nodeId); if (!node) throw new DocumentError("RevisionConflict", "The editing text node was removed."); return node; }

@@ -87,6 +87,7 @@ describe("macOS PowerPoint parity through the current v3 Kernel and codec", () =
           expect(attr(child(backgrounds[index - 1001], "schemeClr", A), "val", "")).toBe("phClr");
           const shape = elements(child(content, "spTree", P)!, "sp", P).at(-1);
           const refs = child(shape, "style", P);
+          expect(attr(child(refs, "fontRef", A), "idx", "")).toBe("minor");
           const ref = (name: string) => Number(attr(child(refs, name, A), "idx", ""));
           expect([ref("lnRef"), ref("fillRef"), ref("effectRef")], surface).toEqual([offset + 1, offset + 1, 0]);
           expect(attr(list("lnStyleLst")[ref("lnRef") - 1], "w", "")).toBe("25400");
@@ -95,6 +96,35 @@ describe("macOS PowerPoint parity through the current v3 Kernel and codec", () =
       }
     }
   });
+  it("retains the deck's paragraph-level fonts without inventing end runs on re-export", async () => {
+    const parts = unzipSync(await original());
+    const deck = "ppt/presentation.xml", slide = "ppt/slides/slide1.xml";
+    const level = (n: number, face: string) =>
+      `<a:lvl${n}pPr><a:defRPr><a:ea typeface="${face}"/></a:defRPr></a:lvl${n}pPr>`;
+    parts[deck] = strToU8(strFromU8(parts[deck]!).replace("</p:presentation>",
+      "<p:defaultTextStyle>" + level(1, "Noto Serif CJK SC") + level(2, "Noto Sans CJK SC") +
+      "</p:defaultTextStyle></p:presentation>"));
+    const heading = '<a:p><a:r><a:rPr sz="2100" b="1"/><a:t>无显式段落标记</a:t></a:r></a:p>';
+    const body = '<a:p><a:pPr lvl="1"/><a:r><a:t>正文</a:t></a:r><a:endParaRPr sz="1400"/></a:p>';
+    parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<a:p>[\s\S]*<\/a:p>/, heading + body));
+    let bytes: Uint8Array = zipSync(parts);
+    for (let pass = 0; pass < 2; pass++) {
+      const store = empty();
+      await importPptxToChunkedPackage(bytes, store, { documentId: "mac-ppt" });
+      bytes = (await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes;
+      const output = unzipSync(bytes);
+      const read = (part: string) => xml(output[part]!, part, DEFAULT_DOCUMENT_READ_LIMITS, { nodes: 0 });
+      const defaults = child(read(deck), "defaultTextStyle", P);
+      const face = (n: number) => attr(child(child(child(defaults, "lvl" + n + "pPr", A), "defRPr", A), "ea", A), "typeface", "");
+      expect([face(1), face(2)]).toEqual(["Noto Serif CJK SC", "Noto Sans CJK SC"]);
+      const tree = child(child(read(slide), "cSld", P), "spTree", P);
+      const paragraphs = elements(child(child(tree, "sp", P), "txBody", P), "p", A);
+      expect(paragraphs).toHaveLength(2);
+      expect(child(paragraphs[0], "endParaRPr", A)).toBeUndefined();
+      expect(attr(child(paragraphs[1], "endParaRPr", A), "sz", "")).toBe("1400");
+    }
+  });
+
   it.each([0, 7, 9999])("MAC-PPT-NUM preserves firstSlideNum=%i across live editing, undo and two native reopens", async first => {
     const parts = unzipSync(await original());
     parts["ppt/presentation.xml"] = strToU8(strFromU8(parts["ppt/presentation.xml"]!).replace("<p:presentation ", `<p:presentation firstSlideNum="${first}" `));
@@ -184,4 +214,45 @@ it("retains PowerPoint's chart preset and rounded frame on strict reopen after n
       expect(charts).toContainEqual(expect.objectContaining({ nativeStyle: 2, roundedCorners: true }));
     } finally { await second.kernel.dispose(); }
   } finally { await first.kernel.dispose(); }
+});
+
+it("removes the former native EMF on image replacement and restores it on undo", async () => {
+  const parts = unzipSync(await readFile(new URL("../../../examples/pptx/07-images.pptx", import.meta.url)));
+  const png = parts["ppt/media/sample.png"]!;
+  delete parts["ppt/media/sample.png"];
+  // EMR_HEADER + one opaque 1 x 1 SRCCOPY stretch DIB + EMR_EOF.
+  const emf = new Uint8Array(88 + 124 + 20), data = new DataView(emf.buffer);
+  const set = (offset: number, ...values: number[]) => values.forEach((n, i) => data.setUint32(offset + 4 * i, n, true));
+  set(0, 1, 88, 0, 0, 1, 1);
+  set(40, 0x464d4520, 0x10000, emf.length, 3, 1);
+  set(88, 81, 124, 0, 0, 1, 1);
+  set(88 + 40, 1, 1, 80, 40, 120, 4, 0, 0xcc0020, 1, 1);
+  set(88 + 80, 40, 1, 1, 0x200001, 0, 4);
+  set(88 + 120, 0x00ff0000, 14, 20, 0, 16, 20);
+  parts["ppt/media/sample.emf"] = emf;
+  for (const name of ["[Content_Types].xml", "ppt/slides/_rels/slide1.xml.rels"])
+    parts[name] = strToU8(strFromU8(parts[name]!).replace("sample.png", "sample.emf").replace("image/png", "image/x-emf"));
+  const store = empty();
+  await importPptxToChunkedPackage(zipSync(parts), store, { documentId: "mac-ppt", mode: "compatible" });
+  const kernel = createPresentationKernelSession({ store, actorId: "picture", clientOptions: { inlineFallback: true } });
+  const save = async () => {
+    await kernel.flush();
+    return unzipSync((await exportChunkedPackageToPptx(store, { verifyReopen: true })).bytes);
+  };
+  await kernel.open();
+  try {
+    const chunkId = kernel.loadedChunkIds[0]!, view = kernel.getSlide(chunkId)!;
+    const nodeId = view.objects.find(object => object.kind === "image")!.nodeId;
+    await kernel.replaceImage({ chunkId, nodeId }, png, "image/png");
+    const changed = await save();
+    expect(Object.keys(changed).some(path => path.endsWith(".emf"))).toBe(false);
+    expect(Object.values(changed)).toContainEqual(png);
+    await kernel.undo();
+    const restored = await save();
+    expect(Object.values(restored)).toContainEqual(emf);
+    await kernel.redo();
+    const redone = await save();
+    expect(Object.keys(redone).some(path => path.endsWith(".emf"))).toBe(false);
+    expect(Object.values(redone)).toContainEqual(png);
+  } finally { await kernel.dispose(); }
 });

@@ -127,6 +127,61 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
         onError: r.report,
       });
     let previousIndex = -1;
+    let dragged: string | undefined;
+    let marker: HTMLButtonElement | undefined;
+    const clearDrop = (): void => {
+      if (marker) marker.style.removeProperty("box-shadow");
+      marker = undefined;
+    };
+    const dragEnd = (): void => { dragged = undefined; clearDrop(); };
+    const atSlide = (e: DragEvent) =>
+      (e.target as Element).closest<HTMLButtonElement>("button[data-slide-chunk-id]");
+    const dragStart = (e: DragEvent): void => {
+      const id = atSlide(e)?.dataset.slideChunkId;
+      if (!id || r.state?.mode !== "edit" || r.unavailable() || !e.dataTransfer) {
+        e.preventDefault();
+        return;
+      }
+      dragged = id;
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-doffi-slide", id);
+    };
+    const after = (e: DragEvent, item: HTMLButtonElement): boolean => {
+      const rect = item.getBoundingClientRect();
+      return e.clientY >= rect.top + rect.height / 2;
+    };
+    const dragOver = (e: DragEvent): void => {
+      const item = atSlide(e);
+      clearDrop();
+      if (!dragged || !item || r.state?.mode !== "edit") return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+      marker = item;
+      item.style.boxShadow = "0 " + (after(e, item) ? 4 : -4) + "px 0 -1px #c43e1c";
+    };
+    const drop = (e: DragEvent): void => {
+      const item = atSlide(e), source = dragged;
+      dragEnd();
+      if (!source || !item || source === item.dataset.slideChunkId || r.state?.mode !== "edit") return;
+      e.preventDefault();
+      const slides = r.editor.session.getSlides(), at = slides.findIndex(s => s.chunkId === item.dataset.slideChunkId);
+      const from = slides.findIndex(s => s.chunkId === source);
+      if (from < 0 || at < 0) return;
+      const position = at + (after(e, item) ? 1 : 0);
+      if (position === from || position === from + 1) return;
+      const before = slides[position]?.chunkId;
+      void r.run(async () => {
+        await flushNotes();
+        await r.editor.finishTextEdit();
+        await r.editor.session.reorderSlide(source, before);
+        await r.editor.showSlide(source);
+      }).catch(r.report);
+    };
+    strip.element.addEventListener("dragstart", dragStart);
+    strip.element.addEventListener("dragover", dragOver);
+    strip.element.addEventListener("dragleave", clearDrop);
+    strip.element.addEventListener("drop", drop);
+    strip.element.addEventListener("dragend", dragEnd);
     const decorate = (): void => {
       const state = r.state,
         active = state?.slides[state.activeSlideIndex]?.chunkId;
@@ -145,6 +200,7 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
       for (const item of strip.element.querySelectorAll<HTMLButtonElement>("[data-slide-chunk-id]")) {
         const entry = positions.get(item.dataset.slideChunkId!);
         if (!entry) continue;
+        item.draggable = state?.mode === "edit" && !state.presenting;
         const { slide, index } = entry;
         const caption = item.lastElementChild,
           title =
@@ -200,6 +256,12 @@ export function PresentationPanels({ runtime, children }: PresentationPanelsProp
       observer.disconnect();
       narrow.removeEventListener("change", resizeStrip);
       wide.removeEventListener("change", resizeStrip);
+      dragEnd();
+      strip.element.removeEventListener("dragstart", dragStart);
+      strip.element.removeEventListener("dragover", dragOver);
+      strip.element.removeEventListener("dragleave", clearDrop);
+      strip.element.removeEventListener("drop", drop);
+      strip.element.removeEventListener("dragend", dragEnd);
       strip.dispose();
       noteComposing.current = false;
     };

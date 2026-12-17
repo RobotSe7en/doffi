@@ -1,3 +1,4 @@
+import { pictureCrop } from "../../presentation-v3/picture.js";
 import { useRef, type ReactElement } from "react";
 import type {
   PresentationChart,
@@ -99,6 +100,10 @@ export function PresentationObjectTools({ runtime, view, nodeId, disabled }: Pro
   const cell = runtime.state?.activeTableCell,
     row = cell?.row ?? 0,
     column = cell?.column ?? 0;
+  const rowNode = cell?.tableNodeId === nodeId && view.nodes.get(cell.cellNodeId)?.parentId;
+  const rowStyle = rowNode ? view.nodes.get(rowNode)?.attributes.style : undefined;
+  const rowHeight = Number(/(?:^|;)\s*height:\s*([\d.]+)pt/.exec(rowStyle ?? "")?.[1] ?? 36);
+  const picture = object.kind === "image" ? pictureCrop(view.nodes.get(nodeId)!) : undefined;
   const chart =
     object.kind === "chart"
       ? (view.records.charts as unknown as PresentationChart[]).find((c) => c.chartId === object.chartId)
@@ -172,13 +177,13 @@ export function PresentationObjectTools({ runtime, view, nodeId, disabled }: Pro
           {action("解绑两端", () => session.unbindConnector(target, "both"))}
         </details>
       )}
-      {object.kind === "image" && (
-        <details>
+      {picture && (
+        <details key={[picture.left, picture.top, picture.right, picture.bottom].join(",")}>
           <summary>裁剪与相对缩放</summary>
-          {number("left", "左裁剪 (%)", 0, 0, 99)}
-          {number("top", "上裁剪 (%)", 0, 0, 99)}
-          {number("right", "右裁剪 (%)", 0, 0, 99)}
-          {number("bottom", "下裁剪 (%)", 0, 0, 99)}
+          {number("left", "左裁剪 (%)", picture.left * 100, 0, 99)}
+          {number("top", "上裁剪 (%)", picture.top * 100, 0, 99)}
+          {number("right", "右裁剪 (%)", picture.right * 100, 0, 99)}
+          {number("bottom", "下裁剪 (%)", picture.bottom * 100, 0, 99)}
           {number("sx", "宽度比例 (%)", 100, 1, 10000)}
           {number("sy", "高度比例 (%)", 100, 1, 10000)}
           {action("应用图片格式", () =>
@@ -275,7 +280,7 @@ export function PresentationObjectTools({ runtime, view, nodeId, disabled }: Pro
             第 {row + 1} 行，第 {column + 1} 列
           </p>
           {number("colWidth", "列宽 (pt)", object.grid[column]!, 1)}
-          {number("rowHeight", "行高 (pt)", 36, 1)}
+          {number("rowHeight", "行高 (pt)", rowHeight, 1)}
           {action("应用行列尺寸", () =>
             session.setTableCellProperties(target, row, column, {
               width: num("colWidth"),

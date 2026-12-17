@@ -617,6 +617,11 @@ export class PresentationKernelSession {
                 if (["flipH", "flipV"].includes(field) ? typeof value !== "boolean" : typeof value !== "number" || !Number.isFinite(value) || ["width", "height"].includes(field) && value <= 0)
                     fail("Invalid object geometry.");
                 tx.set(target.chunkId, target.nodeId, field, value);
+            } else if (field === "crop") {
+                const crop = paint.command(paint.appearance, { crop: value }).crop;
+                if (!crop || (node.properties.object as unknown as PresentationObject)?.kind !== "image" ||
+                    crop.left + crop.right >= 1 || crop.top + crop.bottom >= 1) fail("Invalid image crop.");
+                for (const [key, side] of Object.entries(crop!)) tx.set(target.chunkId, target.nodeId, "attr:data-office-crop-" + key, String(side));
             } else if (field === "fillColor" || field === "strokeColor") {
                 if (value !== null && (typeof value !== "string" || !isValidCssPropertyValue("color", value) || /[;{}!]|var\(/i.test(value))) fail("Invalid object color.");
                 const prefix = field === "fillColor" ? "--office-fill" : "--office-line";
@@ -1174,6 +1179,10 @@ export class PresentationKernelSession {
         }
         return { rows, grid, columns };
     }
+    private tableRowHeights(table: SlideNodeView, rows: readonly SlideNodeView[]): number[] {
+        const fallback = Number(table.properties.height ?? table.attributes["data-office-height"]) / rows.length;
+        return rows.map(row => Number(/(?:^|;)\s*height:\s*([\d.]+)pt/.exec(row.attributes.style ?? "")?.[1] ?? fallback));
+    }
     private createTableCell(tx: SlideTransaction, chunkId: string, rowId: string, position: string, text = ""): string {
         const cell = this.id("cell"), paragraph = this.id("cell-p");
         tx.create(chunkId, cell, rowId, position, "td");
@@ -1194,6 +1203,7 @@ export class PresentationKernelSession {
                 const row = this.id("row");
                 rowPosition = presentationPositionBetween(rowPosition);
                 tx.create(chunkId, row, body, rowPosition, "tr");
+                tx.set(chunkId, row, "attr:style", "height:" + geometry.height / rows + "pt");
                 let columnPosition: string | undefined;
                 for (let x = 0; x < columns; x++) {
                     columnPosition = presentationPositionBetween(columnPosition);
@@ -1203,12 +1213,19 @@ export class PresentationKernelSession {
             return id;
         }, options);
     }
-    setTableColumnWidths(target: PresentationNodeTarget, widths: readonly number[], options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const table = await this.target(target), object = table.properties.object as unknown as Extract<PresentationObject, {
-        kind: "table";
-    }>; if (object?.kind !== "table" || widths.length !== object.grid.length || widths.some(n => !Number.isFinite(n) || n <= 0))
-        fail("Invalid table column widths."); tx.set(target.chunkId, target.nodeId, "object", presentationValue({ ...object, grid: widths })); }, options); }
-    setTableRowHeight(target: PresentationNodeTarget, row: number, height: number, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const table = await this.target(target), source = this.tableGrid(table).rows[row] ?? fail("Unknown table row."); if (!Number.isFinite(height) || height <= 0)
-        fail("Invalid table row height."); tx.set(target.chunkId, source.nodeId, "attr:style", (source.attributes.style ?? "") + `;height:${height}pt`); }, options); }
+    setTableColumnWidths(target: PresentationNodeTarget, widths: readonly number[], options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const table = await this.target(target), object = table.properties.object as unknown as PresentationObject;
+            if (object?.kind !== "table" || widths.length !== object.grid.length || widths.some(n => !Number.isFinite(n) || n <= 0))
+                fail("Invalid table column widths.");
+            tx.set(target.chunkId, target.nodeId, "object", presentationValue({ ...object, grid: widths }));
+            tx.set(target.chunkId, target.nodeId, "width", widths.reduce((sum, width) => sum + width, 0));
+        }, options);
+    }
+    setTableRowHeight(target: PresentationNodeTarget, row: number, height: number, options?: KernelOpOptions): Promise<void> {
+        if (!Number.isFinite(height) || height <= 0) return Promise.reject(new DocumentError("InvalidOperation", "Invalid table row height."));
+        return this.setTableCellProperties(target, row, 0, { height }, options);
+    }
     insertTableRow(target: PresentationNodeTarget, at: number, options?: KernelOpOptions): Promise<void> {
         return this.edit(async (tx) => {
             const table = await this.target(target), layout = this.tableGrid(table);
@@ -1217,6 +1234,11 @@ export class PresentationKernelSession {
             const parent = layout.rows[0]?.parentId ?? fail("A table row parent is absent."), projection = this.loadedChunk(target.chunkId).projection, position = (id?: string): string | undefined => projection.nodes.find(n => n.nodeId === id)?.position;
             const row = this.id("row");
             tx.create(target.chunkId, row, parent, presentationPositionBetween(position(layout.rows[at - 1]?.nodeId), position(layout.rows[at]?.nodeId)), "tr");
+            // Explicit native row heights consume the whole frame. Giving
+            // the inserted row a real height avoids a zero-height hit target.
+            const heights = this.tableRowHeights(table, layout.rows), size = heights[Math.max(0, at - 1)]!;
+            tx.set(target.chunkId, row, "attr:style", "height:" + size + "pt");
+            tx.set(target.chunkId, table.nodeId, "height", heights.reduce((sum, value) => sum + value, size));
             let previous: string | undefined;
             const extended = new Set<string>();
             for (let col = 0; col < layout.columns; col++) {
@@ -1246,6 +1268,8 @@ export class PresentationKernelSession {
                         tx.move(target.chunkId, origin.node.nodeId, next.nodeId, presentationPositionBetween(siblings[index - 1]?.position, siblings[index]?.position));
                     }
                 }
+            const heights = this.tableRowHeights(table, layout.rows);
+            tx.set(target.chunkId, table.nodeId, "height", heights.reduce((sum, h, i) => i === at ? sum : sum + h, 0));
             tx.deleted(target.chunkId, row.nodeId, true);
         }, options);
     }
@@ -1259,6 +1283,7 @@ export class PresentationKernelSession {
             const widths = [...object.grid];
             widths.splice(at, 0, width);
             tx.set(target.chunkId, table.nodeId, "object", presentationValue({ ...object, grid: widths }));
+            tx.set(target.chunkId, table.nodeId, "width", widths.reduce((sum, value) => sum + value, 0));
             const extended = new Set<string>();
             for (const [y, row] of layout.rows.entries()) {
                 const previous = layout.grid[y]![at - 1];
@@ -1276,7 +1301,8 @@ export class PresentationKernelSession {
     deleteTableColumn(target: PresentationNodeTarget, at: number, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const table = await this.target(target), layout = this.tableGrid(table), object = table.properties.object as unknown as Extract<PresentationObject, {
         kind: "table";
     }>; if (!Number.isSafeInteger(at) || at < 0 || at >= layout.columns || layout.columns <= 1)
-        fail("Invalid table column deletion."); const widths = [...object.grid]; widths.splice(at, 1); tx.set(target.chunkId, table.nodeId, "object", presentationValue({ ...object, grid: widths })); const origins = new Set(layout.grid.map(row => row[at]!)); for (const origin of origins)
+        fail("Invalid table column deletion."); const widths = [...object.grid]; widths.splice(at, 1); tx.set(target.chunkId, table.nodeId, "object", presentationValue({ ...object, grid: widths }));
+            tx.set(target.chunkId, table.nodeId, "width", widths.reduce((sum, value) => sum + value, 0)); const origins = new Set(layout.grid.map(row => row[at]!)); for (const origin of origins)
         if (origin.cols > 1)
             tx.set(target.chunkId, origin.node.nodeId, "attr:colspan", String(origin.cols - 1));
         else
@@ -1373,10 +1399,7 @@ export class PresentationKernelSession {
                 if (sh) styles.push(["--office-shadow-color", paint.color(sh.color)], ["--office-shadow-alpha", String(sh.opacity)],
                     ["--office-shadow-distance", sh.distance + "pt"], ["--office-shadow-direction", String(sh.direction)], ["--office-shadow-blur", sh.blur + "pt"]);
             }
-            if (edit.crop) {
-                if (object.kind !== "image" || edit.crop.left + edit.crop.right >= 1 || edit.crop.top + edit.crop.bottom >= 1) fail("Invalid image crop.");
-                for (const [key, value] of Object.entries(edit.crop)) tx.set(chunkId, nodeId, "attr:data-office-crop-" + key, String(value));
-            }
+            if (edit.crop) await this.writeObjectProperties(tx, target, { crop: edit.crop });
             if (edit.scale) {
                 const { width, height } = this.transforms(chunkId, tx.operations).geometry(nodeId);
                 await this.writeObjectProperties(tx, target, { width: width * edit.scale.x, height: height * edit.scale.y });
@@ -1416,8 +1439,9 @@ export class PresentationKernelSession {
             if (edit.height) {
                 const source = grid.rows[row]!;
                 this.paint(tx, chunkId, source, [], [["height", edit.height + "pt"]]);
-                const fallback = Number(table.properties.height) / grid.rows.length;
-                tx.set(chunkId, nodeId, "height", grid.rows.reduce((sum,r,i) => sum + (i === row ? edit.height! : Number(/(?:^|;)\s*height:\s*([\d.]+)pt/.exec(r.attributes.style ?? "")?.[1] ?? fallback)), 0));
+                const heights = this.tableRowHeights(table, grid.rows);
+                heights[row] = edit.height;
+                tx.set(chunkId, nodeId, "height", heights.reduce((sum, value) => sum + value, 0));
             }
             for (const [key, value] of Object.entries(edit.options ?? {})) tx.set(chunkId, nodeId, "attr:data-office-table-" + key.toLowerCase(), String(value));
             this.paint(tx, chunkId, cell, prefixes, styles);
@@ -1547,6 +1571,38 @@ export class PresentationKernelSession {
     }
     insertImage(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { if (!mimeType.startsWith("image/"))
         return Promise.reject(new DocumentError("UnsupportedFeature", "An image MIME type is required.")); return this.insertMedia(chunkId, bytes, mimeType, geometry, options); }
+    /** Update a picture in place so that grouping, crop, layering, geometry,
+     * selection and annotations keep the owning object identity. */
+    replaceImage(target: PresentationNodeTarget, bytes: Uint8Array, mimeType: string, options?: KernelOpOptions): Promise<void> {
+        return this.edit(async tx => {
+            const { chunkId, nodeId } = target;
+            const frame = await this.target(target), image = frame.children.find(child => child.tagName === "img");
+            const object = frame.properties.object as unknown as PresentationObject;
+            if (object?.kind !== "image" || !image || frame.properties.media || !mimeType.startsWith("image/"))
+                return fail("Select a picture to replace.");
+            validatePresentationMedia(bytes, mimeType);
+            const stored = await this.store.putAsset(bytes, mimeType);
+            const extension = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1]!;
+            const path = "assets/" + stored.sha256 + "." + extension;
+            const ref = presentationValue({ ...stored, path, mimeType });
+            const view = this.loadedChunk(chunkId).view;
+            const preview = view.records.nativePreview as unknown as PresentationMetadata["nativePreview"];
+            let source = image.nodeId;
+            if (preview?.some(entry => entry.feature === "emf-image" && entry.ownerId === nodeId)) {
+                // This preview points at the old EMF. Keep both the original
+                // image and its source relationship recoverable in one Undo.
+                tx.set(chunkId, view.descriptor.rootNodeId, "record:nativePreview",
+                    presentationValue(preview.filter(entry => entry.feature !== "emf-image" || entry.ownerId !== nodeId)));
+                tx.deleted(chunkId, image.nodeId, true);
+                source = this.id("image-source");
+                tx.create(chunkId, source, nodeId, presentationPositionBetween(), "img");
+                tx.set(chunkId, source, "attr:alt", image.attributes.alt ?? "");
+            }
+            tx.set(chunkId, source, "attr:src", path);
+            tx.set(chunkId, source, "asset", ref);
+            if (frame.properties.asset) tx.set(chunkId, nodeId, "asset", ref);
+        }, options);
+    }
     async loadAsset(ref: PresentationCasReference): Promise<CachedAsset> { this.ready(); return this.assetCache.load(ref.sha256, ref.mimeType, ref.byteLength, this.store); }
     async readMediaRange(ref: PresentationCasReference, offset: number, length: number): Promise<Uint8Array> { this.ready(); if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length < 0 || offset + length > ref.byteLength)
         fail("Media range is outside the resource."); return this.store.readRange(ref.sha256, offset, length); }
