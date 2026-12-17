@@ -139,9 +139,11 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
  await e.insertImageFile(new File([png],'tiny.png',{type:'image/png'}));await e.idle();const original=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('clone');const cloned=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;await a.instance.executeCommand('undo');const undone=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('insert-table-dialog');const d=a.instance.element.querySelector('dialog'),rect=d.getBoundingClientRect(),fits=rect.left>=0&&rect.right<=390;window.flushReact(()=>d.dispatchEvent(new Event('cancel',{cancelable:true})));
- await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
+ const status=a.instance.element.querySelector('.wb-status-summary');
+ const statusFits=status.clientWidth>0 && status.scrollWidth<=status.clientWidth && getComputedStyle(status.querySelector('.wb-ppt-language')).display==='none';
+ await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,statusFits,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
 })()`);
-  expect(result).toMatchObject({ scrollWidth: 390, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
+  expect(result).toMatchObject({ scrollWidth: 390, statusFits: true, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
 });
 
 it("uses the editor clipboard after keyboard copy and routes print from external notes and native text", async () => {

@@ -315,6 +315,9 @@ export const presentationWorkbenchStyles: string = `
   .doffi-wb-root[data-kind="presentation"] .wb-ppt-rail {--rail-width:100px;--thumb-gutter:21px}
   .doffi-wb-root[data-kind="presentation"] .wb-ppt-view-controls {display:none}
 }
+@media(max-width:460px) {
+  .doffi-wb-root[data-kind="presentation"] .wb-status-summary .wb-ppt-language {display:none}
+}
 `;
 
 export const presentationRibbonStyles: string = `
