@@ -154,9 +154,10 @@ function finishWordPackage(documentId: string, styles: WordStyles, views: readon
     for (const child of source.children) reserveSource(child, ids);
   };
   reserveSource(shell, live);
-  const reservedIds = new Set(live);
+  // Opaque content controls can contain fields with their own live source IDs.
   for (const view of views) for (const node of view.nodes.values())
-    if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as WordSourceElement, reservedIds);
+    if (node.properties.opaque) reserveSource(node.properties.opaque as unknown as WordSourceElement, live);
+  const reservedIds = new Set(live);
   const projectedOwners = new Set<string>();
   for (const node of logicalNodes.values()) for (const run of node.runs ?? [])
     if (run.sourceHyperlinkNodeId) projectedOwners.add(run.sourceHyperlinkNodeId);

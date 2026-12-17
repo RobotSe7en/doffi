@@ -39,9 +39,8 @@ rule(WP, "extent", "cx cy");
 rule(WP, "effectExtent", "l t r b");
 rule(WP, "docPr", "id name descr hidden");
 rule(WP, "cNvGraphicFramePr", "", names(A, "graphicFrameLocks"));
-// Word emits this empty default container on resave; nonempty restrictions
-// still retain the native drawing through the attribute checks below.
-rule(A, "graphicFrameLocks");
+// Other unsupported frame restrictions still preserve the native drawing.
+rule(A, "graphicFrameLocks", "noChangeAspect");
 rule(WP, "wrapNone");
 rule(WP, "wrapTopAndBottom", "distT distB");
 rule(WP, "wrapSquare", "wrapText distT distB distL distR");

@@ -152,17 +152,16 @@ function reserveSource(source: WordSourceNode, ids: Set<string>): void {
   if (id) ids.add(id);
   for (const child of source.children) reserveSource(child, ids);
 }
-function reserveNode(n: WordNodeView, ids: Set<string>, opaque?: Set<string>): void {
+function reserveNode(n: WordNodeView, ids: Set<string>): void {
   if (n.properties.sourceIdentity !== false && !n.properties.continuationOf) ids.add(n.nodeId);
-  if (opaque && n.properties.opaque) {
-    const source = n.properties.opaque as unknown as WordSourceNode;
-    if (source.kind === "element") for (const child of source.children) reserveSource(child, opaque);
-  }
+  // Opaque controls retain native children (e.g. a PAGE field in a footer).
+  // Their field starts, results and ends belong to the same live chunk.
+  if (n.properties.opaque) reserveSource(n.properties.opaque as unknown as WordSourceNode, ids);
   for (const run of n.runs ?? []) {
     for (const p of run.path) if (p.attributes["data-node-id"]) ids.add(p.attributes["data-node-id"]);
     if (run.embed) reserveSource(run.embed.source, ids);
   }
-  for (const child of n.children) reserveNode(child, ids, opaque);
+  for (const child of n.children) reserveNode(child, ids);
 }
 function lookup(buckets: Record<string, WordChunkNodeBucket>) {
   if (!validateWordNodeChunkIndex(buckets, new Set(Object.keys(buckets))))
@@ -360,8 +359,7 @@ async function plan(
     ranges = new Map<Range, Range & { quote: string }>();
   const summaries = new Map<string, Summary>(),
     auxiliary = new Map<string, WordChunkView>();
-  const buckets: Record<string, WordChunkNodeBucket> = Object.create(null),
-    opaque = new Set<string>();
+  const buckets: Record<string, WordChunkNodeBucket> = Object.create(null);
   const projected = new Set<string>(),
     changed = new Set<string>(),
     targets = new Set<string>(),
@@ -527,7 +525,7 @@ async function plan(
     ids: Set<string>,
     active: boolean,
   ): BlockProbe {
-    const p = projection({ has: (id) => ids.has(id) || opaque.has(id) }, new Set(), provisional);
+    const p = projection(ids, new Set(), provisional);
     const source = buildChunkSource(blocks, parent, offset, p.options);
     const links = hasNative && p.links.length ? new Set(p.links.map((link) => link.nodeId)) : undefined;
     for (const item of source.elements) {
@@ -586,9 +584,9 @@ async function plan(
     )
       slow = true;
     continuations.collect(view);
-    if (body) for (const n of view.blocks) reserveNode(n, ids, opaque);
+    if (body) for (const n of view.blocks) reserveNode(n, ids);
     const auxIds = new Set<string>();
-    for (const story of stories) reserveNode(story, auxIds, opaque);
+    for (const story of stories) reserveNode(story, auxIds);
     for (const id of auxIds) auxiliaryOwners.set(id, chunkId);
     for (const node of view.nodes.values())
       for (const run of node.runs ?? []) {
@@ -725,7 +723,7 @@ async function plan(
       (!summaries.has(n.chunkIds[0]!) || (n.nodeId && auxiliary.get(n.chunkIds[0]!)?.nodes.has(n.nodeId)))
     )
       for (const block of resolve(n.chunkIds, n.nodeId)) {
-        reserveNode(block, auxLive, opaque);
+        reserveNode(block, auxLive);
         auxBlocks.push(block);
       }
   }
@@ -735,7 +733,7 @@ async function plan(
     $shell: wordChunkNodeBucket(shellIds),
     $aux: wordChunkNodeBucket(auxLive),
   });
-  const reserved = { has: (id: string) => live.has(id) || opaque.has(id) };
+  const reserved = live;
   const metadata = copyWordMetadata(styles),
     word = metadata.word!;
   const allowed = new Set([

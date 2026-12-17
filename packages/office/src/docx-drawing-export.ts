@@ -343,7 +343,12 @@ export function writeWordDrawing(
       { id, name: drawing.name ?? "Drawing " + id, descr: node.attrs.alt ?? "", hidden: layout.hidden === undefined ? undefined : layout.hidden ? 1 : 0 },
       node,
     ) +
-    "<wp:cNvGraphicFramePr/><a:graphic><a:graphicData" +
+    (layout.lockAspectRatio === undefined
+      ? "<wp:cNvGraphicFramePr/>"
+      : "<wp:cNvGraphicFramePr>" +
+        empty("a:graphicFrameLocks", { noChangeAspect: layout.lockAspectRatio ? 1 : 0 }) +
+        "</wp:cNvGraphicFramePr>") +
+    "<a:graphic><a:graphicData" +
     attributes({ uri }) +
     ">" +
     (carrier

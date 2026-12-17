@@ -101,7 +101,11 @@ function legacyCenteredGrid(
   table.style.width = `min(${width}, ${cap})`;
   table.style.marginLeft = `calc((100% - min(${width}, ${cap})) / 2)`;
   fitLegacyAutomaticColumns(table, columns, grid, isAutomatic);
+  correctCollapsedCellPadding(table, true);
+}
 
+function correctCollapsedCellPadding(table: HTMLTableElement, legacy = false): void {
+  const document = table.ownerDocument, view = document.defaultView!;
   const probes = [...table.rows].flatMap((row) =>
     [...row.cells].flatMap((cell) => {
       const style = view.getComputedStyle(cell),
@@ -119,7 +123,7 @@ function legacyCenteredGrid(
   }
   // Allow half a native twip for CSS layout rounding at a fullwidth break.
   const paddingInsideBorder = (padding: number, inset: number): number =>
-    inset > 0 ? Math.max(0, padding - inset - 1 / 30) : padding;
+    inset > 0 ? Math.max(0, padding - inset - (legacy ? 1 / 30 : 0)) : padding;
   const adjusted = probes.map(({ cell, left, right, probe }) => {
     const bounds = cell.getBoundingClientRect(),
       inside = probe.getBoundingClientRect();
@@ -191,6 +195,8 @@ export function composeWordTableSpacing(document: Document, model: ContentDocume
     ) {
       ownViewStyle(table, "width");
       table.style.width = gridWidth + "pt";
+      if (fixed && view.getComputedStyle(table).borderCollapse === "collapse")
+        correctCollapsedCellPadding(table);
       if (!fixed) {
         ownViewStyle(table, "max-width");
         table.style.maxWidth = "100%";
