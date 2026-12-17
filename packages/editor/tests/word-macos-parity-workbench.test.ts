@@ -1740,3 +1740,26 @@ it("W13 keeps inline pictures with native aspect locks visible, editable and pro
     expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
   } finally { await h.close(); }
 }, 30000);
+
+it("reports the requested final page despite a visible strip of the previous sheet in a tall window", async () => {
+  const h = await openMacParityWorkbench(new Uint8Array(await readFile("examples/docx/05-long-page-break.docx")));
+  try {
+    await h.page.setViewportSize({width:1280,height:1500});
+    const result = await h.page.evaluate(async () => {
+      const editor = (window as any).mac.adapter.handle.editor, canvas = editor.canvas;
+      await canvas.measureAll();
+      const last = canvas.layout.pageCount() - 1;
+      await canvas.jumpToPage(last);
+      await editor.idle();
+      const selected = editor.getState().pageIndex;
+      const clamped = canvas.element.scrollTop < canvas.layout.scrollTopForPage(last);
+      canvas.element.scrollTop = 0;
+      await canvas.syncViewport();
+      await editor.idle();
+      return {last,selected,clamped,first:editor.getState().pageIndex};
+    });
+    expect(result.clamped).toBe(true);
+    expect(result.selected).toEqual(result.last);
+    expect(result.first).toEqual(0);
+  } finally { await h.close(); }
+});

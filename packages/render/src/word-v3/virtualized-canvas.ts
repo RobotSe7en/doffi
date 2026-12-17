@@ -102,6 +102,15 @@ export class VirtualizedWordCanvas {
   private rerender = false;
   private paintVersion = 0;
   private navigationSequence = 0;
+  private clampedJump?: { page: number; top: number; sequence: number } | undefined;
+  /** A tall viewport can hit the scroll limit before the requested sheet
+   * reaches the top. Keep that visible target until the reader scrolls. */
+  get clampedPageIndex(): number | undefined {
+    const jump = this.clampedJump;
+    if (jump && jump.sequence === this.navigationSequence && jump.top === this.element.scrollTop &&
+        jump.page < this.layout.pageCount()) return jump.page;
+    return undefined;
+  }
   private scale = 1;
   private magnification = 1;
   get zoom(): number { return this.magnification; }
@@ -109,6 +118,7 @@ export class VirtualizedWordCanvas {
     if (!Number.isFinite(zoom) || zoom < .25 || zoom > 4) throw new DocumentError("InvalidOperation", "Word zoom must be between .25 and 4.");
     if (zoom === this.magnification) return;
     const top = this.element.scrollTop / this.scale;
+    this.clampedJump = undefined;
     this.magnification = zoom; this.extent(); this.element.scrollTop = top * this.scale;
     if (this.mode === "draft") { await this.rebuildLayout(); return; }
     for (const mounted of this.mounted.values()) this.scalePage(mounted.page.element);
@@ -257,7 +267,11 @@ export class VirtualizedWordCanvas {
       if (outgoing.size) void this.session.releaseReadChunks?.([...outgoing]).catch(error => this.error(error));
     } finally { this.changingLayout = false; }
   }
-  private onScroll = (): void => { this.sweepScrollDelta = 0; this.schedule(); };
+  private onScroll = (): void => {
+    if (this.clampedJump && this.clampedJump.top !== this.element.scrollTop) this.clampedJump = undefined;
+    this.sweepScrollDelta = 0;
+    this.schedule();
+  };
   private visibleInputPin(top: number): Pin | undefined {
     if (this.mode !== "pages" || this.layoutHeld || this.measuringAll || this.navigationChunks.size) return;
     for (const { owner } of this.pins.values()) {
@@ -557,7 +571,11 @@ export class VirtualizedWordCanvas {
     // The workbench adds a paper gutter outside the stage. Align subsequent
     // paper edges to the viewport, including fractional sheet pitches.
     const gutter = pageIndex ? parseFloat(getComputedStyle(this.element).paddingTop) || 0 : 0;
-    this.element.scrollTop = Math.ceil(this.layout.scrollTopForPage(Math.min(pageIndex, this.layout.pageCount() - 1)) * this.scale + gutter);
+    const page = Math.min(pageIndex, this.layout.pageCount() - 1);
+    const target = Math.ceil(this.layout.scrollTopForPage(page) * this.scale + gutter);
+    this.element.scrollTop = target;
+    const top = this.element.scrollTop;
+    this.clampedJump = top < target - 1 ? { page, top, sequence: navigation } : undefined;
     await this.syncViewport();
   }
   async jumpToNode(nodeId: string, chunkId: string | undefined = wordNodeChunk(this.session.getStyles().word, nodeId)): Promise<void> {
