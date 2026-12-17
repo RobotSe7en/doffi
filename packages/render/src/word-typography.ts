@@ -104,6 +104,22 @@ export function composeWordTypography(
     }
     return value;
   };
+  const baselines = new Map<string, number>();
+  const exactBaseline = (css: CSSStyleDeclaration): number => {
+    const height = parseFloat(css.lineHeight);
+    if (!(height > 0)) return 0;
+    const font = css.fontStyle + " " + css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
+    let center = baselines.get(font);
+    if (center === undefined) {
+      context.font = font;
+      const metric = context.measureText("M");
+      center = (metric.fontBoundingBoxAscent - metric.fontBoundingBoxDescent) / 2;
+      baselines.set(font, center);
+    }
+    // East Asian exact lines use a four-fifths baseline, independent of
+    // the default Latin strut that controls an unadjusted CSS line box.
+    return Number.isFinite(center) ? height * .8 - Math.floor(height / 2 + center) : 0;
+  };
   let nodes = scope ? 0 : document.getElementsByTagName("*").length,
     work = 0;
   // Phase 1 (READ ONLY): Collect paragraph styles and inter-script autospace
@@ -113,6 +129,7 @@ export function composeWordTypography(
     paragraph: HTMLElement;
     exact: boolean;
     exactRuns: HTMLElement[];
+    inkShift: number;
     kinsoku: boolean;
     wrap: boolean;
   }[] = [];
@@ -145,7 +162,8 @@ export function composeWordTypography(
       : [];
     const kinsoku = css.getPropertyValue("--word-kinsoku").trim() !== "0",
       wrap = css.getPropertyValue("--word-word-wrap").trim() !== "0";
-    paragraphWrites.push({ paragraph, exact, exactRuns, kinsoku, wrap });
+    const inkShift = exact && hasEastAsiaChar.test(paragraph.textContent ?? "") ? exactBaseline(css) : 0;
+    paragraphWrites.push({ paragraph, exact, exactRuns, kinsoku, wrap, inkShift });
     // Fixed character snapping already supplies the inter-script grid gaps.
     const section = sections.get(
       paragraph.closest("section[data-node-id]")?.getAttribute("data-node-id") ?? "",
@@ -234,10 +252,14 @@ export function composeWordTypography(
     visit(paragraph);
   }
   // Phase 2 (WRITE ONLY): Apply all paragraph styles and autospace nodes.
-  for (const { paragraph, exact, exactRuns, kinsoku, wrap } of paragraphWrites) {
+  for (const { paragraph, exact, exactRuns, kinsoku, wrap, inkShift } of paragraphWrites) {
     if (exact) {
       ownViewStyle(paragraph, "min-height");
       paragraph.style.minHeight = "0";
+      if (inkShift) {
+        ownViewStyle(paragraph, "--sdk-word-ink-shift");
+        paragraph.style.setProperty("--sdk-word-ink-shift", inkShift + "px");
+      }
       // Inline boxes with different font metrics can add their ascent and
       // descent to the paragraph's strut. Exact Word line spacing uses only
       // the paragraph's fixed line box for ordinary text.

@@ -401,6 +401,10 @@ function previewFontAvailable(family: string, context: () => CanvasRenderingCont
   };
   return probes ? probes.available(family, measure) : measure();
 }
+const legacyCjkFamilies = new Map<string, readonly string[]>();
+for (const names of [["FangSong_GB2312", "仿宋_GB2312"], ["KaiTi_GB2312", "楷体_GB2312"]]) {
+  for (const name of names) legacyCjkFamilies.set(name.toLowerCase(), names);
+}
 function choosePreviewFontFamily(source: string, available: (family: string) => boolean, hosted?: HostedWordFonts, latin = false): {
   first: string;
   rendered: string;
@@ -409,6 +413,16 @@ function choosePreviewFontFamily(source: string, available: (family: string) => 
 } {
   const requested = families(source), first = requested[0] ?? "sans-serif", candidate = hosted?.get(first.toLowerCase());
   const configured = typeof candidate === "string" ? { family: candidate } : candidate;
+  // Older GB2312 faces have their own advances. A hosted modern face
+  // may list the legacy family as an alias even when it is installed.
+  const native = legacyCjkFamilies.get(first.toLowerCase());
+  if (native && (!configured || configured.fallbackOnly || configured.equivalentAliases)) {
+    const exact = native.find(available);
+    if (exact) return {
+      first, rendered: exact, preferred: { family: exact, equivalentAliases: true },
+      family: exact === first ? source : JSON.stringify(exact) + "," + source,
+    };
+  }
   const preferred = configured?.fallbackOnly && available(first) ? undefined : configured;
   let rendered = preferred?.family ?? requested.find(available);
   if (!rendered) {

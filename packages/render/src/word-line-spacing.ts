@@ -144,16 +144,25 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       zeroLineHeightRuns.push(run);
     }
   }
-  const lineHeightWrites: [HTMLElement, string][] = nodeFontSnapshots.map((entry) => [
-    entry.node,
-    single(entry.fontFamily, entry.fontSize, entry.fontWeight, entry.fontStyle, entry.eastAsian) *
-      entry.multiple +
-      "px",
-  ]);
+  // CSS centers extra leading. Word puts it below the line. Keep the
+  // measured line untouched, then position the painted runs as a group.
+  const shifts = new Map<HTMLElement, number>();
+  let current: HTMLElement | undefined;
+  const lineHeightWrites: [HTMLElement, string][] = nodeFontSnapshots.map((entry) => {
+    const height = single(entry.fontFamily, entry.fontSize, entry.fontWeight, entry.fontStyle, entry.eastAsian);
+    if (wordAutoLineMultipliers.has(entry.node)) current = entry.node;
+    if (current && entry.multiple > 1)
+      shifts.set(current, Math.max(shifts.get(current) ?? 0, height * (entry.multiple - 1) / 2));
+    return [entry.node, height * entry.multiple + "px"];
+  });
   probe.remove();
   for (const [paragraph, multiple] of multipliers) {
     ownViewAttribute(paragraph, "data-sdk-word-auto-line-multiple");
     paragraph.dataset.sdkWordAutoLineMultiple = String(multiple);
+    if (shifts.has(paragraph)) {
+      ownViewStyle(paragraph, "--sdk-word-ink-shift");
+      paragraph.style.setProperty("--sdk-word-ink-shift", -shifts.get(paragraph)! + "px");
+    } else paragraph.style.removeProperty("--sdk-word-ink-shift");
   }
   for (const [node, value] of lineHeightWrites) {
     ownViewStyle(node, "line-height");

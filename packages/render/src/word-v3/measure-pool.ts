@@ -833,6 +833,17 @@ export class OffscreenMeasurePool {
       const previous = directory && progress.row ? undefined : progress.nodes[progress.cursor - 1];
       if (currentElement && previous && (previous.attributes["data-word-style"] ?? previous.tagName) === (node.attributes["data-word-style"] ?? node.tagName)
         && dom.document.defaultView!.getComputedStyle(currentElement).getPropertyValue("--word-contextual-spacing").trim() === "1") { currentElement.style.marginTop = "0"; originalBlocks.delete(currentElement); }
+      // A bounded layout unit can end inside a list. Suppress its trailing
+      // contextual space against the next paragraph, even before it mounts.
+      const tail = batch[batch.length - 1];
+      if (tail && next && batchableParagraph(next) &&
+          (tail.attributes["data-word-style"] ?? tail.tagName) === (next.attributes["data-word-style"] ?? next.tagName)) {
+        const end = batch.length === 1 ? currentElement : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(tail.nodeId) + '"]');
+        if (end && dom.document.defaultView!.getComputedStyle(end).getPropertyValue("--word-contextual-spacing").trim() === "1") {
+          end.style.marginBottom = "0";
+          originalBlocks.delete(end);
+        }
+      }
       const constraints = { reserved: (i: number) => dom!.notes.reserved(i), minimumPage: (n: Node) => dom!.notes.minimumPage(n) };
       const paginator = columns === 1 ? pageFlow(dom.document, flow, area, pitch, this.limits, 1, constraints)
         : columnFlow(dom.document, flow, area, pitch, width, columns, wordPx(section.columns?.gap ?? 0), section.columns?.separator ?? false, this.limits, dom.source!, constraints, undefined, section.columns?.widths?.map(wordPx), section.columns?.spaces?.map(wordPx));
