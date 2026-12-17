@@ -18,6 +18,7 @@ export interface OfficeColorMenuProps {
   readonly split?: boolean;
   readonly highlight?: boolean;
   readonly fill?: boolean;
+  readonly outline?: boolean;
   readonly themeColors?: WorkbenchValues<string>;
   readonly apply: (color: string) => void | Promise<unknown>;
   readonly onHover?: (color: string | null) => void;
@@ -194,6 +195,8 @@ export function OfficeColorMenu(props: OfficeColorMenuProps): ReactElement {
         aria-label={props.label}
         title={props.label}
         aria-valuetext={mixed ? "混合" : value}
+        aria-haspopup={props.split === false ? "menu" : undefined}
+        aria-expanded={props.split === false ? open : undefined}
         disabled={props.disabled}
         onPointerDown={(event) => event.preventDefault()}
         onMouseDown={(event) => event.preventDefault()}
@@ -213,9 +216,9 @@ export function OfficeColorMenu(props: OfficeColorMenuProps): ReactElement {
                   : value,
           }}
         >
-          {props.highlight || props.fill ? (
+          {props.highlight || props.fill || props.outline ? (
             <OfficeIcon
-              name={props.highlight ? "highlight" : "fill"}
+              name={props.highlight ? "highlight" : props.outline ? "pen" : "fill"}
               size={18}
             />
           ) : (
@@ -253,10 +256,10 @@ export function OfficeColorMenu(props: OfficeColorMenuProps): ReactElement {
             type="button"
             role="menuitem"
             onClick={() =>
-              apply(props.fill || props.highlight ? "transparent" : "#000000")
+              apply(props.fill || props.outline || props.highlight ? "transparent" : "#000000")
             }
           >
-            {props.fill ? "无填充" : props.highlight ? "无颜色" : "自动"}
+            {props.outline ? "无轮廓" : props.fill ? "无填充" : props.highlight ? "无颜色" : "自动"}
           </button>
           {props.highlight ? (
             <div className="wb-highlight-grid" onKeyDownCapture={gridKey}>

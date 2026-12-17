@@ -613,6 +613,33 @@ it("MAC-OBJECT edits picture crop and chart design from contextual tabs and reop
   } finally {await h.close();}
 });
 
+it("MAC-DESKTOP-WORD keeps the page input action separate from the navigation toggle", async () => {
+  const h = await openMacParityWorkbench(new Uint8Array(await readFile("examples/docx/05-long-page-break.docx")));
+  const page = h.page;
+  try {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.canvas.measureAll());
+    const navigation = page.getByRole("button", { name: "打开页面导航", exact: true });
+    const submit = page.getByLabel("跳转至输入页码", { exact: true });
+    const input = page.getByLabel("目标页码", { exact: true });
+    await navigation.click();
+    await expect.poll(() => navigation.getAttribute("aria-pressed")).toBe("true");
+    expect(await submit.isVisible()).toBe(false);
+    await navigation.click();
+    await input.fill("2");
+    await submit.click({ timeout: 3000 });
+    await expect.poll(() => page.evaluate(() => {
+      const canvas = (window as any).mac.adapter.handle.editor.canvas;
+      const paper = canvas.stage.querySelector('[data-word-page-index="1"]');
+      return paper ? Math.abs(paper.getBoundingClientRect().top - canvas.element.getBoundingClientRect().top) : Infinity;
+    })).toBeLessThan(24);
+    await input.fill("3");
+    await input.press("Escape");
+    expect(await input.inputValue()).toBe("2");
+    expect(await submit.isVisible()).toBe(false);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+});
+
 it("MAC-CHROME-WORD keeps native Home dimensions and collapses the style gallery at 1100px", async () => {
   const h = await openMacParityWorkbench();
   try { await checkMacOfficeChrome(h.page, true); } finally { await h.close(); }
@@ -1656,6 +1683,9 @@ it("MAC-DESKTOP-WORD aligns the compact Home controls, reaches overflow groups a
   try {
     await page.setViewportSize({ width: 1120, height: 720 });
     await page.locator('.doffi-wb-root[data-compact="true"]').waitFor();
+    expect(await page.locator(".wb-ribbon .ribbon-group").evaluateAll(groups =>
+      groups.slice(4, 7).map(group => group.getBoundingClientRect().right),
+    )).toEqual([909, 973, 1034]);
     const metrics = await page.evaluate(() => {
       const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
       const ribbon = box(".wb-ribbon");

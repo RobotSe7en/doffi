@@ -504,6 +504,8 @@ it("MAC-DESKTOP-PPT exposes the native Home groups and opens layout from the sli
   await select.waitFor({ timeout: 3000 });
   await select.press("Escape");
   await select.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1410, height: 900 });
+  await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
   await page.evaluate(async () => {
     const { instance, session } = (window as any).current;
     await instance.dispose(); await session.dispose();
@@ -648,6 +650,69 @@ it("MAC-DESKTOP-PPT copies fill and stroke without moving or resizing a destinat
     await instance.dispose(); await session.dispose();
     return failures;
   })).toEqual([]);
+});
+
+it("MAC-DESKTOP-PPT commits native text direction, validated columns, shape fill and outline through Home", async () => {
+  const page = harness.page;
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.evaluate(async () => {
+    const w = window as any;
+    w.tools = await w.createPresentationWorkbench();
+  });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  for (const label of ["栏", "文字方向", "形状填充", "形状轮廓"]) expect(await button(label).isDisabled()).toBe(true);
+  await page.evaluate(async () => {
+    const tools = (window as any).tools;
+    tools.id = await tools.instance.editor.insertTextBox("测试文本");
+    await tools.instance.settled();
+  });
+  const values = () => page.evaluate(async () => {
+    const { instance, session, id, failures } = (window as any).tools;
+    await instance.settled();
+    const node = session.getSlide(instance.editor.stage.activeChunkId).nodes.get(id);
+    const { fillColor, strokeColor } = instance.editor.getState().selectedObjects[0];
+    return { text: node.text, layout: node.properties.object.text, fillColor, strokeColor, failures };
+  });
+  await button("栏").click();
+  await page.getByRole("menuitemcheckbox", {name: "两栏", exact: true}).click();
+  await expect.poll(values).toMatchObject({ text: "测试文本", layout: { columns: 2 }, failures: [] });
+  await button("文字方向").click();
+  await page.getByRole("menuitemcheckbox", {name: "竖排", exact: true}).click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 2, direction: "vertical" } });
+  await button("栏").click();
+  await item("更多栏…").click();
+  const dialog = page.getByRole("dialog", {name: "分栏", exact: true});
+  const count = dialog.getByLabel("栏数", { exact: true });
+  await count.fill("17");
+  await count.press("Enter");
+  expect(await dialog.isVisible()).toBe(true);
+  expect(await values()).toMatchObject({ layout: { columns: 2 } });
+  await count.fill("3");
+  await dialog.getByLabel("间距 (磅)", { exact: true }).fill("6");
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 3, columnSpacing: 6, direction: "vertical" } });
+  await button("撤销").click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 2, direction: "vertical" } });
+  for (const [label, color] of [["形状填充", "#243648"], ["形状轮廓", "#abcd00"]] as const) {
+    await button(label).click();
+    const menu = page.getByRole("menu", { name: label, exact: true });
+    await menu.getByLabel("十六进制颜色", { exact: true }).fill(color);
+    await menu.getByRole("button", { name: "应用" }).click();
+  }
+  await expect.poll(values).toMatchObject({ text: "测试文本", fillColor: "#243648", strokeColor: "#abcd00", failures: [] });
+  await button("形状轮廓").click();
+  await item("无轮廓").click();
+  await expect.poll(values).toMatchObject({ fillColor: "#243648", strokeColor: null });
+  await button("撤销").click();
+  await expect.poll(values).toMatchObject({ fillColor: "#243648", strokeColor: "#abcd00" });
+  await button("形状填充").click();
+  await item("无填充").click();
+  await expect.poll(values).toMatchObject({ fillColor: null, strokeColor: "#abcd00", failures: [] });
+  await page.evaluate(async () => {
+    const { instance, session } = (window as any).tools;
+    await instance.dispose(); await session.dispose();
+  });
 });
 
 it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via the show controls", async () => {

@@ -1510,7 +1510,12 @@ export function WordWorkbench(props: WordWorkbenchProps): ReactElement {
               }
             }}
           >共 {pageCount} 页</button>
-          <button type="submit" aria-label="跳转至输入页码" disabled={!canJump}>转到</button>
+          <button
+            type="submit"
+            aria-label="跳转至输入页码"
+            disabled={!canJump}
+            onMouseDown={event => event.preventDefault()}
+          >转到</button>
         </form>
         {!paged && <span>{runtime?.layoutMode === "continuous" ? "连续视图" : "草稿视图"}</span>}
         {runtime && <WordCountStatus runtime={runtime} disabled={disabled} />}

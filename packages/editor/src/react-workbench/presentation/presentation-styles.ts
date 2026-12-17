@@ -351,6 +351,12 @@ export const presentationRibbonStyles: string = `
   align-items: flex-start;
   gap: 0;
 }
+.doffi-wb-root[data-kind="presentation"] .wb-ppt-drawing-group .wb-color-picker > .ribbon-tool:first-child {
+  width: auto;
+  height: 20px;
+  min-height: 20px;
+  padding: 0 5px;
+}
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-drawing-group {
   width: 203px;
 }
@@ -394,7 +400,7 @@ export const presentationRibbonStyles: string = `
 .doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-insert-group > .ribbon-group-content {
   justify-content: space-between;
 }
-.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-drawing-group + .ribbon-group {
+.doffi-wb-root[data-kind="presentation"][data-width="wide"] .wb-ppt-drawing-group ~ .ribbon-group {
   width: 57px;
 }
 .doffi-wb-root[data-kind="presentation"] .wb-ppt-two-rows .ribbon-icon-row {
