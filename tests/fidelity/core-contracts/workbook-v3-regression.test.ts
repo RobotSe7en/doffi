@@ -1,3 +1,4 @@
+import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookV3VisualRules, StyleTable } from "../../../packages/core/src/workbook-v3/index.js";
 import type { WorkbookV3NativeVisualRule, WorkbookV3SharedData } from "../../../packages/core/src/workbook-v3/index.js";
@@ -83,7 +84,7 @@ it("filters and restores 100,000 styled rows without dimension scans or no-op Fe
   const find = vi.spyOn(rowDimensions, "find");
   const start = performance.now(); store.filterRows("s", 0, (_, row) => row % 3 === 0); store.filterRows("s", 0, () => true); const elapsed = performance.now() - start;
   expect(Float64Array.from({ length: 100000 }, (_, row) => heights.get(row))).toEqual(before);
-  expect(find).not.toHaveBeenCalled(); expect(elapsed).toBeLessThan(200);
+  expect(find).not.toHaveBeenCalled(); checkTiming("Workbook 100k row filters", elapsed, 200);
   const set = vi.spyOn(heights, "set");
   store.setRowFiltered("s", 1, false); store.setRowFiltered("s", 1, true); store.setRowFiltered("s", 1, false);
   expect(set).not.toHaveBeenCalled(); // Row 1 is natively hidden; its effective height remains zero.

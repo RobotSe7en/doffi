@@ -1,3 +1,4 @@
+import { checkTiming } from "../shared/timing-budget.js";
 import { expect, it } from "vitest";
 import { wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
 import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../stress/word-editor-benchmark.mjs";
@@ -91,13 +92,14 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
     expect(measurement.texts).toEqual(Array(3).fill(measurement.texts[0]));
     expect(measurement.final).toEqual(Array(3).fill(["甲乙" + "a".repeat(iterations) + "中文 ABC𠀀 第 1 页", "中文 ABC𠀀 第 1000 页"]));
     expect(measurement.finalSelection).toMatchObject({ nodeId: "p0", offset: 2 + iterations });
-    expect(measurement.rounds.input.all).toBeLessThan(50);
-    expect(measurement.rounds.input.last16).toBeLessThan(measurement.rounds.input.first16 + 10);
-    expect(measurement.rounds.review.all).toBeLessThan(30);
-    expect(measurement.rounds.revert.all).toBeLessThan(30);
+    const label = `Word ${pages} pages`;
+    checkTiming(`${label} input rounds`, measurement.rounds.input.all, 50);
+    checkTiming(`${label} last 16 inputs`, measurement.rounds.input.last16, measurement.rounds.input.first16 + 10);
+    checkTiming(`${label} review rounds`, measurement.rounds.review.all, 30);
+    checkTiming(`${label} revert rounds`, measurement.rounds.revert.all, 30);
     expect(new Set(measurement.reads)).toEqual(new Set(["s0.c9", "s0.c49"]));
     expect(measurement.resident).toBeLessThan(10);
-    expect(measurement.inputMs).toBeLessThan(50);
-    expect(measurement.reviewMs).toBeLessThan(30);
+    checkTiming(`${label} input`, measurement.inputMs, 50);
+    checkTiming(`${label} review`, measurement.reviewMs, 30);
   } finally { await h.close(); }
 });

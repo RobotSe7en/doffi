@@ -1,3 +1,4 @@
+import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -76,7 +77,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     for (const name of ["toString", "constructor"]) expect(evaluateWordV3FieldInstruction("DOCPROPERTY " + name)).toBeUndefined();
     const start = performance.now();
     expect(evaluateWordV3FieldInstruction(`IF "${"a".repeat(20000)}" = "${"*a".repeat(1000)}*b" "yes" "no"`)).toBe("no");
-    expect(performance.now() - start).toBeLessThan(100);
+    checkTiming("Word wildcard evaluation", performance.now() - start, 100);
     expect(evaluateIfOrCompare('IF "AbCd" = "a?C*" "yes" "no"', false)).toBe("yes");
     expect(evaluateIfOrCompare('IF "abc" = "a?" "yes" "no"', false)).toBe("no");
   });

@@ -1,3 +1,4 @@
+import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { OpEnvelopeSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import { describe, expect, it, vi } from "vitest";
 import { createDocumentKernel } from "../../../packages/core/src/kernel/document-kernel.js";
@@ -174,7 +175,7 @@ describe("concurrent suggestions, exact compensation and compaction", () => {
   });
 
   it("buffers huge missing spans with bounded interval work and keeps opaque Agent branches path-safe", () => {
-    const k = createDocumentKernel({ actorId: "h" }), started = performance.now(); local(k, { kind: "text-delete", spans: [{ start: { actor: "missing", seq: 1 }, length: 1_000_000_000_000 }] }); expect(performance.now() - started).toBeLessThan(50);
+    const k = createDocumentKernel({ actorId: "h" }), started = performance.now(); local(k, { kind: "text-delete", spans: [{ start: { actor: "missing", seq: 1 }, length: 1_000_000_000_000 }] }); checkTiming("Kernel missing span", performance.now() - started, 50);
     const one = createDocumentKernel({ actorId: "x/y", actorKind: "agent" }), two = createDocumentKernel({ actorId: "x%2Fy", actorKind: "agent" }); expect(one.insertText("c", 0, "X").branchId).toBe("sug:x%2Fy"); expect(two.insertText("c", 0, "X").branchId).toBe("sug:x%252Fy");
   });
 

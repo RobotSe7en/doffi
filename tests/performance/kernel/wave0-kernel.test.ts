@@ -1,3 +1,4 @@
+import { checkTiming } from "../shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
 import { createDocumentKernel } from "../../../packages/core/src/kernel/document-kernel.js";
 import { itemKey } from "../../../packages/core/src/kernel/fugue-text.js";
@@ -50,9 +51,9 @@ it("Wave 0 keeps single reviews and run compensation indexed during 2,000 rounds
     const measurements = { input: input.summary(), review: review.summary(), revert: revert.summary() };
     console.log("Wave 0 Kernel", { resident, ownerHistory: history.size, unrelated: 1999, ...measurements, forbiddenCalls: spies.map(s => s.mock.calls.length) });
     expect(spies.every(s => !s.mock.calls.length)).toBe(true);
-    for (const sample of Object.values(measurements)) {
-      expect(sample.p95Ms).toBeLessThan(30);
-      expect(sample.last100P95Ms).toBeLessThan(sample.first100P95Ms + 1);
+    for (const [name, sample] of Object.entries(measurements)) {
+      checkTiming(`Kernel ${name} P95`, sample.p95Ms, 30);
+      checkTiming(`Kernel ${name} last 100 P95`, sample.last100P95Ms, sample.first100P95Ms + 1);
     }
   } finally { for (const spy of spies) spy.mockRestore(); }
   expect(kernel.projectChunk(owner).properties.shape).toEqual({ x: 1999, y: 1999 });

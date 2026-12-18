@@ -1,3 +1,4 @@
+import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { reviewWordTableStructures } from "../../../packages/core/src/word-v3/table-review.js";
 import { tinyPng } from "../shared/tiny-png.js";
 import { describe, expect, it, vi } from "vitest";
@@ -84,7 +85,7 @@ describe("Word v3 chunk session", () => {
     await session.open();
     const elapsed = performance.now() - start;
     console.log(`word-v3 cold-open ${elapsed.toFixed(2)} ms`);
-    expect(elapsed).toBeLessThan(150);
+    checkTiming("Word cold open", elapsed, 150);
     expect(session.loadedChunkIds).toEqual(["s0.c0"]);
     expect(read.mock.calls.map(c => c[0])).toEqual(["s0.c0"]);
     expect(media).not.toHaveBeenCalled();
@@ -152,7 +153,7 @@ describe("Word v3 chunk session", () => {
       await session.setParagraphProperties("p0", { lineHeight: 1 + i / 100 });
     const elapsed = performance.now() - start;
     console.log(`word-v3 edit/undo/redo ${(elapsed / 105).toFixed(3)} ms/step`);
-    expect(elapsed / 105).toBeLessThan(5);
+    checkTiming("Word edit/undo/redo per step", elapsed / 105, 5);
     expect(sha).not.toHaveBeenCalled();
     sha.mockRestore();
     await session.flush();

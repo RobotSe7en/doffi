@@ -1,3 +1,4 @@
+import { checkTiming } from "../shared/timing-budget.js";
 import { describe, expect, it } from "vitest";
 import { createDocumentKernel } from "../../../packages/core/src/kernel/document-kernel.js";
 import { KernelPeritext } from "../../../packages/core/src/kernel/peritext.js";
@@ -96,7 +97,7 @@ describe("first-party run-compressed FugueMax kernel", () => {
     }
     const elapsed = performance.now() - started;
     console.info(`kernel fuzz seed=0x${seed.toString(16)} generated=${operations.length} replicas=5 elapsedMs=${elapsed.toFixed(2)} generateMs=${(generatedAt-started).toFixed(2)} mergeMs=${(mergedAt-generatedAt).toFixed(2)}`);
-    expect(operations.length).toBeGreaterThanOrEqual(10_000); expect(elapsed).toBeLessThan(2000);
+    expect(operations.length).toBeGreaterThanOrEqual(10_000); checkTiming("CRDT 10k operations", elapsed, 2000);
   });
 
   it("compresses sequential characters into runs and precisely splits only edited boundaries", () => {
@@ -109,7 +110,7 @@ describe("first-party run-compressed FugueMax kernel", () => {
     }
     const elapsed = performance.now() - started, average = elapsed / 10100;
     console.info(`kernel sequential+middle ops=10100 elapsedMs=${elapsed.toFixed(2)} averageMs=${average.toFixed(6)} runs=${kernel.text("c").runCount}`);
-    expect(average).toBeLessThan(.1); expect(kernel.text("c").runCount).toBeLessThan(400);
+    checkTiming("CRDT average edit", average, .1); expect(kernel.text("c").runCount).toBeLessThan(400);
   });
 
   it("keeps UTF-16 anchors exact across insert/delete, partial deletion, checkpoint and causal continuation", () => {
@@ -151,8 +152,7 @@ describe("first-party run-compressed FugueMax kernel", () => {
     expect(k.projectChunk("c").text).toBe(expected);
     expect(marks.project(k.text("c"))).toEqual(k.projectChunk("c").marks);
     expect(marks.project(k.text("c"))).toBe(marks.project(k.text("c"))); expect(marks.segments(k.text("c"))).toBe(marks.segments(k.text("c")));
-    // Check correctness before the unchanged timing gate so slow hosts report both.
-    expect(elapsed).toBeLessThan(250);
+    checkTiming("CRDT 5k middle edits with 200 marks", elapsed, 250);
   });
 
   it("erases 50KiB confirmed ordinary text while retaining Agent inverses and offline origins", () => {
