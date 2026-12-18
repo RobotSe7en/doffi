@@ -104,9 +104,13 @@ async function reflowFixture() {
   const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: 1, tableRows: 1 })));
   const paragraph = (text: string, properties = "", run = "") =>
     `<w:p><w:pPr>${properties}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
-  const body = '<w:p><w:fldSimple w:instr=" TOC "><w:r><w:t>目录</w:t></w:r></w:fldSimple></w:p>' + paragraph("前言") +
-    paragraph("先命中的正文") + paragraph("普通段落") +
-    paragraph("Scaled 中文 ".repeat(40), "", '<w:w w:val="75"/>') + paragraph("字宽之后") +
+  // Four 54 px lines leave 40 px on the 256 px page. Both insets must
+  // move the first 46 px scaled line to the next page, so the following
+  // paragraph is reused as an unchanged suffix on every platform.
+  const leadSpacing = '<w:spacing w:line="810" w:lineRule="exact"/>';
+  const body = '<w:p><w:pPr>' + leadSpacing + '</w:pPr><w:fldSimple w:instr=" TOC "><w:r><w:t>目录</w:t></w:r></w:fldSimple></w:p>' + paragraph("前言", leadSpacing) +
+    paragraph("先命中的正文", leadSpacing) + paragraph("普通段落", leadSpacing) +
+    paragraph("Scaled 中文 ".repeat(40), '<w:spacing w:line="690" w:lineRule="exact"/>', '<w:w w:val="75"/>') + paragraph("字宽之后") +
     paragraph("随表标题", "<w:keepNext/>") +
     '<w:tbl><w:tblPr><w:tblW w:w="3000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' +
     '<w:tr><w:trPr><w:trHeight w:hRule="exact" w:val="180"/></w:trPr><w:tc>' + paragraph("固定行高裁切文字".repeat(4)) +

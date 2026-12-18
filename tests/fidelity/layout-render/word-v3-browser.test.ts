@@ -358,7 +358,10 @@ describe("Word v3 actual Chromium", () => {
   it.each(["column", "page", "header", "column with taller CJK"] as const)("keeps one mixed-size visual line together at a %s boundary", async boundary => {
     const table = boundary === "header", columns = boundary.startsWith("column") ? 2 : 1;
     const prefix = table ? "" : "abc<br/>".repeat(4);
-    const mixed = '<p data-node-id="mix" style="margin:0;line-height:24px;font-size:12px;widows:1;orphans:1">' + prefix +
+    // Leave 24 px of the 128 px body for the 30 px mixed line. With
+    // 32 px remaining, a platform font can fit without crossing the edge.
+    const leading = boundary === "column" || boundary === "page" ? 26 : 24;
+    const mixed = '<p data-node-id="mix" style="margin:0;line-height:' + leading + 'px;font-size:12px;widows:1;orphans:1">' + prefix +
       '<span data-node-id="latin" style="font-size:10px;line-height:10px">LATIN</span>' +
       '<span data-node-id="cjk" style="font-size:30px;line-height:30px">中文</span></p>';
     // The small run clears the repeated header while the taller run starts
