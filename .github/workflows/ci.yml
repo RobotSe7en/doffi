@@ -13,21 +13,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  v3:
+  build:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-ci'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup-project
-      - run: pnpm exec playwright install --with-deps chromium
-      - run: sudo apt-get install -y poppler-utils
       - run: pnpm check:boundaries
       - run: pnpm build
       - run: pnpm check:compat
       - run: pnpm typecheck:built
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-      - run: pnpm exec vitest run --maxWorkers=1
-      - run: pnpm --filter @doffi/node exec vitest run --maxWorkers=1 tests/v3-word-pagination.test.ts
-      - run: node scripts/v3-wave-b-smoke.mjs
+      - name: Package SDK and Playground
+        run: |
+          mkdir -p .cache
+          tar -czf .cache/ci-build.tar.gz packages/*/dist apps/playground/dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-build
+          path: .cache/ci-build.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  tests:
+    needs: build
+    name: ${{ matrix.suite }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: fidelity 1/3
+            command: pnpm test:fidelity --maxWorkers=1 --shard=1/3
+          - suite: fidelity 2/3
+            command: pnpm test:fidelity --maxWorkers=1 --shard=2/3
+          - suite: fidelity 3/3
+            command: pnpm test:fidelity --maxWorkers=1 --shard=3/3
+          - suite: kernel
+            command: pnpm perf:kernel
+          - suite: smoke
+            command: pnpm test:fidelity:smoke
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-project
+        with:
+          restore-build: 'true'
+      - run: pnpm exec playwright install --with-deps chromium
+      - if: startsWith(matrix.suite, 'fidelity')
+        run: sudo apt-get install -y poppler-utils
+      - run: ${{ matrix.command }}
+        env:
+          DOFFI_PERF_TIMING: report

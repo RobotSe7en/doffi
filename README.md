@@ -113,7 +113,7 @@ v3 分块导入和可编辑导出的原生文件默认上限为 256 MiB（`@doff
 | 本地 Kernel 和 Workbook Worker 消息 | 128 MiB，按协议估算对象开销 |
 | Node 单次快照合并输入 | 128 MiB，含快照与操作日志 |
 
-这些值用于拒绝超限输入。实际可流畅编辑的规模取决于内容复杂度和设备内存，压缩文件大小无法预测峰值内存。通用 ZIP、协作同步、操作日志和 PDF/PNG 输出各有独立限制。可用 `pnpm exec vitest run packages/node/tests/v3-native-limits.test.ts` 检查三种格式的边界和保存重开，只使用仓库内的小样例。
+这些值用于拒绝超限输入。实际可流畅编辑的规模取决于内容复杂度和设备内存，压缩文件大小无法预测峰值内存。通用 ZIP、协作同步、操作日志和 PDF/PNG 输出各有独立限制。可用 `pnpm exec vitest run tests/fidelity/core-contracts/v3-native-limits.test.ts` 检查三种格式的边界和保存重开，只使用仓库内的小样例。
 
 浏览器公开 `mountWordV3Editor`、`mountWorkbookV3Editor`、`mountPresentationV3Editor`；可选的 `@doffi/editor/react` 提供 `WordEditor`、`WorkbookEditor`、`PresentationEditor` 三个薄封装，接收宿主拥有的对应 Kernel 会话。普通 JavaScript 宿主无需 React。
 
@@ -159,8 +159,9 @@ packages/
 apps/playground/    独立 React + Vite 演示宿主
 docs/               设计、使用说明、验收记录与品牌素材
 examples/           独立 DOCX/PPTX/XLSX 来源与开源字体
-scripts/            构建、打包、原生参考与验收工具
-tests/              边界、兼容门禁及独立打包消费检查
+scripts/            构建、打包、协议生成与工程检查
+tests/fidelity/     契约、编解码、渲染、工作台、原生 Office 对照与共享夹具
+tests/performance/  内核回归、日常交互、容量压测与硬件基线
 ```
 
 各包通过公开入口消费能力。`core` 与 `office` 可用于浏览器及 Node；`@doffi/editor` 主入口提供零 React 核心编辑器，完整 React 工作台和共享控件位于可选的 `@doffi/editor/react` 入口。
@@ -169,6 +170,7 @@ tests/              边界、兼容门禁及独立打包消费检查
 
 | 入口 | 内容 |
 | --- | --- |
+| [测试与性能基准](docs/testing-performance.md) | 日常回归、三格式工作台交互、容量验收与硬件基线对比 |
 | [总体架构](docs/architecture.md) · [三格式数据模型](docs/data-model.md) · [文档格式](docs/document-format.md) | 模块边界、唯一文档源与格式语义 |
 | [结构契约](docs/contracts.md) · [文档模型](docs/document-model.md) · [事务与历史](docs/document-session.md) | 校验、读取、隔离候选、修订与撤销 |
 | [工作台](docs/workbench.md) · [交互协议](docs/editing-protocol.md) · [选择与批注](docs/preview-interaction.md) | 普通 JS/React 接入、请求与提案 |

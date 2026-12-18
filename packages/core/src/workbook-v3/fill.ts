@@ -55,7 +55,11 @@ export async function prepareWorkbookV3Fill(source: WorkbookRange, target: Workb
       const previous = options.format !== "source" ? await read(row, column) : undefined;
       let cell: WorkbookV3Cell = { ...original };
       if (options.mode === "series") { const value = base + (axis === "row" ? row - seeds.from.row : column - seeds.from.column) / unit * increment; if (!Number.isFinite(value)) invalid("数列值超过有限数字范围。"); cell = { value: (axis === "row" ? column === seeds.from.column : row === seeds.from.row) && modulo((axis === "row" ? row - seeds.from.row : column - seeds.from.column), unit) === 0 ? value : null, styleId: original.styleId ?? 0 }; }
-      else if (original.formula) cell = { ...original, value: null, formula: copyFormula(original.formula, { row: rr, column: cc }, { row, column }) };
+      else if (original.formula) {
+        // Both value and error belong to the seed's old calculation.
+        cell = { value: null, formula: copyFormula(original.formula, { row: rr, column: cc }, { row, column }),
+          ...(original.styleId !== undefined && { styleId: original.styleId }) };
+      }
       if (options.format === "preserve") cell = { ...cell, styleId: previous?.styleId ?? 0 };
       else if (options.format === "formatsOnly") cell = { ...previous!, styleId: original.styleId ?? 0 };
       units += typeof cell.value === "string" ? cell.value.length : 8; units += cell.formula?.length ?? 0;
