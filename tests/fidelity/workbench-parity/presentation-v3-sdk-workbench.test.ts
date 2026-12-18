@@ -203,12 +203,32 @@ it("shows Chinese inspector labels and updates status zoom through stage resize 
     await session.addAnnotation(chunkId, { kind: "node-item", nodeId: id }, "中文批注");
     await session.flush(); const agent = w.presentationWorkbenchAPI.createPresentationKernelSession({ actorId: "cn-agent", actorKind: "agent", agentRunId: "cn-run", store: current.store, transport: current.relay.createTransport(), clientOptions: { inlineFallback: true } }); await agent.open(); await agent.insertText({ chunkId, nodeId: id }, 0, "建议"); await session.idle(); await e.idle(); await agent.dispose();
     await wb.executeCommand("comments"); const picker = wb.element.querySelector('[aria-label="选择对象"]');
+    current.offResize = e.stage.onResize((scale: number) => {
+      if (window.innerWidth === 900 && window.innerHeight === 700) current.notifiedScale = scale;
+    });
     return { status: wb.element.querySelector(".wb-ppt-comment small").textContent, suggestion: wb.element.querySelector("[data-hunk-id]").textContent, labels: Array.from(picker.options).map((option: any) => option.textContent), zoom: wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent };
   });
   expect(result).toMatchObject({ status: "待处理" }); expect(result.suggestion).toContain("文稿修改建议"); expect(result.labels.some((text: string) => text.includes("文本框") && text.includes("摘要文本"))).toBe(true); expect(result.labels.some((text: string) => text.includes("形状"))).toBe(true);
-  await harness.page.setViewportSize({ width: 900, height: 700 });
-  await expect.poll(() => harness.page.locator('[aria-label="当前幻灯片缩放"]').textContent()).not.toBe(result.zoom);
-  const resized = await harness.page.evaluate(async () => { const { instance: wb, session, failures } = (window as unknown as Record<string, any>).resizeWorkbench; const correct = wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent === `${Math.round(wb.editor.stage.scale * 100)}%`; await wb.dispose(); await session.dispose(); return { correct, failures }; }); expect(resized).toEqual({ correct: true, failures: [] });
+  try {
+    await harness.page.setViewportSize({ width: 900, height: 700 });
+    // Opening comments and resizing the viewport can each change the scale.
+    // Check the new viewport's notification, stage and React label together.
+    await expect.poll(() => harness.page.evaluate((previous: string) => {
+      const { instance: wb, notifiedScale } = (window as unknown as Record<string, any>).resizeWorkbench;
+      const scale = wb.editor.stage.scale;
+      const label = wb.element.querySelector('[aria-label="当前幻灯片缩放"]').textContent;
+      return { notified: notifiedScale === scale, changed: label !== previous, correct: label === `${Math.round(scale * 100)}%` };
+    }, result.zoom)).toEqual({ notified: true, changed: true, correct: true });
+  } finally {
+    const failures = await harness.page.evaluate(async () => {
+      const { instance: wb, session, offResize, failures } = (window as unknown as Record<string, any>).resizeWorkbench;
+      offResize();
+      await wb.dispose();
+      await session.dispose();
+      return failures;
+    });
+    expect(failures).toEqual([]);
+  }
 });
 
 it("opens complete daily dialogs over LAN HTTP without UUID/clipboard, validates hidden tabs and commits selected objects in one undo", async () => {
