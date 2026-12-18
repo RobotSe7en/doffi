@@ -1,0 +1,61 @@
+name: Workbench performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Benchmark suite
+        type: choice
+        options: [daily, stress]
+        default: daily
+      tier:
+        description: Daily workload (ultra runs Word only)
+        type: choice
+        options: [standard, heavy, ultra]
+        default: standard
+      stress:
+        description: Stress group or individual benchmark
+        type: choice
+        options: [official, phase2-4, phase3-2, phase4-2, phase5-1, long-session]
+        default: official
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-project
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: sudo apt-get install -y poppler-utils
+      - run: pnpm build
+      - if: inputs.suite == 'daily'
+        env:
+          TIER: ${{ inputs.tier }}
+        run: |
+          args=(--tier "$TIER")
+          if [[ "$TIER" == ultra ]]; then args+=(--only word); fi
+          pnpm perf:daily "${args[@]}"
+      - if: inputs.suite == 'stress'
+        env:
+          TASK: ${{ inputs.stress }}
+        shell: bash
+        run: |
+          mkdir -p .cache
+          pnpm perf:stress --only "$TASK" 2>&1 | tee .cache/stress.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-${{ inputs.suite }}-${{ github.run_attempt }}
+          include-hidden-files: true
+          path: |
+            .cache/perf-runs/*/*.json
+            .cache/perf-runs/*/report.md
+            .cache/v3-phase2-4/metrics.json
+            .cache/v3-phase3-2/metrics.json
+            .cache/phase4-2-presentation-ui/metrics.json
+            .cache/phase5-1-node/*.json
+            .cache/stress.log

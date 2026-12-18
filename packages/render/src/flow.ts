@@ -686,14 +686,13 @@ export function pageFlow(
           gap = spacer(tail.parentNode!, tail, target);
         let gapHeight = parseFloat(gap.style.height);
         const first = firstClientRect(tail);
-        if (first && first.top < target - 0.25 && gap.getBoundingClientRect().top >= target - 0.5) {
-          gapHeight += target - first.top;
-          gap.style.height = gapHeight + "px";
-          cachedFlowTop = undefined;
-        } else if (inset && first && first.top < target - 0.25) {
-          // Negative font leading can lift the first glyph above the block
-          // spacer and into the repeated header. Reserve the measured overhang.
-          gapHeight += target - first.top;
+        // The first run is not necessarily the tallest. Preserve the measured
+        // overhang of the overflowing run when moving the whole visual line.
+        // Otherwise it can overflow the top of every successive column.
+        const overhang = line.rect.top - effectiveTop;
+        if (first && first.top - overhang < target - 0.25 &&
+            (overhang > 0 || inset || gap.getBoundingClientRect().top >= target - 0.5)) {
+          gapHeight += target - (first.top - overhang);
           gap.style.height = gapHeight + "px";
           cachedFlowTop = undefined;
         }

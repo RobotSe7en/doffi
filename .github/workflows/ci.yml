@@ -28,6 +28,6 @@ jobs:
       - run: pnpm typecheck:built
         env:
           NODE_OPTIONS: --max-old-space-size=8192
-      - run: pnpm exec vitest run --maxWorkers=1
-      - run: pnpm --filter @doffi/node exec vitest run --maxWorkers=1 tests/v3-word-pagination.test.ts
-      - run: node scripts/v3-wave-b-smoke.mjs
+      - run: pnpm test:fidelity --maxWorkers=1
+      - run: pnpm perf:kernel
+      - run: pnpm test:fidelity:smoke

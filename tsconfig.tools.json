@@ -17,7 +17,7 @@
   "include": [
     "*.config.ts",
     "tests/**/*.ts",
-    "packages/*/tests/**/*.ts",
+    "tests/**/*.tsx",
     "scripts/**/*.mjs"
   ]
 }

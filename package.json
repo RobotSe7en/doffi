@@ -22,7 +22,12 @@
     "check": "pnpm check:boundaries && pnpm build && pnpm check:compat && pnpm typecheck:built && pnpm exec vitest run --maxWorkers=1",
     "typecheck:built": "tsc --project apps/playground/tsconfig.json && NODE_OPTIONS=--max-old-space-size=8192 tsc --project tsconfig.tools.json",
     "test:built": "vitest run",
-    "check:compat": "node scripts/check-compat.mjs"
+    "check:compat": "node scripts/check-compat.mjs",
+    "test:fidelity": "vitest run --project fidelity",
+    "test:fidelity:smoke": "node tests/fidelity/workbench-parity/lan-http-smoke.mjs",
+    "perf:kernel": "vitest run --project perf-kernel --maxWorkers=1",
+    "perf:daily": "node tests/performance/daily/run-daily.mjs",
+    "perf:stress": "node tests/performance/stress/run-stress.mjs"
   },
   "devDependencies": {
     "@doffi/core": "workspace:*",
@@ -38,7 +43,11 @@
     "vite": "8.3.5",
     "vitest": "5.0.5",
     "@doffi/render": "workspace:*",
-    "@doffi/node": "workspace:*"
+    "@doffi/node": "workspace:*",
+    "fflate": "0.8.3",
+    "parse5": "8.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
   },
   "repository": {
     "type": "git",
