@@ -132,6 +132,20 @@ export function composeWordContinuationCells(
                       parent: project(row.dataset.nodeId!),
                     })
                   : css.get(base);
+              // Word for Mac extends the restart cell's solid shading through
+              // the entire merge. Keep physical paints for borders, conditional
+              // bands without an owner fill, and hosts using row-local shading.
+              if (index === 0 && height > 1) {
+                const fill = appearance["background-color"];
+                if (fill && fill !== "transparent") {
+                  ownViewStyle(cell, "--sdk-word-merge-fill");
+                  cell.style.setProperty("--sdk-word-merge-fill", fill);
+                  // A shared background closes subpixel seams between adjacent
+                  // paints. Offset rows still need their individual silhouettes.
+                  if (!spacing && !geometryBox && !hasExceptions)
+                    cell.style.setProperty("background-color", "var(--sdk-word-merge-base,transparent)", "important");
+                }
+              }
               let paint = paints[index];
               if (!paint) {
                 if (++count > limits.maxNodes)

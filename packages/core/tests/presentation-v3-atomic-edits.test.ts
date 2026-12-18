@@ -86,3 +86,21 @@ it("checks the projected source identity inside the edit queue before allocating
     expect(node(a.nodeId).text).toBe("AXQ远CD"); await session.undo(); expect(node(a.nodeId).text).toBe("AXB远CD");
   } finally { await session.dispose(); }
 });
+
+it("applies a transition across slides in one undo and restores each previous effect", async () => {
+  const { session, chunkId } = await fixture();
+  try {
+    const other = await session.duplicateSlide(chunkId);
+    const wipe = { wipe: "u", speed: "med", advanceOnClick: false } as const;
+    const read = () => [chunkId, other].map(id => session.getSlide(id)!.roots[0]!.attributes["data-office-wipe"]);
+    await session.setSlideTransition(other, wipe);
+    await expect(session.setSlideTransition([chunkId, "slide.missing"], wipe)).rejects.toThrow();
+    expect(read()).toEqual([undefined, "u"]);
+    const applied = vi.spyOn(session.client, "applyLocalOps");
+    await session.setSlideTransition([chunkId, other], { ...wipe, wipe: "none" });
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(read()).toEqual(["none", "none"]);
+    await session.undo(); expect(read()).toEqual([undefined, "u"]);
+    await session.redo(); expect(read()).toEqual(["none", "none"]);
+  } finally { await session.dispose(); }
+});

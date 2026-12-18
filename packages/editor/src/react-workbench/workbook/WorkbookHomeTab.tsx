@@ -99,6 +99,36 @@ function MenuTool({
     </span>
   );
 }
+const quickStyles = [
+  ["差", "#9c0006", "#ffc7ce"], ["好", "#006100", "#c6efce"], ["适中", "#9c5700", "#ffeb9c"],
+  ["计算", "#fa7d00", "#f2f2f2", "bold"], ["检查单元格", "#ffffff", "#808080", "bold"],
+  ["解释性文本", "#808080", undefined, "italic"], ["警告文本", "#ff0000", undefined, "bold"],
+  ["链接单元格", "#fa7d00", undefined, "underline"],
+] as const;
+
+function QuickStyles({controller:c,disabled}:{controller:WorkbookController;disabled:boolean}) {
+  const normal = c.session.getStyles().workbook.cellStyles?.names.find(n=>!n.hidden && n.builtinId===0);
+  return <div className="wb-cell-style-gallery" role="group" aria-label="快速单元格样式">
+    <button type="button" disabled={disabled} aria-label="常规单元格样式"
+      aria-pressed={normal ? c.state.format?.namedCellStyleId===normal.styleId : false}
+      onClick={()=>c.run(()=>normal ? c.editor.applyNamedCellStyle(normal.styleId) : c.editor.applyStyleToSelection(0))}>
+      {normal?.name ?? "常规"}
+    </button>
+    {quickStyles.map(([label,color,fill,emphasis])=>{
+      const style = {
+        color, "--office-cell-foreground-color":color, "--office-cell-foreground-tint":"0",
+        "--office-cell-foreground-native-alpha":"initial",
+        ...(fill ? { "background-color":fill, "--office-cell-fill-color":fill, "--office-cell-fill-kind":"solid",
+          "--office-cell-fill-tint":"0", "--office-cell-fill-native-alpha":"initial" } : {}),
+        "font-weight":emphasis==="bold"?"bold":"normal", "font-style":emphasis==="italic"?"italic":"normal",
+        "text-decoration-line":emphasis==="underline"?"underline":"none",
+      };
+      return <button type="button" key={label} disabled={disabled} title={label}
+        style={{color,backgroundColor:fill,fontWeight:style["font-weight"],fontStyle:style["font-style"],textDecoration:style["text-decoration-line"]}}
+        onClick={()=>c.run(()=>c.editor.formatSelection(style))}>{label}</button>;
+    })}
+  </div>;
+}
 export function WorkbookHomeTab({
   controller: c,
 }: WorkbookHomeTabProps): ReactElement {
@@ -470,6 +500,7 @@ export function WorkbookHomeTab({
           icon="tableFormat"
           large
         />
+        <QuickStyles controller={c} disabled={disabled}/>
         <MenuTool
           controller={c}
           label="命名单元格样式"

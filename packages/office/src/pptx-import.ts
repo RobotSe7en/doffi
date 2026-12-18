@@ -1,4 +1,4 @@
-import { DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
+import { parseSlideTransition, projectSlideTransition, DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
 import type { ContentDocumentModel, ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
 import type { DocumentZipOptions } from "./document-zip.js";
 import { openOpc } from "./ooxml/package.js";
@@ -43,18 +43,56 @@ class Importer {
   createSurface(path: string, kind: "master" | "layout" | "slide" | "notes-master" | "notes", id: string, themeId: string, source: XmlNode): Surface {
     const root = this.context.make("section", { "data-office-kind": kind, "data-office-story": kind, class: themeId });
     const transition = child(source, "transition", P);
-    // LibreOffice emits a container with no effect on some static surfaces.
-    if (transition && (transition.content.some(item => typeof item !== "string" || item.trim()) ||
-        [...transition.attrs].some(([name, v]) => name === " advClick" ? !["1", "true"].includes(v) : name !== " spd" && !name.startsWith("http://www.w3.org/2000/xmlns/ ")))) {
-      const effect = child(transition, "wipe", P);
-      if (!this.context.compatiblePreview || !effect) unsupported(transition, "Slide transitions are outside the static PPT scope.");
-      check(transition, ["wipe"], P);
-      check(effect, [], P);
-      checkAttributes(transition, ["spd", "advClick"]);
-      checkAttributes(effect, ["dir"]);
-      if (!["l", "r", "u", "d"].includes(value(effect, "dir") ?? "l")) fail(effect, "A wipe direction is invalid.");
-      bool(transition, "advClick", true);
-      this.context.retainPreview("transition", root.attrs["data-node-id"]!, transition, "Slide transitions require compatible preview.");
+    if (transition) {
+      const effects = elements(transition, undefined, P);
+      const hasEffect = transition.content.some(item => typeof item !== "string" || item.trim());
+      const customTiming = [...transition.attrs].some(([name, v]) => name === " advClick" ? !["1", "true"].includes(v) : name !== " spd" && !name.startsWith("http://www.w3.org/2000/xmlns/ "));
+      if ((hasEffect || customTiming) && !this.context.compatiblePreview)
+        unsupported(transition, "Slide transitions are outside the static PPT scope.");
+      if (this.context.compatiblePreview) {
+        check(transition, ["wipe", "fade", "cut", "push", "cover", "pull", "split", "blinds", "checker", "randomBar", "comb", "zoom", "circle", "diamond", "plus", "wedge"], P);
+        if (effects.length > 1) fail(transition, "A slide can only have one transition effect.");
+        const durationKey = "http://schemas.microsoft.com/office/powerpoint/2010/main dur";
+        const attrs = new Map(transition.attrs);
+        const duration = attrs.get(durationKey);
+        attrs.delete(durationKey);
+        const ignorable = "http://schemas.openxmlformats.org/markup-compatibility/2006 Ignorable";
+        if (duration !== undefined && attrs.has(ignorable) &&
+            transition.namespaces[attrs.get(ignorable)!] === "http://schemas.microsoft.com/office/powerpoint/2010/main")
+          attrs.delete(ignorable);
+        checkAttributes({ ...transition, attrs }, ["spd", "advClick", "advTm"]);
+        const effect = effects[0], kind = effect?.name;
+        let wipe = "none", params: object | undefined;
+        if (effect) {
+          check(effect, [], P);
+          const dir = value(effect, "dir");
+          switch (kind) {
+            case "wipe":
+              checkAttributes(effect, ["dir"]);
+              if (dir === "none") fail(effect, "Invalid wipe direction.");
+              wipe = dir ?? "l"; break;
+            case "fade": case "cut":
+              checkAttributes(effect, ["thruBlk"]);
+              params = { kind, thruBlk: bool(effect, "thruBlk", false) }; break;
+            case "split":
+              checkAttributes(effect, ["orient", "dir"]);
+              params = { kind, dir: dir ?? "out", orient: value(effect, "orient") ?? "horz" }; break;
+            case "push": case "cover": case "pull":
+              checkAttributes(effect, ["dir"]); params = { kind, dir: dir ?? "l" }; break;
+            case "zoom": case "blinds": case "checker": case "randomBar": case "comb":
+              checkAttributes(effect, ["dir"]); params = { kind, dir: dir ?? (kind === "zoom" ? "out" : "horz") }; break;
+            default: checkAttributes(effect, []); params = { kind };
+          }
+        }
+        const ms = (text?: string) => text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : NaN;
+        const advanceOnClick = bool(transition, "advClick", true);
+        try {
+          projectSlideTransition(root.attrs, parseSlideTransition({ wipe, effect: params,
+            speed: value(transition, "spd") ?? "fast", advanceOnClick,
+            advanceAfterMs: ms(value(transition, "advTm")), durationMs: ms(duration) }));
+        } catch { fail(transition, "Invalid slide transition effect or timing."); }
+        if (effect || customTiming) this.context.retainPreview("transition", root.attrs["data-node-id"]!, transition, "Slide transitions require compatible preview.");
+      }
     }
     const surface = { id, root, source, themeId }; this.context.surfaces.set(path, surface); this.roots.push(root); return surface;
   }

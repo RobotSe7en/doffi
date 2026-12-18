@@ -21,13 +21,13 @@ function mountDialog(Component, options) { const container = document.createElem
 function createWorkbookFormatDialog(options) { return mountDialog(WorkbookFormatDialog, options); }
 function createWorkbookSheetDialog(root, session, editor, run) { return mountDialog(WorkbookSheetDialog, {root, session, editor, run}); }
 window.dialogApi={createWorkbookFormatDialog,createWorkbookSheetDialog,resolvePreviewFontsInScope,DialogError};
-window.createDaily = async(originalValues = false)=>{
+window.createDaily = async(originalValues = false, custom, macPointScale = false)=>{
  const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
- await importXlsxToChunkedPackage(new Uint8Array(originalValues ? ${JSON.stringify(Array.from(values))} : ${JSON.stringify(Array.from(bytes))}),store,{documentId:'daily-ui'});
+ await importXlsxToChunkedPackage(new Uint8Array(custom ?? (originalValues ? ${JSON.stringify(Array.from(values))} : ${JSON.stringify(Array.from(bytes))})),store,{documentId:'daily-ui'});
  let session=core.createWorkbookKernelSession({actorId:'seed',store,clientOptions:{inlineFallback:true}});await session.open();let sheet=session.getStyles().workbook.sheets[0].sheetId;if(!originalValues)await session.setCell(sheet,0,0,{value:1234.567});await session.flush();await session.dispose();
  session=core.createWorkbookKernelSession({actorId:'daily',store,clientOptions:{workerUrl:'/workbook-worker.js'}});await session.open();let loads=0;
  const fonts=[{family:'Doffi Sans SC',aliases:['Daily Font'],load:async()=>{loads++;return(await fetch('/fonts/sans-regular.woff2')).arrayBuffer()}}];
- const wb=mountWorkbookWorkbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
+ const wb=mountWorkbookWorkbench(window.mountRoot??document.getElementById('host'),session,{mode:'edit',fonts,macPointScale,onError:error=>window.reported.push(String(error))});await wb.ready;await wb.settled();
  const css=async(row=0,column=0)=>{const cell=await session.getCell(sheet,row,column),{workbook,themeCss}=session.getStyles(),e=workbook.styles[cell.styleId||0],r=new core.SourceStyleResolver([themeCss],core.DEFAULT_DOCUMENT_READ_LIMITS);return r.get({tag:'td',attrs:{class:e?.cssClass||'',style:e?.css||''},parent:{tag:'section',attrs:{class:'xlsx-theme'},parent:undefined}})};
  window.daily={core,store,session,wb,fonts,css,sheet,loads:()=>loads,export:async()=>{await session.flush();const result=await exportChunkedPackageToXlsx(store),next=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'reopen',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importXlsxToChunkedPackage(result.bytes,next,{documentId:'reopen'});const s=core.createWorkbookKernelSession({actorId:'reopen',store:next,clientOptions:{inlineFallback:true}});await s.open();const resultStyles=s.getStyles(),cell=await s.getCell(resultStyles.workbook.sheets[0].sheetId,0,0);await s.dispose();return{styles:resultStyles,cell}}};return window.daily;
 }; window.reported=[];
@@ -409,6 +409,150 @@ it("paints the visible blank Excel grid at 100% and 125% without extending the s
       expect(state.line).toBeLessThan(250); expect(state.empty).toBe(255);
       expect(state.hit).toBeUndefined(); expect(state.same).toBe(true); expect(state.undo).toBe(false);
     }
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("MAC-XLSX selects a scaled native table button and filters only the data rows, with undo and redo", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  const table = readFileSync(new URL("../../../examples/xlsx/05-native-table.xlsx", import.meta.url));
+  try {
+    const point = await h.page.evaluate(async bytes => {
+      const w = window as any;
+      await w.createDaily(true, bytes, true);
+      const surface = w.daily.wb.editor.surface;
+      const normal = surface.screenScale;
+      surface.setZoom(1.25);
+      await surface.settled();
+      const cell = surface.cellRect(0, 0), rect = surface.element.getBoundingClientRect(), ratio = surface.screenScale;
+      return { normal, ratio, x: rect.left + (cell.x + cell.width - 8) * ratio, y: rect.top + (cell.y + cell.height - 8) * ratio };
+    }, Array.from(table));
+    expect(point.normal).toBe(.75);
+    expect(point.ratio).toBe(.9375);
+    await h.page.mouse.click(point.x, point.y);
+    const popup = h.page.locator("[data-workbook-filter]");
+    await popup.getByLabel("筛选值").fill("甲", { timeout: 2000 });
+    await popup.getByRole("button", { name: "筛选", exact: true }).click();
+    await popup.waitFor({ state: "detached", timeout: 3000 });
+    const result = await h.page.evaluate(async () => {
+      const { session, wb } = (window as any).daily;
+      const read = async () => {
+        await wb.settled();
+        const metadata = session.getStyles().workbook.sheets[0].metadata;
+        return [metadata.tables[0].autoFilter.columns[0]?.criterion?.values[0] ?? null, !!metadata.autoFilter,
+          wb.editor.surface.axisSize("row", 5) > 0, !!wb.editor.surface.cellRect(2, 0)];
+      };
+      const filtered = await read();
+      await session.undo(); const undone = await read();
+      await session.redo(); const redone = await read();
+      return { filtered, undone, redone, errors: (window as any).reported };
+    });
+    expect(result).toEqual({ filtered: ["甲", false, true, false], undone: [null, false, true, true], redone: ["甲", false, true, false], errors: [] });
+  } finally { await h.close(); }
+});
+
+it("MAC-XLSX uses a shared screen origin for Mac grid, scroll track and drawing layers", async () => {
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const offsets = await h.page.evaluate(async bytes => {
+      const w = window as any;
+      await w.createDaily(true, bytes, true);
+      const { wb, session } = w.daily;
+      const surface = wb.editor.surface;
+      const offsets: number[] = [];
+      for (const zoom of [1, 1.5]) {
+        surface.setZoom(zoom);
+        await wb.settled();
+        const origin = surface.element.getBoundingClientRect().left;
+        const x = surface.cellRect(0, 0).x * surface.screenScale;
+        for (const selector of ["[data-workbook-v3-drawings]", '[data-workbook-scrollbar="horizontal"]']) {
+          offsets.push(Math.abs(surface.element.querySelector(selector).getBoundingClientRect().left - origin - x));
+        }
+        offsets.push(Math.abs(x - 22 * zoom));
+      }
+      await wb.dispose(); await session.dispose();
+      return offsets;
+    }, Array.from(readFileSync(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))));
+    expect(Math.max(...offsets)).toBeLessThan(.1);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("applies and undoes an editable quick style in the wide Excel ribbon and keeps the menu at narrow widths",async()=>{
+  const h=await createWorkbenchV3Browser({entry}),p=h.page;
+  try {
+    await p.setViewportSize({width:1920,height:980});
+    await p.evaluate(async()=>{await (window as any).createDaily();});
+    const gallery=p.getByRole("group",{name:"快速单元格样式"});
+    await gallery.waitFor({state:"visible",timeout:3000});
+    const read=()=>p.evaluate(async()=>{const d=(window as any).daily;await d.wb.settled();return {cell:await d.session.getCell(d.sheet,0,0),css:await d.css()};});
+    const before=await read();
+    await gallery.getByRole("button",{name:"好",exact:true}).click();
+    const after=await read();
+    expect(after.cell.value).toEqual(before.cell.value);
+    expect(after.css["background-color"].toLowerCase()).toBe("#c6efce");
+    expect(after.css.color.toLowerCase()).toBe("#006100");
+    await p.evaluate(async()=>{await (window as any).daily.session.undo();});
+    expect((await read()).cell).toEqual(before.cell);
+    await p.setViewportSize({width:1050,height:800});
+    await gallery.waitFor({state:"hidden",timeout:3000});
+    expect(await p.getByRole("button",{name:"命名单元格样式",exact:true}).isEnabled()).toBe(true);
+    expect(await p.evaluate(()=>(window as any).reported)).toEqual([]);
+  } finally {await h.close();}
+});
+
+it("MAC-XLSX paints one untinted active cell across a frozen merge and centers text at both zoom levels", async () => {
+  const parts = new Map(readDocumentZip(new Uint8Array(readFileSync(new URL("../../../examples/xlsx/03-structure.xlsx", import.meta.url)))));
+  const path = "xl/worksheets/sheet1.xml";
+  parts.set(path, new TextEncoder().encode(new TextDecoder().decode(parts.get(path)!)
+    .replace('<mergeCells count="2">', '<mergeCells count="3"><mergeCell ref="A1:D1"/>')));
+  const h = await createWorkbenchV3Browser({ entry });
+  try {
+    const result = await h.page.evaluate(async input => {
+      const w = window as any;
+      await w.createDaily(true, input, true);
+      const { wb, session } = w.daily, surface = wb.editor.surface;
+      try {
+        const states = [];
+        for (const zoom of [1, 1.5]) {
+          surface.setZoom(zoom);
+          await wb.settled();
+          const box = surface.cellRect(0, 0), canvas = surface.interactionCanvas;
+          const scale = surface.screenScale * devicePixelRatio;
+          const alpha = (x: number, y: number) => canvas.getContext("2d")
+            .getImageData(Math.floor((x + box.x) * scale), Math.floor((y + box.y) * scale), 1, 1).data[3];
+          const split = surface.axisSize("column", 0);
+          states.push([alpha(6, box.height / 2), alpha(split - 1, box.height / 2),
+            alpha(box.width - 1, box.height / 2), alpha(box.width - 10, 1)]);
+        }
+        const ctx = document.createElement("canvas").getContext("2d")!;
+        const strokes: string[] = [], tops: number[] = [];
+        ctx.strokeText = value => { strokes.push(value); };
+        ctx.fillText = (_value, _x, y) => { tops.push(y); };
+        const painter = surface.painter;
+        // Simulate installed system families even on the CI font image.
+        const resolve = painter.resolvedFamily;
+        painter.resolvedFamily = (name: string) => name;
+        const draw = (value: string, family: string, weight: string) => painter.text(ctx,
+          { x: 0, y: 0, width: 120, height: 48 }, { value, styleId: 0 },
+          { "font-family": family, "font-size": "12pt", "font-weight": weight, "--office-cell-vertical": "center" });
+        try {
+          draw("复核", "SimSun", "bold"); draw("审定", "黑体", "700");
+          draw("小计", "SimSun", "normal"); draw("合计", "Microsoft YaHei", "bold");
+          const face = new FontFace("SimSun", 'local("Arial")', { weight: "700" });
+          document.fonts.add(face);
+          try { draw("注册字面", "SimSun", "700"); } finally { document.fonts.delete(face); }
+        } finally { painter.resolvedFamily = resolve; }
+        return { states, strokes, tops };
+      } finally { await wb.dispose(); await session.dispose(); }
+    }, Array.from(writeOpcZip(parts)));
+    for (const [inside, split, right, top] of result.states) {
+      expect([inside, split]).toEqual([0, 0]);
+      expect(right).toBeGreaterThan(100);
+      expect(top).toBeGreaterThan(100);
+    }
+    expect(result.strokes).toEqual(["复核", "审定"]);
+    for (const top of result.tops) expect(top).toBeCloseTo(16, 2);
     expect(h.errors).toEqual([]);
   } finally { await h.close(); }
 });

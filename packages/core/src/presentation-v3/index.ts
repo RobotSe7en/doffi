@@ -1,3 +1,5 @@
+export { parseSlideTransition, projectSlideTransition, readSlideTransition } from "./schema.js";
+export type { PresentationSlideTransition } from "./schema.js";
 export * from "./types.js";
 export type { PresentationAppearance, PresentationTableCellEdit, PresentationChartEdit, PresentationListOptions } from "./object-editing.js";
 export { PresentationSharedDataSchema, validatePresentationSharedData, presentationPositionBetween, presentationPositionValid } from "./schema.js";

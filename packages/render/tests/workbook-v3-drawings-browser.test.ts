@@ -215,3 +215,47 @@ it("reuses current chart bindings and measured SVG on scroll, then invalidates t
     expect(result.scroll).toEqual({ chartReads: 0, textMeasures: 0 }); expect(result.editedReads).toBe(1); expect(result.chartReads).toBe(2); expect(result.edited).not.toBe(result.before); expect(result.undo).toBe(result.before); expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 }, 120000);
+
+it("reserves measured rich-title and horizontal legend bands independently of asymmetric value labels",async()=>{
+  const files = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url)))));
+  const path="xl/charts/chart1.xml";
+  const xml=new TextDecoder().decode(files.get(path)!).replace('legendPos val="b"','legendPos val="t"')
+    .replace('<c:numFmt','<c:majorGridlines/><c:numFmt')
+    .replace('anchor="t"','anchor="t" anchorCtr="1"').replaceAll('sz="2400"','sz="1000"')
+    .replace('</c:chartSpace>','<c:spPr><a:ln w="25400"><a:solidFill><a:srgbClr val="D02050"/></a:solidFill></a:ln></c:spPr></c:chartSpace>')
+    .replace('<c:crossAx val="200"/>','<c:spPr><a:ln><a:noFill/></a:ln></c:spPr><c:crossAx val="200"/>');
+  files.set(path,new TextEncoder().encode(xml));
+  const h=await createWorkbookUIBrowser({rows:100,columns:20,formulas:20,importBytes:writeOpcZip(files)});
+  try {
+    const r=await h.page.evaluate<Record<string,any>>(`(async()=>{
+      await openWorkbook();
+      const editor=window.__workbookUIEditor,s=editor.surface;
+      const root=s.element.querySelector('[data-workbook-v3-drawings]').shadowRoot;
+      const chart=[...root.querySelectorAll('[data-office-view="workbook-chart"]')].find(n=>n.textContent.includes('图表 column'));
+      const title=chart.querySelector('[data-sdk-chart-title]'),box=chart.getBoundingClientRect();
+      const entries=[...chart.querySelectorAll('[data-sdk-chart-legend-entry]')].map(e=>e.getBoundingClientRect());
+      const left=Math.min(...entries.map(b=>b.left)),right=Math.max(...entries.map(b=>b.right));
+      const labels=chart.querySelector('[data-sdk-chart-axis="value"]').getBoundingClientRect();
+      const t=title.getBoundingClientRect(),text=title.firstElementChild.getBoundingClientRect();
+      const axis=role=>chart.querySelector('[data-sdk-chart-axis="'+role+'"]');
+      return {grid:chart.querySelector('[data-sdk-chart-grid="value"]').getAttribute('stroke'),
+        stroke:axis('value').getAttribute('stroke'),width:axis('value').getAttribute('stroke-width'),
+        hidden:axis('category').getAttribute('stroke'),font:chart.querySelector('[data-sdk-chart-legend-entry] text').getAttribute('font-size'),
+        count:entries.length,legendCenter:(left+right-box.left-box.right)/2,
+        titleCenter:(text.left+text.right-box.left-box.right)/2,
+        gap:Math.min(...entries.map(b=>b.top))-t.bottom,
+        below:labels.top-Math.max(...entries.map(b=>b.bottom)),height:t.height,errors:window.__workbookErrors};
+    })()`);
+    expect(r.errors).toEqual([]);expect(r.count).toBeGreaterThan(0);
+    expect(r.stroke).toMatch(/^#000000$|^rgba?\(0,\s*0,\s*0(?:,\s*1)?\)$/);
+    expect(r.grid).toBe(r.stroke);
+    expect(Number(r.width)).toBe(.75);
+    expect(r.hidden).toBe("none");
+    expect(Number(r.font)).toBeCloseTo(10, 2);
+    expect(Math.abs(r.titleCenter)).toBeLessThan(1);
+    expect(Math.abs(r.legendCenter)).toBeLessThan(1);
+    expect(r.height).toBeGreaterThan(8); expect(r.height).toBeLessThan(32);
+    expect(r.gap).toBeGreaterThanOrEqual(0);expect(r.gap).toBeLessThan(20);
+    expect(r.below).toBeGreaterThanOrEqual(0);
+  }finally{await h.close();}
+});

@@ -4,7 +4,7 @@ import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/co
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
 import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
 import type { PresentationV3TextFormatState } from "./state.js";
-export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onCompositionEnd?: () => void }
+export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onEscape?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
 const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
@@ -71,11 +71,29 @@ export class PresentationV3TextInput {
     if (unpin) this.off.push(unpin);
     const start = (): void => { this.bufferEpoch++; this.composing = true; this.options.onSelectionChange?.(); };
     const end = (): void => { this.composing = false; this.capture(true); void this.queue.then(() => this.options.onCompositionEnd?.()).catch(error => this.options.onError?.(error)); };
-    const input = (event: Event): void => { if (!this.composing && !(event as InputEvent).isComposing) this.capture(true); };
+    const input = (event: Event): void => {
+      if (this.composing || (event as InputEvent).isComposing) return;
+      if ((event as InputEvent).inputType?.startsWith("delete")) {
+        // Chromium leaves a placeholder break when the last visible
+        // character is deleted. Do not commit it as a real line break.
+        const node = this.nativeSelection()?.anchorNode;
+        const current = node?.nodeType === 1 ? node as Element : node?.parentElement;
+        const paragraph = current?.closest<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6");
+        const br = paragraph?.querySelector<HTMLBRElement>(":scope > br:not([data-node-id])");
+        if (paragraph && br && element.contains(paragraph) && contentText(paragraph) === "\n")
+          emptyCaretNodes.add(br);
+      }
+      this.capture(true);
+    };
     const keydown = (event: KeyboardEvent): void => {
       event.stopPropagation(); if (this.composing || event.isComposing) return;
       if ((event.ctrlKey || event.metaKey) && ["z", "y"].includes(event.key.toLowerCase())) { event.preventDefault(); void this.history(event.key.toLowerCase() === "y" || event.shiftKey); return; }
-      if (event.key === "Escape") { event.preventDefault(); void this.finish(); }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (this.options.onEscape) this.options.onEscape();
+        else void this.finish();
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") { event.preventDefault(); this.typingFormat = {}; this.select({ from: 0, to: contentText(this.element).length }); this.options.onSelectionChange?.(); return; }
       if ((event.ctrlKey || event.metaKey) && ["b", "i", "u"].includes(event.key.toLowerCase())) { event.preventDefault(); const field = event.key.toLowerCase() === "b" ? "bold" : event.key.toLowerCase() === "i" ? "italic" : "underline"; void this.toggleFormat(field).catch(error => this.options.onError?.(error)); }
       if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void this.editParagraph(false).catch(error => this.options.onError?.(error)); }
@@ -130,6 +148,11 @@ export class PresentationV3TextInput {
     const root = element.getRootNode();
     if (root !== element.ownerDocument) { root.addEventListener("selectionchange", selectionChanged); this.off.push(() => root.removeEventListener("selectionchange", selectionChanged)); }
     element.focus();
+    // A non-editable list marker can leave the editing host focused without
+    // a DOM range. In that state the browser drops typed characters.
+    const selection = this.nativeSelection();
+    if (!selection?.rangeCount || !element.contains(selection.anchorNode))
+      this.select({ from: 0, to: 0 }, 0);
   }
   private listen<T extends keyof HTMLElementEventMap>(name: T, listener: (event: HTMLElementEventMap[T]) => void): void { this.element.addEventListener(name, listener as EventListener); this.off.push(() => this.element.removeEventListener(name, listener as EventListener)); }
   private node(): SlideNodeView { const node = this.session.getSlide(this.target.chunkId)?.nodes.get(this.target.nodeId); if (!node) throw new DocumentError("RevisionConflict", "The editing text node was removed."); return node; }
@@ -235,7 +258,11 @@ export class PresentationV3TextInput {
       if (current.nodeType === 3) { const text = current as Text; if (at <= text.length) return { node: text, offset: Math.max(0, at) }; at -= text.length; last = text; }
       else if ((current as Element).tagName === "BR") { if (at <= 1) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].findIndex(child => child === current) + (at ? 1 : 0) }; at--; }
     }
-    return last ? { node: last, offset: last.length } : { node: root, offset: 0 };
+    if (last) return { node: last, offset: last.length };
+    // An empty bulleted paragraph starts with a generated non-editable
+    // marker. Offset zero before that marker can jump to the preceding line.
+    const br = [...root.childNodes].findIndex(node => emptyCaretNodes.has(node));
+    return { node: root, offset: Math.max(0, br) };
   }
   private select(selected: PresentationTextSelection, paragraphIndex?: number): void {
     const range = this.element.ownerDocument.createRange(), paragraphs = [...this.element.querySelectorAll<HTMLElement>("p,li,h1,h2,h3,h4,h5,h6")];

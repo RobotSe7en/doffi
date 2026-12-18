@@ -26,6 +26,19 @@ describe("Worker-owned axis projections", () => {
     expect(window.rowHeights).toEqual([20, 20, 35, 20]);
     expect(engine.resolveAxisWindow("s", 0, 0, 0, 0).rows).toEqual([]);
   });
+  it("visits fractional row and column boundaries once across frozen and hidden ranges", () => {
+    const engine = store(60), rows = engine.rowHeights.get("s")!, columns = engine.columnWidths.get("s")!;
+    for (let i = 0; i < 60; i++) {
+      rows.set(i, i >= 21 && i < 40 ? 0 : 14 / .75);
+      columns.set(i, i >= 21 && i < 40 ? 0 : 16 / .75);
+    }
+    const visible = Array.from({ length: 60 }, (_, i) => i).filter(i => i < 21 || i >= 40);
+    const view = engine.resolveAxisWindow("s", 0, 0, columns.prefix(60), rows.prefix(60));
+    expect(view.rows).toEqual(visible);
+    expect(view.cols).toEqual(visible);
+    expect(view.rowOffsets).toEqual(visible.map(i => rows.prefix(i)));
+    expect(view.colOffsets).toEqual(visible.map(i => columns.prefix(i)));
+  });
   it("rejects invalid pixels, sheets and coordinates", () => {
     const engine = store(3);
     expect(() => engine.resolveAxisWindow("s", -1, 0, 30, 40)).toThrow();
@@ -109,4 +122,22 @@ it("skips native column projection when only row metrics change and reprojects o
   expect(engine.queryAxisPosition("s",0,1).width).toBe(80);
   expect(engine.queryAxisPosition("s",0,2).width).toBe(111);
   expect(engine.queryAxisPosition("s",0,3).width).toBe(0);expect(widths.get(3)).toBe(72);
+});
+
+it("uses Normal metrics for automatic rows only, retaining explicit, hidden and manually resized axes", () => {
+  const sheet = {sheetId:"auto",name:"A",rowCount:8,columnCount:5,tileIds:[],defaultRowHeight:24,
+    metadata:{defaultColumnWidth:10,rowDimensions:[{from:1,to:1,heightPt:9},{from:2,to:2,hidden:true}],columnDimensions:[],frozen:{rows:3,columns:0}}};
+  const engine = new ColumnarWorkbookStore({sheets:[sheet,{...sheet,sheetId:"custom",name:"B",metadata:{...sheet.metadata,defaultRowHeightCustom:true}}],
+    styles:[null],strings:[""],dateSystem:"1900"});
+  engine.setAxisSize("auto","row",4,35);
+  engine.setLayoutMetrics(8,18,true);
+  const heights = (id:string) => [0,1,2,3,4].map(i=>engine.queryAxisPosition(id,i,0).height);
+  expect(heights("auto")).toEqual([18,12,0,18,35]);
+  expect(heights("custom")).toEqual([24,12,0,24,24]);
+  expect(engine.querySheetAxisMetrics("auto").frozenHeight).toBe(30);
+  engine.setMeasuredRowHeight("auto",3,27);
+  engine.setLayoutMetrics(8,20,true);
+  expect(heights("auto")).toEqual([20,12,0,27,35]);
+  engine.setLayoutMetrics(8,20);
+  expect(heights("auto")).toEqual([24,12,0,27,35]);
 });

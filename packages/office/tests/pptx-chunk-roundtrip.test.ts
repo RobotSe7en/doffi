@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { InMemoryChunkStore, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, openDocument, readSlideTransition } from "@doffi/core";
 import { createPresentationKernelSession } from "../../core/src/presentation-v3/index.js";
 import { importPptx } from "../src/pptx-import.js";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "../src/pptx-chunk-codec.js";
@@ -52,6 +52,7 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
     await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
     const stored = await target.readChunk("slide.0");
     expect(new TextDecoder().decode(stored.snapshot)).not.toContain("<p:timing");
+    expect(new TextDecoder().decode(stored.snapshot)).toContain("data-office-wipe");
     const output = await exportChunkedPackageToPptx(target), reopened = openDocument(importPptx(output.bytes, { documentId: "residual", mode: "compatible" }), { kind: "presentation" });
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["animation", "theme-defaults", "transition"]);
 });
@@ -232,4 +233,97 @@ it("commits original slide snapshots without replaying every page when no audio/
         expect(result.chunkIds.length).toBeGreaterThan(0); expect(kernel).not.toHaveBeenCalled();
         expect((await target.readChunk(result.chunkIds[0]!)).snapshot!.length).toBeGreaterThan(0);
     } finally { kernel.mockRestore(); }
+});
+
+it("overrides a retained wipe atomically and exports explicit none over a layout transition", async () => {
+    const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
+    const source = unzipSync(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))));
+    const slide = "ppt/slides/slide1.xml", layout = "ppt/slideLayouts/slideLayout1.xml";
+    for (const [part, end, dir] of [[slide, "</p:sld>", "r"], [layout, "</p:sldLayout>", "l"]] as const)
+        source[part] = strToU8(strFromU8(source[part]!).replace(end, '<p:transition><p:wipe dir="' + dir + '"/></p:transition>' + end));
+    const target = empty();
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
+    const session = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
+    await session.open();
+    const current = () => session.getSlide("slide.0")!.roots[0]!.attributes["data-office-wipe"];
+    const exportSlide = async () => {
+        await session.flush();
+        const output = await exportChunkedPackageToPptx(target);
+        const xml = strFromU8(unzipSync(output.bytes)[slide]!);
+        expect(xml.match(/<p:transition\b/g)).toHaveLength(1);
+        const model = openDocument(importPptx(output.bytes, { documentId: "effect", mode: "compatible" }), { kind: "presentation" });
+        return model.getNode(model.snapshot().metadata.presentation!.slides[0]!.rootNodeId)!.attributes;
+    };
+    try {
+        const effect = { wipe: "d", advanceOnClick: false, speed: "med" } as const;
+        await expect(session.setSlideTransition("slide.0", { ...effect, wipe: "other" as "d" })).rejects.toThrow(/Invalid slide transition/);
+        await session.setSlideTransition("slide.0", effect);
+        expect(current()).toBe("d");
+        await session.undo(); expect(current()).toBe("r");
+        await session.redo(); expect(current()).toBe("d");
+        expect(await exportSlide()).toMatchObject({ "data-office-wipe": "d", "data-office-advance-click": "false", "data-office-transition-speed": "med" });
+        await session.setSlideTransition("slide.0", { ...effect, wipe: "none" });
+        expect(await exportSlide()).toMatchObject({ "data-office-wipe": "none", "data-office-advance-click": "false" });
+    } finally { await session.dispose(); }
+});
+
+it("roundtrips typed effects, custom durations and zero-delay advance through one native transition", async () => {
+    const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
+    const part = "ppt/slides/slide1.xml";
+    const files = unzipSync(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))));
+    const raw = strFromU8(files[part]!);
+    function input(effects: string) {
+        files[part] = strToU8(raw.replace("</p:sld>", '<p:transition advTm="0" advClick="0">' + effects + '</p:transition></p:sld>'));
+        return zipSync(files);
+    }
+    for (const content of ['<p:push dir="lu"/>', '<p:fade/><p:cut/>', '<p:split orient="diagonal"/>'])
+        expect(() => importPptx(input(content), { documentId:"invalid", mode:"compatible" })).toThrow();
+    const source = input('<p:split orient="vert" dir="in"/>');
+    expect(() => importPptx(source, { documentId:"strict" })).toThrow();
+    const store = empty();
+    await importPptxToChunkedPackage(source, store, { documentId:"pptx-v3",mode:"compatible" });
+    const session = createPresentationKernelSession({ actorId:"editor",store,clientOptions:{inlineFallback:true} });
+    await session.open();
+    try {
+        const root = () => session.getSlide("slide.0")!.roots[0]!.attributes;
+        expect(root()).toMatchObject({"data-office-transition-effect":"split","data-office-transition-orient":"vert",
+            "data-office-transition-dir":"in","data-office-transition-after":"0","data-office-advance-click":"false"});
+        const base = { wipe:"none", speed:"med", advanceOnClick:true } as const;
+        await expect(session.setSlideTransition("slide.0", {...base, advanceAfterMs:-1})).rejects.toThrow();
+        await expect(session.setSlideTransition("slide.0", {...base, wipe:"l", effect:{kind:"push",dir:"u"}})).rejects.toThrow();
+        for (const effect of [{kind:"fade",thruBlk:true},{kind:"cover",dir:"ru"},{kind:"push",dir:"d"},
+            {kind:"blinds",dir:"vert"},{kind:"plus"},{kind:"split",orient:"horz",dir:"out"}] as const) {
+            const value = {...base, effect, durationMs:1250, advanceAfterMs:2430};
+            await session.setSlideTransition("slide.0", value);
+            await session.flush();
+            const output = await exportChunkedPackageToPptx(store);
+            const xml = strFromU8(unzipSync(output.bytes)[part]!);
+            expect(xml.match(/<p:transition\b/g)).toHaveLength(1);
+            expect(xml).toContain("<p:"+effect.kind);
+            const model = openDocument(importPptx(output.bytes,{documentId:"reopen",mode:"compatible"}),{kind:"presentation"});
+            const attrs = model.getNode(model.snapshot().metadata.presentation!.slides[0]!.rootNodeId)!.attributes;
+            expect(readSlideTransition(attrs)).toEqual(value);
+        }
+        await session.setSlideTransition("slide.0", base);
+        expect(Object.keys(root()).filter(k=>k.startsWith("data-office-transition-")).sort())
+            .toEqual(["data-office-transition-edited","data-office-transition-speed"]);
+        await session.undo();
+        expect(readSlideTransition(root()).effect).toEqual({kind:"split",orient:"horz",dir:"out"});
+    } finally { await session.dispose(); }
+});
+
+it("keeps band options beneath explicit native fills without assuming colors for unstylized cells", async () => {
+    const { unzipSync, zipSync, strFromU8, strToU8 } = await import("fflate");
+    const source = unzipSync(new Uint8Array(readFileSync(new URL("08-table-merges.pptx", directory))));
+    const slide = "ppt/slides/slide1.xml";
+    const xml = strFromU8(source[slide]!).replace(/<a:tblPr[^>]*\/>/, '<a:tblPr bandRow="1" bandCol="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>');
+    source[slide] = strToU8(xml);
+    const target = empty(), options = { documentId: "pptx-v3", mode: "compatible" as const };
+    await importPptxToChunkedPackage(zipSync(source), target, options);
+    const result = await exportChunkedPackageToPptx(target);
+    const output = strFromU8(unzipSync(result.bytes)[slide]!);
+    expect(output).toContain('bandRow="1"');
+    expect(output).toContain('bandCol="1"');
+    source[slide] = strToU8(xml.replace(/<a:solidFill><a:srgbClr val="FFFFFF"><\/a:srgbClr><\/a:solidFill>/, ""));
+    await expect(importPptxToChunkedPackage(zipSync(source), empty(), options)).rejects.toThrow(/explicit cell fills/);
 });

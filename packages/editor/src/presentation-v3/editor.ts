@@ -3,6 +3,9 @@ import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, Prese
 import { PresentationV3Stage, PresentationThumbnailStrip } from "@doffi/render";
 import type { PresentationV3SceneObject, PresentationV3StageOptions } from "@doffi/render";
 import { PresentationV3TextInput } from "./text-input.js";
+import { croppedPicture, pictureCrop, pictureMimeType } from "./picture.js";
+import { cellEdits, copyCells, gridCursor, resizeTable, selectedCells, tableBoundary } from "./table-gestures.js";
+import type { TableBoundary } from "./table-gestures.js";
 import { PresentationV3ObjectClipboard } from "./clipboard.js";
 import { presentationV3ReadTextFormat, presentationV3TableCells, presentationV3MergeTextFormats, presentationV3FormatFromScene } from "./state.js";
 import type { PresentationV3ChromeOptions, PresentationV3EditorState, PresentationV3ObjectStylePatch, PresentationV3ObjectSummary, PresentationV3TableCellRef, PresentationV3TextFormatState } from "./state.js";
@@ -15,7 +18,7 @@ export interface PresentationV3EditorOptions {
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
-interface Drag { readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
+interface Drag { readonly crop?: ReturnType<typeof pictureCrop>; readonly table?: { view: SlideChunkView; cell: PresentationV3TableCellRef; edge: TableBoundary | undefined }; proportional: boolean; readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 /** Read inert inline custom properties without allocating an offscreen CSSOM node. */
 function officeInlineProperties(style: string): Readonly<Record<string, string>> {
@@ -55,6 +58,8 @@ export class PresentationV3Editor {
   private readonly chrome: Required<PresentationV3ChromeOptions>;
   private readonly listeners = new Set<(state: PresentationV3EditorState) => void>();
   private readonly clipboard:PresentationV3ObjectClipboard;
+  private cropTarget: string | undefined;
+  private tableEnd: string | undefined;
   private activeTableCell: PresentationV3TableCellRef | null = null;
   private readonly selected = new Set<string>();
   private readonly presences = new Map<string, ActorPresence>();
@@ -110,15 +115,46 @@ export class PresentationV3Editor {
     this.makeToolbar();
     const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
     this.listen(this.stage.root, "pointerdown", event => this.pointerDown(event as PointerEvent));
-    this.listen(this.stage.root, "click", event => { const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); const object = cell?.closest<HTMLElement>("[data-presentation-object]"); if (cell?.dataset.nodeId && object?.dataset.nodeId) { this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId); this.emit(); } });
+    this.listen(this.stage.root, "click", event => {
+      if (!this.presentationMode || !this.stage.advancesOnClick || event.defaultPrevented ||
+          (event.target as Element).closest("a,button,input,video,audio,[contenteditable=true]")) return;
+      const click = event as MouseEvent;
+      if (click.button === 0 && !click.metaKey && !click.ctrlKey && !click.altKey)
+        this.navigateSlides(click.shiftKey ? "pageup" : "pagedown");
+    });
+    this.listen(this.stage.root, "click", event => { const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); const object = cell?.closest<HTMLElement>("[data-presentation-object]"); if (!(event as MouseEvent).shiftKey && cell?.dataset.nodeId && object?.dataset.nodeId && this.selected.has(object.dataset.nodeId)) { this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId); this.emit(); } });
     this.listen(this.stage.root, "pointermove", event => this.pointerMove(event as PointerEvent));
     this.listen(this.stage.root, "pointerup", event => this.pointerUp(event as PointerEvent));
     this.listen(this.stage.root, "pointercancel", () => this.cancelDrag());
-    this.listen(this.stage.root, "dblclick", event => { if (this.mode === "readonly" || this.presentationMode) return; const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]"); if (!target || target.dataset.presentationInherited) return; const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]"); void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error)); });
+    this.listen(this.stage.root, "dblclick", event => {
+      if (this.mode === "readonly" || this.presentationMode) return;
+      const target = (event.target as Element).closest<HTMLElement>("[data-presentation-object]");
+      if (!target || target.dataset.presentationInherited || this.input) return;
+      const cell = (event.target as Element).closest<HTMLElement>("[data-presentation-table-cell]");
+      if (cell || target.querySelector(":scope > [data-presentation-text-object]"))
+        void this.beginTextEdit(target.dataset.nodeId!, cell?.dataset.nodeId).catch(error => this.report(error));
+    });
     for (const name of ["copy","cut","paste"]) this.listen(this.element, name, raw => {
       const event = raw as ClipboardEvent;
       if (this.input || this.notesComposing || this.presentationMode || event.defaultPrevented || !event.clipboardData ||
           (event.target as HTMLElement).closest("textarea,input,[contenteditable=true]")) return;
+      if (this.activeTableCell && this.selected.size === 1 && this.mode === "edit") {
+        const view = this.session.getSlide(this.activeChunk())!;
+        const cells = selectedCells(view, this.activeTableCell, this.tableEnd);
+        if (name === "paste" && !this.clipboard.match(event.clipboardData)) {
+          const text = event.clipboardData.getData("text/plain");
+          if (text && (cells.length > 1 || /[\r\n\t]/.test(text))) {
+            event.preventDefault();
+            this.replaceCells(view, cells, text);
+            return;
+          }
+        } else if (cells.length > 1 && name !== "paste") {
+          event.preventDefault();
+          event.clipboardData.setData("text/plain", copyCells(view, cells));
+          if (name === "cut") this.replaceCells(view, cells, "");
+          return;
+        }
+      }
       if (name === "copy" || name === "cut" && this.mode === "edit") this.copyObjects(name === "cut",event);
       else if (name === "paste" && this.mode === "edit") {
         if (this.clipboard.match(event.clipboardData)) {
@@ -214,7 +250,8 @@ export class PresentationV3Editor {
     const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined;
     if (!view) return [];
     if (this.input) { const node = view.nodes.get(this.input.target.nodeId); return node ? [node] : []; }
-    if (this.activeTableCell && this.selected.has(this.activeTableCell.tableNodeId)) { const node = view.nodes.get(this.activeTableCell.cellNodeId); return node ? [node] : []; }
+    if (this.activeTableCell && this.selected.size === 1 && this.selected.has(this.activeTableCell.tableNodeId))
+      return selectedCells(view, this.activeTableCell, this.tableEnd).flatMap(c => view.nodes.get(c.cellNodeId) ?? []);
     return this.selectedNodeIds.flatMap(id => { const node = view.nodes.get(id), object = view.objects.find(object => object.nodeId === id); return node && object && ["text", "geometry", "table"].includes(object.kind) ? [node] : []; });
   }
   async toggleFormat(field: "bold" | "italic" | "underline" | "strike"): Promise<void> {
@@ -268,10 +305,26 @@ export class PresentationV3Editor {
     this.select([nodeId]); return nodeId;
   }
   async insertImageFile(file: File): Promise<string> {
-    this.assertEditable(); const extension = /\.(png|jpe?g|webp)$/i.exec(file.name)?.[1]?.toLowerCase();
-    if (!extension) throw new DocumentError("InvalidOperation", "Images must be PNG, JPEG or WebP.");
-    await this.finishTextEdit(); const mimeType = extension === "jpg" || extension === "jpeg" ? "image/jpeg" : "image/" + extension;
+    this.assertEditable(); const mimeType = pictureMimeType(file);
+    await this.finishTextEdit();
     const id = await this.session.insertImage(this.activeChunk(), new Uint8Array(await file.arrayBuffer()), mimeType, { x: 90, y: 90, width: 240, height: 160 }); this.select([id]); return id;
+  }
+  get cropping(): boolean { return !!this.cropTarget; }
+  toggleCrop(): void {
+    this.assertEditable();
+    const id = this.selectedNodeIds[0];
+    if (this.selected.size !== 1 || !id || this.stage.objectElement(id)?.dataset.presentationObject !== "image")
+      throw new DocumentError("InvalidOperation", "请选择图片。");
+    this.cropTarget = this.cropTarget === id ? undefined : id;
+    this.element.focus({ preventScroll: true }); this.decorate(); this.emit();
+  }
+  async replaceImageFile(file: File, target: PresentationNodeTarget): Promise<void> {
+    this.assertEditable();
+    const mimeType = pictureMimeType(file), bytes = new Uint8Array(await file.arrayBuffer());
+    this.assertEditable();
+    if (this.activeChunk() !== target.chunkId || this.selected.size !== 1 || !this.selected.has(target.nodeId))
+      throw new DocumentError("RevisionConflict", "选择的图片已更改。");
+    await this.session.replaceImage(target, bytes, mimeType);
   }
   private copyObjects(cut: boolean, event?: ClipboardEvent): void {
     const sourceChunkId = this.activeChunk(), view = this.session.getSlide(sourceChunkId)!;
@@ -354,6 +407,13 @@ export class PresentationV3Editor {
     let at = from; const commands: PresentationAtomicEdit[] = objects.map(object => { const g = this.geometry(object), properties = horizontal ? { x: at } : { y: at }; at += (horizontal ? g.width : g.height) + gap; return { kind: "setObjectProperties", target: this.target(object.node.nodeId), properties }; });
     await this.session.applyAtomicEdits(commands);
   }
+  private replaceCells(view: SlideChunkView, cells: readonly PresentationV3TableCellRef[], text: string): void {
+    this.run(async () => {
+      this.assertEditable();
+      const edits = cellEdits(view, cells, text);
+      if (edits.length) await this.session.applyAtomicEdits(edits, { expectedProjections: [view.projection] });
+    });
+  }
   private trackTableCell(tableNodeId: string, cellNodeId: string): void {
     const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined;
     this.activeTableCell = view ? presentationV3TableCells(view, tableNodeId).find(cell => cell.cellNodeId === cellNodeId) ?? null : null;
@@ -394,17 +454,50 @@ export class PresentationV3Editor {
     if (mode === "readonly") this.commitNotes();
     this.mode = mode; this.element.dataset.mode = mode; if (this.notes) this.notes.readOnly = mode === "readonly";
     for (const control of this.toolbar?.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button[data-edit-command],input,select") ?? []) control.disabled = mode === "readonly";
-    if (mode === "readonly") { this.stage.holdRendering(false); this.cancelDrag(); }
+    if (mode === "readonly") { this.cropTarget = undefined; this.stage.holdRendering(false); this.cancelDrag(); }
     this.updateChromeVisibility(); this.decorate(); this.renderCollaboration(); this.emit();
   }
-  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.selected.clear(); this.activeTableCell = null; await this.stage.showSlide(indexOrId); }
-  select(nodeIds: readonly string[]): void { this.previewTextFormat(null); const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
+  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.cropTarget = undefined; this.selected.clear(); this.activeTableCell = null; this.tableEnd = undefined; this.cancelAdvance(); await this.stage.showSlide(indexOrId); }
+  select(nodeIds: readonly string[]): void { this.previewTextFormat(null); this.cropTarget = undefined; this.tableEnd = undefined; const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
+  private pendingAdvance?: AbortController | undefined;
+  private cancelAdvance(): void {
+    this.pendingAdvance?.abort();
+    this.pendingAdvance = undefined;
+  }
+  private scheduleAdvance(): void {
+    this.cancelAdvance();
+    if (!this.presentationMode || this.disposed) return;
+    const delay = this.stage.transition.advanceAfterMs, id = this.stage.activeChunkId;
+    if (delay === undefined || !id) return;
+    const controller = this.pendingAdvance = new AbortController();
+    const win = this.element.ownerDocument.defaultView!;
+    let timer: number | undefined;
+    controller.signal.addEventListener("abort", () => win.clearTimeout(timer), { once: true });
+    const start = (remaining: number): void => {
+      if (controller.signal.aborted) return;
+      const interval = Math.min(remaining, 2147483647);
+      timer = win.setTimeout(() => {
+        if (controller.signal.aborted || id !== this.stage.activeChunkId || !this.presentationMode) return;
+        if (remaining > interval) return start(remaining - interval);
+        const slides = this.playableSlides(), at = slides.findIndex(slide => slide.chunkId === id);
+        if (at < 0) return;
+        if (at + 1 < slides.length) this.navigateSlides("pagedown");
+        else this.run(() => this.setPresentationMode(false));
+      }, interval);
+    };
+    // The dwell time starts once the incoming slide is fully visible.
+    const animation = this.stage.transitionFinished;
+    if (animation) void animation.then(() => start(delay), () => {});
+    else start(delay);
+  }
   private onSlide(view: SlideChunkView): void {
+    this.scheduleAdvance();
     this.highlightComment(view);
     if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),formatRevision:this.session.loadedChunk(view.chunkId).formatRevision};
     else this.auditSourceFonts(view);
     this.thumbnails?.setActive(view.chunkId); const stories = view.records.stories as unknown as readonly { kind: string; rootNodeId: string; bodyNodeId?: string }[] | undefined, notes = stories?.find(s => s.kind === "notes");
     if (this.notes && this.element.ownerDocument.activeElement !== this.notes) this.notes.value = notes ? view.nodes.get(notes.bodyNodeId ?? notes.rootNodeId)?.text ?? "" : "";
+    if (this.cropTarget && !view.nodes.has(this.cropTarget)) this.cropTarget = undefined;
     for (const id of this.selected) if (!view.nodes.has(id)) this.selected.delete(id); this.refreshTableCell(); this.decorate(); this.renderCollaboration(); this.emit();
   }
   private auditSourceFonts(view: SlideChunkView, force = false): void {
@@ -426,8 +519,45 @@ export class PresentationV3Editor {
       node.dataset.presentationDecoration = kind; node.dataset.nodeId = object.node.nodeId; node.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;border:1.5px solid ${color};box-sizing:border-box;pointer-events:none`; layer.append(node); return node; };
     for (const id of this.selected) { const object = objects.find(o => o.node.nodeId === id); if (!object) continue; const outline = box(object, "#2563eb", "selection");
       if (this.mode === "edit" && this.selected.size === 1 && !this.input) {
-        handles.forEach(handle => { const grip = document.createElement("span"); grip.dataset.presentationHandle = handle; grip.dataset.nodeId = id; grip.style.cssText = `position:absolute;width:8px;height:8px;background:white;border:1px solid #2563eb;pointer-events:auto;cursor:${handle}-resize;left:${handle.includes("w") ? "0" : handle.includes("e") ? "100%" : "50%"};top:${handle.includes("n") ? "0" : handle.includes("s") ? "100%" : "50%"};transform:translate(-50%,-50%)`; outline.append(grip); });
+        // Keep a draggable center and distinct corner targets even for dots
+        // and narrow rules. Overlapping handles otherwise grab the wrong axis.
+        const compactX = parseFloat(outline.style.width) < 22;
+        const compactY = parseFloat(outline.style.height) < 22;
+        handles.forEach(handle => {
+          if (compactX && (handle === "n" || handle === "s") || compactY && (handle === "e" || handle === "w")) return;
+          const grip = document.createElement("span");
+          grip.dataset.presentationHandle = handle;
+          grip.dataset.nodeId = id;
+          grip.style.cssText = `position:absolute;width:8px;height:8px;background:white;border:1px solid #2563eb;pointer-events:auto;cursor:${handle}-resize;left:${handle.includes("w") ? "0" : handle.includes("e") ? "100%" : "50%"};top:${handle.includes("n") ? "0" : handle.includes("s") ? "100%" : "50%"};transform:translate(-50%,-50%)`;
+          if (compactX && /[we]/.test(handle)) grip.style.left = handle.includes("w") ? "-6px" : "calc(100% + 6px)";
+          if (compactY && /[ns]/.test(handle)) grip.style.top = handle.includes("n") ? "-6px" : "calc(100% + 6px)";
+          if (id === this.cropTarget) {
+            grip.dataset.presentationCrop = handle;
+            grip.style.background = "#151515";
+            grip.style.borderColor = "white";
+            grip.style.width = /[ns]/.test(handle) ? "14px" : "5px";
+            grip.style.height = /[ew]/.test(handle) ? "14px" : "5px";
+          }
+          outline.append(grip);
+        });
+        if (id === this.cropTarget) continue;
         const rotate = document.createElement("span"); rotate.dataset.presentationHandle = "rotate"; rotate.dataset.nodeId = id; rotate.style.cssText = "position:absolute;left:50%;top:-24px;width:10px;height:10px;background:#2563eb;border-radius:50%;transform:translateX(-50%);pointer-events:auto;cursor:grab"; outline.append(rotate);
+      }
+    }
+    if (this.tableEnd && this.activeTableCell && !this.input && this.mode === "edit") {
+      const table = this.stage.objectElement(this.activeTableCell.tableNodeId);
+      const cells = selectedCells(this.stage.scene.view, this.activeTableCell, this.tableEnd);
+      const selected = new Set(cells.map(c => c.cellNodeId)), origin = this.stage.slide!.getBoundingClientRect();
+      const scale = this.stage.scale;
+      for (const cell of table?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []) {
+        if (!selected.has(cell.dataset.nodeId!)) continue;
+        const rect = cell.getBoundingClientRect(), highlight = document.createElement("div");
+        highlight.dataset.presentationDecoration = "table-cell";
+        highlight.dataset.nodeId = cell.dataset.nodeId;
+        Object.assign(highlight.style, { position: "absolute", pointerEvents: "none", backgroundColor: "rgba(72,137,221,.28)",
+          left: (rect.left - origin.left) / scale + "px", top: (rect.top - origin.top) / scale + "px",
+          width: rect.width / scale + "px", height: rect.height / scale + "px" });
+        layer.append(highlight);
       }
     }
     for (const presence of this.presences.values()) if (presence.chunkId === this.stage.activeChunkId && presence.actorId !== this.session.options.actorId) {
@@ -441,21 +571,78 @@ export class PresentationV3Editor {
     }
   }
   private point(event: PointerEvent): { x: number; y: number } { const rect = this.stage.slide!.getBoundingClientRect(), scale = this.stage.scale; return { x: (event.clientX - rect.left) / scale * .75, y: (event.clientY - rect.top) / scale * .75 }; }
+  private hitObject(element: HTMLElement): HTMLElement | null {
+    const hit = element.closest<HTMLElement>("[data-presentation-object]");
+    if (!hit) return null;
+    // Select a group as a unit before drilling into the selected group.
+    // A group is also open when another one of its members is selected.
+    const path = [hit];
+    for (let group = hit.parentElement?.closest<HTMLElement>('[data-presentation-object="group"]'); group;
+      group = group.parentElement?.closest<HTMLElement>('[data-presentation-object="group"]')) path.unshift(group);
+    for (const group of path.slice(0, -1)) {
+      if (!this.selectedNodeIds.some(id => group.contains(this.stage.objectElement(id) ?? null))) return group;
+    }
+    return hit;
+  }
   private pointerDown(event: PointerEvent): void {
-    if (this.disposed || this.mode !== "edit" || this.presentationMode || event.button !== 0 || !this.stage.slide || this.input || (event.target as Element).closest("video,audio,button,[contenteditable=true]")) return;
-    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = element.closest<HTMLElement>("[data-presentation-object]"); if (object?.dataset.presentationInherited) return;
+    if (this.disposed || this.mode !== "edit" || this.presentationMode || event.button !== 0 || !this.stage.slide || this.input?.isComposing || (event.target as Element).closest("video,audio,button,[contenteditable=true]")) return;
+    const element = event.target as HTMLElement, handle = element.closest<HTMLElement>("[data-presentation-handle]"), object = this.hitObject(element);
+    if (this.input) {
+      const chunkId = this.stage.activeChunkId, id = object?.dataset.presentationInherited ? undefined : object?.dataset.nodeId;
+      const cell = element.closest<HTMLElement>("[data-presentation-table-cell]")?.dataset.nodeId;
+      const input = this.input;
+      event.preventDefault(); this.element.focus({ preventScroll: true });
+      this.run(async () => {
+        if (input !== this.input) return;
+        await this.finishTextEdit();
+        if (this.input || this.stage.activeChunkId !== chunkId || this.mode !== "edit") return;
+        this.select(id ? [id] : []);
+        if (id && cell && this.selected.has(id)) { this.trackTableCell(id, cell); this.emit(); }
+      });
+      return;
+    }
+    if (object?.dataset.presentationInherited) return;
+    const cell = object?.dataset.presentationObject === "table" ? element.closest<HTMLTableCellElement>("[data-presentation-table-cell]") : null;
+    if (cell?.dataset.nodeId && event.shiftKey && this.selected.size === 1 && this.activeTableCell && this.activeTableCell.tableNodeId === object?.dataset.nodeId) {
+      this.tableEnd = cell.dataset.nodeId;
+      this.decorate(); this.emit(); this.element.focus(); event.preventDefault();
+      return;
+    }
+    if (this.tableEnd) { this.tableEnd = undefined; this.decorate(); }
     if (handle?.dataset.nodeId) { if (!this.selected.has(handle.dataset.nodeId)) this.select([handle.dataset.nodeId]); }
     else if (object?.dataset.nodeId) { if (event.shiftKey) { const ids = new Set(this.selected); if (ids.has(object.dataset.nodeId)) ids.delete(object.dataset.nodeId); else ids.add(object.dataset.nodeId); this.select([...ids]); } else if (!this.selected.has(object.dataset.nodeId)) this.select([object.dataset.nodeId]); }
     else this.select([]);
-    const cell = element.closest<HTMLElement>("[data-presentation-table-cell]");
-    if (object?.dataset.nodeId && cell?.dataset.nodeId) this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId);
+    let table: Drag["table"];
+    if (object?.dataset.nodeId && cell?.dataset.nodeId && this.selected.has(object.dataset.nodeId) && this.selected.size === 1) {
+      this.trackTableCell(object.dataset.nodeId, cell.dataset.nodeId);
+      if (this.activeTableCell) {
+        const edge = tableBoundary(cell, event, this.activeTableCell, this.stage.scale);
+        if (edge !== "move") table = { edge, cell: this.activeTableCell, view: this.session.getSlide(this.activeChunk())! };
+      }
+    }
     const at = this.point(event), original = new Map(this.objects().filter(o => this.selected.has(o.node.nodeId)).map(o => [o.node.nodeId, o.geometry]));
-    const target = handle ?? object ?? this.stage.slide;
+    // Pointer capture retargets the ensuing click and double-click. Keep
+    // the actual cell so both gestures can identify its text surface.
+    const target = handle ?? cell ?? object ?? this.stage.slide;
     const parents = new Map([...original.keys()].map(id => [id, this.session.slideToObjectParentTransform(this.target(id))]));
-    this.drag = { pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
+    const crop = handle?.dataset.presentationCrop && this.cropTarget && this.stage.scene?.view.nodes.get(this.cropTarget);
+    this.drag = { ...(crop ? { crop: pictureCrop(crop) } : {}), ...(table ? { table } : {}), proportional: event.shiftKey, pointerId: event.pointerId, kind: handle ? handle.dataset.presentationHandle === "rotate" ? "rotate" : "resize" : object ? "move" : "marquee", ...(handle ? { handle: handle.dataset.presentationHandle! } : {}), startX: at.x, startY: at.y, x: at.x, y: at.y, original, parents, target };
     this.stage.holdRendering(true); target.setPointerCapture(event.pointerId); event.preventDefault(); this.element.focus();
   }
-  private pointerMove(event: PointerEvent): void { const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => { this.dragFrame = 0; this.paintDrag(); }); }
+  private pointerMove(event: PointerEvent): void {
+    const drag = this.drag;
+    if (!drag && !this.input && this.mode === "edit" && !this.presentationMode) {
+      const cell = (event.target as Element).closest<HTMLTableCellElement>("[data-presentation-table-cell]");
+      if (cell) gridCursor(cell, event);
+      return;
+    }
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const at = this.point(event);
+    drag.proportional = event.shiftKey; drag.x = at.x; drag.y = at.y;
+    if (!this.dragFrame) this.dragFrame = this.element.ownerDocument.defaultView!.requestAnimationFrame(() => {
+      this.dragFrame = 0; this.paintDrag();
+    });
+  }
   private changedGeometry(drag: Drag, g: PresentationGeometry, id: string): PresentationGeometry {
     const m = drag.parents.get(id) ?? [1, 0, 0, 1, 0, 0] as const, startX = m[0] * drag.startX + m[2] * drag.startY + m[4], startY = m[1] * drag.startX + m[3] * drag.startY + m[5], endX = m[0] * drag.x + m[2] * drag.y + m[4], endY = m[1] * drag.x + m[3] * drag.y + m[5];
     const dx = endX - startX, dy = endY - startY;
@@ -463,19 +650,87 @@ export class PresentationV3Editor {
     if (drag.kind === "rotate") { const cx = g.x + g.width / 2, cy = g.y + g.height / 2, start = Math.atan2(startY - cy, startX - cx), end = Math.atan2(endY - cy, endX - cx); return { ...g, rotation: g.rotation + (end - start) * 180 / Math.PI }; }
     const minimumWidth = Math.hypot(m[0], m[1]), minimumHeight = Math.hypot(m[2], m[3]);
     const handle = drag.handle ?? "se", left = handle.includes("w") ? Math.min(g.x + dx, g.x + g.width - minimumWidth) : g.x, top = handle.includes("n") ? Math.min(g.y + dy, g.y + g.height - minimumHeight) : g.y;
-    return { ...g, x: left, y: top, width: Math.max(minimumWidth, handle.includes("e") ? g.width + dx : handle.includes("w") ? g.width + g.x - left : g.width), height: Math.max(minimumHeight, handle.includes("s") ? g.height + dy : handle.includes("n") ? g.height + g.y - top : g.height) };
+    const width = Math.max(minimumWidth, handle.includes("e") ? g.width + dx : g.width + g.x - left);
+    const height = Math.max(minimumHeight, handle.includes("s") ? g.height + dy : g.height + g.y - top);
+    if (drag.proportional && handle.length === 2 && g.width > 0 && g.height > 0) {
+      const horizontal = width / g.width, vertical = height / g.height;
+      const ratio = Math.max(minimumWidth / g.width, minimumHeight / g.height,
+        Math.abs(horizontal - 1) >= Math.abs(vertical - 1) ? horizontal : vertical);
+      return { ...g, width: g.width * ratio, height: g.height * ratio,
+        x: g.x + (handle.includes("w") ? g.width * (1 - ratio) : 0),
+        y: g.y + (handle.includes("n") ? g.height * (1 - ratio) : 0) };
+    }
+    return { ...g, x: left, y: top, width, height };
+  }
+  private paintTableDrag(drag: Drag, table: NonNullable<Drag["table"]>): void {
+    const scale = this.stage.scale, rect = this.stage.slide!.getBoundingClientRect();
+    const x = drag.x * scale * 4 / 3 + rect.left, y = drag.y * scale * 4 / 3 + rect.top;
+    const { edge, cell } = table;
+    if (!edge) {
+      const hit = this.stage.root.elementFromPoint(x, y)?.closest<HTMLElement>("[data-presentation-table-cell]");
+      if (hit?.closest<HTMLElement>("[data-presentation-object]")?.dataset.nodeId !== cell.tableNodeId) return;
+      const id = hit.dataset.nodeId === cell.cellNodeId ? undefined : hit.dataset.nodeId;
+      if (id !== this.tableEnd) { this.tableEnd = id; this.decorate(); this.emit(); }
+      return;
+    }
+    const layer = this.stage.interactionLayer;
+    let line = layer.querySelector<HTMLElement>('[data-presentation-decoration="table-divider"]');
+    if (!line) { line = layer.ownerDocument.createElement("div"); line.dataset.presentationDecoration = "table-divider"; layer.append(line); }
+    const horizontal = edge.axis === "row", bounds = this.stage.objectElement(cell.tableNodeId)!.getBoundingClientRect();
+    Object.assign(line.style, { position: "absolute", pointerEvents: "none", background: "#2563eb",
+      left: ((horizontal ? bounds.left : x) - rect.left) / scale + "px", top: ((horizontal ? y : bounds.top) - rect.top) / scale + "px",
+      width: horizontal ? bounds.width / scale + "px" : "1px", height: horizontal ? "1px" : bounds.height / scale + "px" });
   }
   private paintDrag(): void {
     const drag = this.drag; if (!drag) return;
+    if (drag.table) return this.paintTableDrag(drag, drag.table);
     if (drag.kind === "marquee") { const layer = this.stage.interactionLayer; layer.querySelector('[data-presentation-decoration="marquee"]')?.remove(); const box = layer.ownerDocument.createElement("div"); box.dataset.presentationDecoration = "marquee"; box.style.cssText = `position:absolute;left:${Math.min(drag.startX, drag.x) * 4 / 3}px;top:${Math.min(drag.startY, drag.y) * 4 / 3}px;width:${Math.abs(drag.x - drag.startX) * 4 / 3}px;height:${Math.abs(drag.y - drag.startY) * 4 / 3}px;background:#2563eb22;border:1px solid #2563eb`; layer.append(box); return; }
-    for (const [id, original] of drag.original) { const element = this.stage.objectElement(id); if (!element) continue; const g = this.changedGeometry(drag, original, id), units = Number(element.dataset.presentationCoordinateScale ?? 1); element.style.left = g.x * units + "pt"; element.style.top = g.y * units + "pt"; element.style.width = g.width * units + "pt"; element.style.height = g.height * units + "pt"; element.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; }
+    for (const [id, original] of drag.original) {
+      const element = this.stage.objectElement(id);
+      if (!element) continue;
+      const next = this.changedGeometry(drag, original, id), units = Number(element.dataset.presentationCoordinateScale ?? 1);
+      const picture = drag.crop && croppedPicture(original, next, drag.crop);
+      const g = picture ?? next;
+      Object.assign(element.style, { left: g.x * units + "pt", top: g.y * units + "pt",
+        width: g.width * units + "pt", height: g.height * units + "pt",
+        transform: `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})` });
+      const image = picture && element.querySelector("img");
+      if (picture && image) {
+        const { left, top, right, bottom } = picture.crop;
+        const width = 100 / (1 - left - right), height = 100 / (1 - top - bottom);
+        Object.assign(image.style, { left: -left * width + "%", top: -top * height + "%",
+          width: width + "%", height: height + "%" });
+      }
+    }
   }
   private pointerUp(event: PointerEvent): void {
-    const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
+    const drag = this.drag; if (!drag || drag.pointerId !== event.pointerId) return; const at = this.point(event); drag.proportional = event.shiftKey; drag.x = at.x; drag.y = at.y; this.drag = undefined; if (drag.target.hasPointerCapture(event.pointerId)) drag.target.releasePointerCapture(event.pointerId);
     if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0;
+    if (drag.table) {
+      const { edge, cell, view } = drag.table;
+      if (!edge) {
+        this.paintTableDrag(drag, drag.table);
+        this.stage.holdRendering(false);
+      } else {
+        this.stage.interactionLayer.querySelector('[data-presentation-decoration="table-divider"]')?.remove();
+        const delta = edge.axis === "row" ? drag.y - drag.startY : drag.x - drag.startX;
+        if (Math.abs(delta) < .1) { this.stage.holdRendering(false); return; }
+        this.run(async () => {
+          try { this.assertEditable(); await resizeTable(this.session, view, cell, edge, delta); }
+          finally { this.stage.holdRendering(false); }
+        });
+      }
+      return;
+    }
     if (drag.kind === "marquee") { this.select(this.objects().filter(o => !o.inherited && o.geometry.x >= Math.min(drag.startX, drag.x) && o.geometry.y >= Math.min(drag.startY, drag.y) && o.geometry.x + o.geometry.width <= Math.max(drag.startX, drag.x) && o.geometry.y + o.geometry.height <= Math.max(drag.startY, drag.y)).map(o => o.node.nodeId)); this.stage.holdRendering(false); return; }
     if (Math.abs(drag.x - drag.startX) + Math.abs(drag.y - drag.startY) < .1) { this.stage.holdRendering(false); return; }
-    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => { const g = this.changedGeometry(drag, original, id); return { kind: "setObjectProperties", target: this.target(id), properties: { x: g.x, y: g.y, width: g.width, height: g.height, rotation: g.rotation } }; });
+    const commands: PresentationAtomicEdit[] = [...drag.original].map(([id, original]) => {
+      const next = this.changedGeometry(drag, original, id);
+      const picture = drag.crop && croppedPicture(original, next, drag.crop);
+      const { x, y, width, height, rotation } = picture ?? next;
+      return { kind: "setObjectProperties", target: this.target(id),
+        properties: { x, y, width, height, rotation, ...(picture ? { crop: picture.crop } : {}) } };
+    });
     this.run(async () => { try { await this.session.applyAtomicEdits(commands); } finally { this.stage.holdRendering(false); } });
   }
   private cancelDrag(): void { const drag = this.drag; this.drag = undefined; if (drag?.target.hasPointerCapture(drag.pointerId)) drag.target.releasePointerCapture(drag.pointerId); if (this.dragFrame) this.element.ownerDocument.defaultView!.cancelAnimationFrame(this.dragFrame); this.dragFrame = 0; if (drag && !this.disposed) { this.stage.holdRendering(false); void this.stage.refresh().catch(error => this.report(error)); } }
@@ -483,15 +738,38 @@ export class PresentationV3Editor {
     if (this.mode === "readonly" || this.presentationMode) return; await this.finishTextEdit(); this.select([nodeId]); const object = this.stage.objectElement(nodeId); const element = cellNodeId ? [...object?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []].find(c => c.dataset.nodeId === cellNodeId) : object?.querySelector<HTMLElement>("[data-presentation-text-object]");
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
     if (cellNodeId) this.trackTableCell(nodeId, cellNodeId);
-    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), { onSelectionChange: () => this.emit(), onCommit: formatChanged => { const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, !!formatChanged); this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit(); }, onError: error => this.report(error), onClose: () => { this.input = undefined; this.stage.holdRendering(false); const view = this.session.getSlide(this.stage.activeChunkId!); if (view) this.auditSourceFonts(view, true); this.emit(); }, onCompositionEnd: () => this.finishPendingMode() }); this.decorate(); this.emit();
+    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), {
+      onSelectionChange: () => this.emit(),
+      onCommit: formatChanged => {
+        const view = this.session.getSlide(this.stage.activeChunkId!);
+        if (view) this.auditSourceFonts(view, !!formatChanged);
+        this.thumbnails?.invalidate(this.stage.activeChunkId!); this.decorate(); this.emit();
+      },
+      onError: error => this.report(error),
+      onEscape: () => {
+        // Removing a focused contenteditable drops focus onto the page body.
+        // Restore the editor synchronously and serialize the close ahead of
+        // any immediately following shortcut, including Undo.
+        this.element.focus({ preventScroll: true });
+        this.run(() => this.finishTextEdit());
+      },
+      onClose: () => {
+        this.input = undefined; this.stage.holdRendering(false);
+        const view = this.session.getSlide(this.stage.activeChunkId!);
+        if (view) this.auditSourceFonts(view, true);
+        this.emit();
+      },
+      onCompositionEnd: () => this.finishPendingMode(),
+    });
+    this.decorate(); this.emit();
   }
   async finishTextEdit(shouldClose: () => boolean = () => true): Promise<void> { if (this.input?.isComposing || !shouldClose()) return; const input = this.input; if (!input) return; await input.finish(shouldClose); if (!input.isClosed || !shouldClose()) return; if (this.input === input) { this.input = undefined; this.stage.holdRendering(false); } }
   async formatSelection(format: PresentationTextFormat): Promise<void> {
     this.assertEditable(); this.previewTextFormat(null);
-    const input = this.input, selection = input?.selection(), chunkId = this.stage.activeChunkId, selected = this.selectedNodeIds, cellId = this.activeTableCell?.cellNodeId;
+    const input = this.input, selection = input?.selection(), chunkId = this.stage.activeChunkId, selected = this.selectedNodeIds, cellId = this.activeTableCell?.cellNodeId, tableEnd = this.tableEnd;
     await this.stage.loadTextFonts([format.ascii, format.hAnsi, format.eastAsia, format.cs].filter((family): family is string => typeof family === "string" && !!family)); this.assertEditable();
     const currentSelection = this.input?.selection();
-    if (this.input !== input || chunkId !== this.stage.activeChunkId || cellId !== this.activeTableCell?.cellNodeId || selected.length !== this.selected.size || selected.some(id => !this.selected.has(id)) || selection?.from !== currentSelection?.from || selection?.to !== currentSelection?.to) throw new DocumentError("RevisionConflict", "Text selection changed while loading the requested font.");
+    if (this.input !== input || chunkId !== this.stage.activeChunkId || cellId !== this.activeTableCell?.cellNodeId || tableEnd !== this.tableEnd || selected.length !== this.selected.size || selected.some(id => !this.selected.has(id)) || selection?.from !== currentSelection?.from || selection?.to !== currentSelection?.to) throw new DocumentError("RevisionConflict", "Text selection changed while loading the requested font.");
     if (this.input) { await this.input.format(format); this.emit(); return; }
     const edits: PresentationAtomicEdit[] = this.textNodes().map(node => ({ kind: "formatText", target: this.target(node.nodeId), from: 0, to: node.text?.length ?? 0, format }));
     if (edits.length) await this.session.applyAtomicEdits(edits); this.emit();
@@ -677,6 +955,7 @@ export class PresentationV3Editor {
     host.style.margin = this.presentationMode ? `calc(${inset} + 50px) ${inset}` : "";
     host.style.minHeight = this.presentationMode ? "0" : "240px";
     this.stage.setPresenting(this.presentationMode);
+    this.scheduleAdvance();
     if (!this.presentationMode) { this.showControls?.element.remove(); this.showControls = undefined; }
     if (this.toolbar) this.toolbar.style.display = this.presentationMode || !this.chrome.toolbar ? "none" : "flex";
     if (this.collaboration) this.collaboration.style.display = this.presentationMode || !this.chrome.collaboration ? "none" : "block";
@@ -737,6 +1016,9 @@ export class PresentationV3Editor {
     const target = event.composedPath()[0] as HTMLElement; if (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.isContentEditable) return;
     const ctrl = event.ctrlKey || event.metaKey, key = event.key.toLowerCase();
     if (this.presentationMode && (ctrl || event.altKey)) return;
+    if (this.cropTarget && (key === "escape" || key === "enter")) {
+      event.preventDefault(); this.cancelDrag(); this.toggleCrop(); return;
+    }
     if (key === "escape") { if (this.presentationMode) void this.setPresentationMode(false); this.select([]); return; }
     if (key === "f5") { event.preventDefault(); void this.startSlideShow(event.shiftKey).catch(error => this.report(error)); return; }
     if (key === " " && this.showControls?.element.contains(target)) return;
@@ -757,9 +1039,15 @@ export class PresentationV3Editor {
     else if (ctrl && key === "v" && !event.isTrusted) { event.preventDefault(); this.run(() => this.pasteObjects()); }
     else if (ctrl && key === "d") { event.preventDefault(); this.run(() => this.duplicateSelectedObjects()); }
     else if (ctrl && ["b", "i", "u"].includes(key)) { event.preventDefault(); this.run(() => this.toggleFormat(key === "b" ? "bold" : key === "i" ? "italic" : "underline")); }
-    else if (["delete", "backspace"].includes(key)) { event.preventDefault(); this.run(() => this.deleteSelection()); }
+    else if (["delete", "backspace"].includes(key)) {
+      event.preventDefault();
+      if (this.activeTableCell && this.tableEnd) {
+        const view = this.session.getSlide(this.activeChunk())!;
+        this.replaceCells(view, selectedCells(view, this.activeTableCell, this.tableEnd), "");
+      } else this.run(() => this.deleteSelection());
+    }
     else if (["arrowleft", "arrowright", "arrowup", "arrowdown"].includes(key)) { event.preventDefault(); const step = event.shiftKey ? 10 : 1; this.run(() => this.moveSelection(key === "arrowleft" ? -step : key === "arrowright" ? step : 0, key === "arrowup" ? -step : key === "arrowdown" ? step : 0)); }
-    else if (key === "enter" && this.selected.size === 1) { event.preventDefault(); this.run(() => this.beginTextEdit(this.selectedNodeIds[0]!)); }
+    else if (key === "enter" && this.selected.size === 1) { event.preventDefault(); this.run(() => this.beginTextEdit(this.selectedNodeIds[0]!, this.activeTableCell?.cellNodeId)); }
   }
   private makeToolbar(): void {
     const toolbar = this.toolbar; if (!toolbar) return;
@@ -785,6 +1073,6 @@ export class PresentationV3Editor {
     const runs = this.session.getStyles().presentation.collaboration?.agentRunChunks ?? {}; for (const [run, ids] of Object.entries(runs)) if (ids.includes(view.chunkId)) { const item = document.createElement("div"); item.textContent = "Agent " + run; button(item, "撤回本次直写", "revert-agent-run", () => this.revertAgentRun(run)); collaboration.append(item); }
     for (const annotation of view.annotations) { const item = document.createElement("div"); item.dataset.annotationId = annotation.annotationId; item.style.cssText = "white-space:pre-wrap;padding:6px 0;border-top:1px solid #ddd"; item.textContent = annotation.body + " · " + annotation.status; button(item, "解决", "resolve-comment", () => this.session.updateAnnotation(view.chunkId, annotation.annotationId, { status: "resolved" })); collaboration.append(item); }
   }
-  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.cancelAdvance(); this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountPresentationV3Editor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationV3Editor { return new PresentationV3Editor(container, session, options); }

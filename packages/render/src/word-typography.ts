@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
-import { markViewNode, measureViewContent, ownViewStyle, viewNodeRole } from "./view-nodes.js";
+import { markViewNode, measureViewContent, ownViewAttribute, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
 
 type Kind = "eastAsia" | "letter" | "number" | "other";
@@ -51,7 +51,7 @@ export function syncWordTypographySnapshot(
 
 /** Office paragraph line rules and deterministic inter-script spacing. The
  * removable, collapsible space is layout data: source UTF-16 and clipboard
- * content retain their exact bytes. CSS Text's 1/8ic is the preview pitch. */
+ * content retain their exact bytes. */
 export function composeWordTypography(
   document: Document,
   model: ContentDocumentModel,
@@ -104,6 +104,22 @@ export function composeWordTypography(
     }
     return value;
   };
+  const baselines = new Map<string, number>();
+  const exactBaseline = (css: CSSStyleDeclaration): number => {
+    const height = parseFloat(css.lineHeight);
+    if (!(height > 0)) return 0;
+    const font = css.fontStyle + " " + css.fontWeight + " " + css.fontSize + " " + css.fontFamily;
+    let center = baselines.get(font);
+    if (center === undefined) {
+      context.font = font;
+      const metric = context.measureText("M");
+      center = (metric.fontBoundingBoxAscent - metric.fontBoundingBoxDescent) / 2;
+      baselines.set(font, center);
+    }
+    // East Asian exact lines use a four-fifths baseline, independent of
+    // the default Latin strut that controls an unadjusted CSS line box.
+    return Number.isFinite(center) ? height * .8 - Math.floor(height / 2 + center) : 0;
+  };
   let nodes = scope ? 0 : document.getElementsByTagName("*").length,
     work = 0;
   // Phase 1 (READ ONLY): Collect paragraph styles and inter-script autospace
@@ -113,6 +129,7 @@ export function composeWordTypography(
     paragraph: HTMLElement;
     exact: boolean;
     exactRuns: HTMLElement[];
+    inkShift: number;
     kinsoku: boolean;
     wrap: boolean;
   }[] = [];
@@ -145,7 +162,8 @@ export function composeWordTypography(
       : [];
     const kinsoku = css.getPropertyValue("--word-kinsoku").trim() !== "0",
       wrap = css.getPropertyValue("--word-word-wrap").trim() !== "0";
-    paragraphWrites.push({ paragraph, exact, exactRuns, kinsoku, wrap });
+    const inkShift = exact && hasEastAsiaChar.test(paragraph.textContent ?? "") ? exactBaseline(css) : 0;
+    paragraphWrites.push({ paragraph, exact, exactRuns, kinsoku, wrap, inkShift });
     // Fixed character snapping already supplies the inter-script grid gaps.
     const section = sections.get(
       paragraph.closest("section[data-node-id]")?.getAttribute("data-node-id") ?? "",
@@ -159,6 +177,7 @@ export function composeWordTypography(
     const rawText = paragraph.textContent ?? "";
     if (!rawText || !hasEastAsiaChar.test(rawText)) continue;
     let previous: Kind = "other",
+      previousFamily = "",
       previousSize = 0;
     const visit = (node: Node): void => {
       if (++work > maxWork)
@@ -198,6 +217,9 @@ export function composeWordTypography(
       const computed = view.getComputedStyle(text.parentElement!),
         size = pitch(computed),
         boundaries: { at: number; size: number }[] = [];
+      // Native Word uses a quarter of an ideograph before a Western
+      // run. After Times New Roman the gap before Han is a fifth.
+      const following = /^"?Times New Roman"?(?:,|$)/i.test(previousFamily) ? size / 5 : size / 4;
       if (pureCjkOrPunct.test(data)) {
         work += data.length;
         if (work > maxWork)
@@ -207,7 +229,7 @@ export function composeWordTypography(
           );
         const firstKind = kind(data[0]!);
         if (firstKind === "eastAsia" && ((de && previous === "letter") || (dn && previous === "number"))) {
-          boundaries.push({ at: 0, size });
+          boundaries.push({ at: 0, size: following });
         }
         previous = kind(data[data.length - 1]!);
         previousSize = size;
@@ -223,21 +245,44 @@ export function composeWordTypography(
           if ((de && other === "letter") || (dn && other === "number"))
             boundaries.push({
               at: cluster.index,
-              size: current === "eastAsia" ? size : previousSize,
+              size: current === "eastAsia" ? following : previousSize / 4,
             });
           previous = current;
           previousSize = size;
         }
       }
+      previousFamily = computed.fontFamily;
       if (boundaries.length) boundaryWrites.push({ text, boundaries });
     };
     visit(paragraph);
   }
   // Phase 2 (WRITE ONLY): Apply all paragraph styles and autospace nodes.
-  for (const { paragraph, exact, exactRuns, kinsoku, wrap } of paragraphWrites) {
+  // Keep graphic anchors on their measured line even when the adjacent
+  // glyphs need a baseline adjustment. Recomposition may remove a drawing.
+  const target = scope ?? root;
+  for (const run of target.querySelectorAll("[data-sdk-word-graphic-run]"))
+    run.removeAttribute("data-sdk-word-graphic-run");
+  for (const graphic of target.querySelectorAll("[data-word-drawing],img")) {
+    const run = graphic.closest<HTMLElement>("[data-word-run]");
+    if (run && !run.hasAttribute("data-sdk-word-graphic-run")) {
+      ownViewAttribute(run, "data-sdk-word-graphic-run");
+      run.setAttribute("data-sdk-word-graphic-run", "");
+    }
+  }
+  for (const { paragraph, exact, exactRuns, kinsoku, wrap, inkShift } of paragraphWrites) {
+    // The line rule may be inherited from a paragraph style. Preserve its
+    // resolved value on the view so pagination sees the same rule.
+    if (exact || paragraph.hasAttribute("data-sdk-word-exact-line")) {
+      ownViewAttribute(paragraph, "data-sdk-word-exact-line");
+      paragraph.toggleAttribute("data-sdk-word-exact-line", exact);
+    }
     if (exact) {
       ownViewStyle(paragraph, "min-height");
       paragraph.style.minHeight = "0";
+      if (inkShift) {
+        ownViewStyle(paragraph, "--sdk-word-ink-shift");
+        paragraph.style.setProperty("--sdk-word-ink-shift", inkShift + "px");
+      }
       // Inline boxes with different font metrics can add their ascent and
       // descent to the paragraph's strut. Exact Word line spacing uses only
       // the paragraph's fixed line box for ordinary text.
@@ -266,7 +311,7 @@ export function composeWordTypography(
       space.contentEditable = "false";
       space.style.cssText =
         "font-size:0;line-height:0;letter-spacing:0;white-space:normal;word-spacing:" +
-        boundary.size / 8 +
+        boundary.size +
         "px";
       after.before(space);
     }

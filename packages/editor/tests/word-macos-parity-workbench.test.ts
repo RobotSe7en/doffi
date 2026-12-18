@@ -613,6 +613,33 @@ it("MAC-OBJECT edits picture crop and chart design from contextual tabs and reop
   } finally {await h.close();}
 });
 
+it("MAC-DESKTOP-WORD keeps the page input action separate from the navigation toggle", async () => {
+  const h = await openMacParityWorkbench(new Uint8Array(await readFile("examples/docx/05-long-page-break.docx")));
+  const page = h.page;
+  try {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.canvas.measureAll());
+    const navigation = page.getByRole("button", { name: "打开页面导航", exact: true });
+    const submit = page.getByLabel("跳转至输入页码", { exact: true });
+    const input = page.getByLabel("目标页码", { exact: true });
+    await navigation.click();
+    await expect.poll(() => navigation.getAttribute("aria-pressed")).toBe("true");
+    expect(await submit.isVisible()).toBe(false);
+    await navigation.click();
+    await input.fill("2");
+    await submit.click({ timeout: 3000 });
+    await expect.poll(() => page.evaluate(() => {
+      const canvas = (window as any).mac.adapter.handle.editor.canvas;
+      const paper = canvas.stage.querySelector('[data-word-page-index="1"]');
+      return paper ? Math.abs(paper.getBoundingClientRect().top - canvas.element.getBoundingClientRect().top) : Infinity;
+    })).toBeLessThan(24);
+    await input.fill("3");
+    await input.press("Escape");
+    expect(await input.inputValue()).toBe("2");
+    expect(await submit.isVisible()).toBe(false);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+});
+
 it("MAC-CHROME-WORD keeps native Home dimensions and collapses the style gallery at 1100px", async () => {
   const h = await openMacParityWorkbench();
   try { await checkMacOfficeChrome(h.page, true); } finally { await h.close(); }
@@ -1649,3 +1676,186 @@ it("stage 7 Word: the Ribbon switches review projections and decides exactly one
     expect(await page.evaluate(()=>(window as any).mac.errors)).toEqual([]);expect(h.errors).toEqual([]);
   }finally{await h.close();}
 },30000);
+
+it("MAC-DESKTOP-WORD aligns the compact Home controls, reaches overflow groups and keeps editable statistics in sync", async () => {
+  const h = await openMacParityWorkbench(macosWordDocx(wordParagraph(wordRun("甲、GPU/CPU，乙—丙。"))));
+  const page = h.page;
+  try {
+    await page.setViewportSize({ width: 1120, height: 720 });
+    await page.locator('.doffi-wb-root[data-compact="true"]').waitFor();
+    expect(await page.locator(".wb-ribbon .ribbon-group").evaluateAll(groups =>
+      groups.slice(4, 7).map(group => group.getBoundingClientRect().right),
+    )).toEqual([909, 973, 1034]);
+    const metrics = await page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const ribbon = box(".wb-ribbon");
+      return {
+        ribbon: [ribbon.x, ribbon.y, ribbon.right, ribbon.bottom],
+        status: box(".wb-status").height,
+        font: box(".font-group .font-family-field").x,
+        size: box(".font-group .font-size-field").x,
+        boundaries: [...document.querySelectorAll(".wb-ribbon .ribbon-group")].slice(0, 3).map(group => group.getBoundingClientRect().right),
+      };
+    });
+    expect(metrics).toEqual({ ribbon: [8, 70, 1112, 144], status: 28, font: 111, size: 212, boundaries: [101, 474, 809] });
+    await page.getByRole("button", { name: "字体…", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "字体", exact: true });
+    const eastAsia = dialog.getByLabel("东亚字体", { exact: true });
+    await eastAsia.press("ArrowDown");
+    await expect.poll(() => eastAsia.getAttribute("aria-expanded")).toBe("true");
+    await eastAsia.press("Escape");
+    expect(await dialog.isVisible()).toBe(true);
+    await eastAsia.press("Escape");
+    await dialog.waitFor({ state: "hidden", timeout: 3000 });
+    expect(await page.evaluate(() => (window as any).mac.session.canUndo)).toBe(false);
+    const count = page.getByRole("button", { name: "查看字数统计" });
+    await expect.poll(() => count.innerText()).toBe("7 个字");
+    await count.click();
+    const pane = page.getByRole("region", { name: "字数统计", exact: true });
+    await expect.poll(() => pane.locator("p").allTextContents()).toEqual(["字数 7", "字符数（计空格） 14", "字符数（不计空格） 14", "段落 1"]);
+    await page.getByRole("button", { name: "关闭字数统计" }).click();
+    await page.evaluate(async () => {
+      const { session, select } = (window as any).mac;
+      await session.insertText(select(), 0, "追加");
+    });
+    await expect.poll(() => count.innerText()).toBe("9 个字");
+    await page.setViewportSize({ width: 480, height: 720 });
+    const right = page.getByRole("button", { name: "向右滚动功能区" });
+    await right.click();
+    await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollLeft)).toBeGreaterThan(0);
+    await page.getByRole("tab", { name: "插入", exact: true }).click();
+    await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollLeft)).toBe(0);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("W13 keeps inline pictures with native aspect locks visible, editable and proportional on reopen", async () => {
+  const parts = new Map(readDocumentZip(new Uint8Array(await readFile("examples/docx/03-images.docx"))));
+  const xml = new TextDecoder().decode(parts.get("word/document.xml"));
+  parts.set("word/document.xml", new TextEncoder().encode(xml.replace("<a:graphic>",
+    '<wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic>')));
+  const h = await openMacParityWorkbench(writeOpcZip(parts));
+  try {
+    const { page } = h;
+    const locked = await page.evaluate(() => (window as any).mac.session.getDrawings()
+      .find((d: any) => d.kind === "image" && d.layout.lockAspectRatio));
+    expect(locked).toBeDefined();
+    const frame = page.locator('[data-sdk-word-object="' + locked.nodeId + '"]');
+    const setMode = (mode: string) => page.evaluate(async (value) => {
+      const editor = (window as any).mac.adapter.handle.editor;
+      editor.setMode(value);
+      await editor.idle();
+    }, mode);
+    await setMode("readonly");
+    await frame.waitFor({ state: "visible" });
+    const original = (await frame.boundingBox())!;
+    expect(original.width).toBeCloseTo(96, 1);
+    expect(original.height).toBeCloseTo(96, 1);
+    await setMode("edit");
+    await frame.click();
+    const handle = (await page.getByRole("button", { name: "缩放对象 se", exact: true }).boundingBox())!;
+    await page.mouse.move(handle.x + 4, handle.y + 4);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + 36, handle.y + 12);
+    await page.mouse.up();
+    await page.waitForFunction(id => (window as any).mac.session.getDrawings()
+      .find((d: any) => d.nodeId === id)?.geometry.width > 72, locked.nodeId);
+    const resized = await page.evaluate(async () => (await (window as any).mac.reopen())
+      .find((d: any) => d.layout.lockAspectRatio));
+    expect(resized.geometry.width).toBeGreaterThan(72);
+    expect(resized.geometry.height).toBeCloseTo(resized.geometry.width, 3);
+    await page.getByRole("button", { name: "撤销", exact: true }).first().click();
+    await expect.poll(async () => (await frame.boundingBox())?.width).toBeCloseTo(original.width, 2);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+  } finally { await h.close(); }
+}, 30000);
+
+it("reports the requested final page despite a visible strip of the previous sheet in a tall window", async () => {
+  const h = await openMacParityWorkbench(new Uint8Array(await readFile("examples/docx/05-long-page-break.docx")));
+  try {
+    await h.page.setViewportSize({width:1280,height:1500});
+    const result = await h.page.evaluate(async () => {
+      const editor = (window as any).mac.adapter.handle.editor, canvas = editor.canvas;
+      await canvas.measureAll();
+      const last = canvas.layout.pageCount() - 1;
+      await canvas.jumpToPage(last);
+      await editor.idle();
+      const selected = editor.getState().pageIndex;
+      const clamped = canvas.element.scrollTop < canvas.layout.scrollTopForPage(last);
+      await editor.setZoom(.65);
+      const zoomed = editor.getState().pageIndex;
+      await editor.setZoom(1);
+      canvas.element.scrollTop = 0;
+      await canvas.syncViewport();
+      await editor.idle();
+      return {last,selected,clamped,zoomed,first:editor.getState().pageIndex};
+    });
+    expect(result.clamped).toBe(true);
+    expect(result.selected).toEqual(result.last);
+    expect(result.zoomed).toEqual(result.last);
+    expect(result.first).toEqual(0);
+  } finally { await h.close(); }
+});
+
+it("macOS table split and undo keep the focused row visible exactly once and editable in its current table", async () => {
+  const rows = ["标题", "今日交付", "明日计划"].map(text =>
+    "<w:tr><w:tc>" + wordParagraph(wordRun(text)) + "</w:tc></w:tr>").join("");
+  const h = await openMacParityWorkbench(macosWordDocx(
+    wordParagraph(wordRun("进度")) + '<w:tbl><w:tblGrid><w:gridCol w:w="4200"/></w:tblGrid>' + rows + "</w:tbl>"));
+  const { page } = h;
+  const tables = page.locator(".word-v3-body table");
+  const source = tables.locator("td").filter({ hasText: "今日交付" });
+  const counts = async () => {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.idle());
+    return tables.evaluateAll(elements => elements.map(t => (t as HTMLTableElement).rows.length));
+  };
+  try {
+    await source.click();
+    await page.getByRole("tab", {name:"表格布局",exact:true}).click();
+    await page.getByRole("button", {name:"拆分表格",exact:true}).click();
+    expect(await counts()).toEqual([1, 2]);
+    expect(await source.count()).toBe(1);
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await counts()).toEqual([3]);
+    await page.getByRole("button", {name:"重做",exact:true}).click();
+    expect(await counts()).toEqual([1, 2]);
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await counts()).toEqual([3]);
+    await source.click();
+    await page.keyboard.insertText("已核");
+    expect(await counts()).toEqual([3]);
+    expect(await tables.locator("tr").nth(1).textContent()).toContain("已核");
+    await page.evaluate(() => (window as any).mac.reopen());
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});
+
+it("macOS table input targets a formatted empty paragraph without changing the previous cell", async () => {
+  const empty = wordParagraph("", '<w:rPr><w:rFonts w:ascii="Arial"/><w:sz w:val="24"/></w:rPr>');
+  const h = await openMacParityWorkbench(macosWordDocx(
+    wordParagraph(wordRun("进度")) + '<w:tbl><w:tblGrid><w:gridCol w:w="2100"/><w:gridCol w:w="2100"/></w:tblGrid>' +
+    "<w:tr><w:tc>" + wordParagraph(wordRun("完成数量")) + "</w:tc><w:tc>" + empty + "</w:tc></w:tr></w:tbl>"));
+  const { page } = h;
+  const cells = page.locator(".word-v3-body table td");
+  const values = async () => {
+    await page.evaluate(() => (window as any).mac.adapter.handle.editor.idle());
+    return cells.allTextContents();
+  };
+  try {
+    await cells.first().click();
+    const target = cells.nth(1);
+    expect(await target.locator("[data-word-paragraph-mark]").count()).toBe(1);
+    await target.click();
+    await page.keyboard.insertText("123");
+    expect(await values()).toEqual(["完成数量", "123"]);
+    await page.evaluate(() => (window as any).mac.reopen());
+    await page.getByRole("button", {name:"撤销",exact:true}).click();
+    expect(await values()).toEqual(["完成数量", ""]);
+    await page.getByRole("button", {name:"重做",exact:true}).click();
+    expect(await values()).toEqual(["完成数量", "123"]);
+    expect(await page.evaluate(() => (window as any).mac.errors)).toEqual([]);
+    expect(h.errors).toEqual([]);
+  } finally { await h.close(); }
+});

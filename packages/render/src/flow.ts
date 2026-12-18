@@ -114,7 +114,15 @@ export function pageFlow(
   }
   function before(element: HTMLElement, targetPage: number, inset = 0, knownTop?: number): void {
     ensure(targetPage);
-    spacer(element.parentNode!, element, start(targetPage) + inset, knownTop);
+    // Word suppresses paragraph space-before at a natural page break.
+    // Explicit breaks retain it. A zero-margin caller supplies knownTop.
+    let suppress = 0;
+    if (knownTop === undefined && !inset && element.parentNode === flow &&
+        element.matches("p,h1,h2,h3,h4,h5,h6")) {
+      const style = view.getComputedStyle(element);
+      if (style.breakBefore === "auto") suppress = Math.max(0, parseFloat(style.marginTop) || 0);
+    }
+    spacer(element.parentNode!, element, start(targetPage) + inset - suppress, knownTop);
   }
   function headerRows(table: HTMLTableElement): HTMLTableRowElement[] {
     const rows = [...table.rows].filter((row) => {
@@ -343,6 +351,11 @@ export function pageFlow(
     fragmentGaps: readonly HTMLElement[],
   ): Line | undefined {
     const fragmentStarts: number[] = [];
+    // Word adds multiple spacing *between* lines. The extra leading
+    // following the last line of a page need not fit in the body area.
+    const multiple = !exactHeight && !element.closest("td,th") &&
+      !element.querySelector("img,[data-word-drawing],[data-word-native-object],[data-word-equation]")
+        ? Number(element.dataset.sdkWordAutoLineMultiple) : 1;
     // This scan only reads geometry. Page-relative bounds stay fixed until
     // the caller inserts the next fragment spacer.
     let flowTop: number | undefined;
@@ -435,7 +448,7 @@ export function pageFlow(
           (blockTop >= pageStart + inset - 5 && current === page(blockTop, flowTop));
         if (
           topFits &&
-          lineBottom <= end + 0.5
+          lineBottom - (multiple > 1 ? height * (1 - 1 / multiple) : 0) <= end + 0.5
         ) {
           ensure(current, lineBottom, flowTop);
           continue;
@@ -736,7 +749,7 @@ export function pageFlow(
       return line.rect.bottom + descent <= end + 0.5;
     });
   }
-  function fixCellAlignment(cells: HTMLTableCellElement[], fragmentEnd?: number): void {
+  function fixCellAlignment(cells: HTMLTableCellElement[], fragmentEnd?: number) {
     const aligned = cells
       .filter((cell) => !alignedCells.has(cell))
       .map((cell) => {
@@ -748,7 +761,7 @@ export function pageFlow(
         return { cell, alignment, inset };
       })
       .filter(({ alignment }) => alignment === "middle" || alignment === "bottom")
-      .map(({ cell, inset }) => {
+      .map(({ cell, inset, alignment }) => {
         const content = markViewNode(document.createElement("div"), "unwrap");
         content.style.display = "flow-root";
         content.append(...cell.childNodes);
@@ -758,9 +771,9 @@ export function pageFlow(
           value: cell.style.getPropertyValue("vertical-align"),
           priority: cell.style.getPropertyPriority("vertical-align"),
         });
-        return { cell, content, inset };
+        return { cell, content, inset, alignment };
       });
-    // Freeze the unbroken alignment before synthetic page spacers enlarge the
+    // Freeze the alignment on the first fragment before page spacers enlarge the
     // row. Otherwise browsers recenter short cells into the page gutter.
     const tops = aligned.map(({ content }) => content.getBoundingClientRect().top);
     for (const { cell } of aligned) {
@@ -774,6 +787,7 @@ export function pageFlow(
       if (offsets[index]! > 0.1) content.style.paddingTop = offsets[index]! + "px";
     });
     if (aligned.length) cachedFlowTop = undefined;
+    return aligned;
   }
   function table(element: HTMLTableElement): void {
     const headers = headerRows(element),
@@ -853,10 +867,27 @@ export function pageFlow(
           )
         ) {
           fixCellAlignment(continuing, end);
-          fixCellAlignment(cells);
+          const positioned = fixCellAlignment(cells, end), gapStart = gaps.length;
           // The row break rule takes precedence over paragraph keep-lines.
           for (const cell of blocks)
             for (const block of cell) paragraph(block, height, true);
+          // A whole line may move to the next page. Center or bottom-align
+          // short cells against the last actual split on this fragment.
+          if (positioned.length && gaps.length > gapStart) {
+            let edge = box.top;
+            for (let i = gapStart; i < gaps.length; i++) {
+              const y = gaps[i]!.getBoundingClientRect().top;
+              if (y <= end + 0.5) edge = Math.max(edge, y);
+            }
+            if (edge > box.top && edge < end) {
+              for (const { content, alignment } of positioned) {
+                const offset = parseFloat(content.style.paddingTop);
+                if (!offset || content.querySelector(".sdk-page-gap")) continue;
+                const shift = (end - edge) * (alignment === "middle" ? 0.5 : 1);
+                content.style.paddingTop = Math.max(0, offset - shift) + "px";
+              }
+            }
+          }
           finishRow(element, box.top, row.getBoundingClientRect().bottom);
           continue;
         }
@@ -927,7 +958,8 @@ export function pageFlow(
         before(element, nextPhysical(rectPage), 0, parseFloat(style.marginTop) === 0 ? rect.top : undefined);
     }
     if (style.breakAfter.startsWith("avoid") || style.pageBreakAfter === "avoid") {
-      let height = element.getBoundingClientRect().height,
+      const anchor = element.getBoundingClientRect();
+      let height = anchor.height,
         next = element.nextElementSibling as HTMLElement | null;
       while (next && viewNodeRole(next) === "remove")
         next = next.nextElementSibling as HTMLElement | null;
@@ -939,9 +971,24 @@ export function pageFlow(
           lineHeight = parsedLineHeight || visualLines(next)[0]?.rect.height || box.height;
         const keep =
           nextStyle.breakAfter.startsWith("avoid") || nextStyle.pageBreakAfter === "avoid";
-        height += keep
-          ? box.height
-          : Math.min(box.height, lineHeight * Math.max(1, Number(nextStyle.orphans) || 2));
+        // Include actual margins and the effective run line box. The
+        // inherited paragraph strut can be smaller than a CJK text run.
+        const orphanCount = Math.max(1, Number(nextStyle.orphans) || 2);
+        const leading = Math.max(0, box.top - anchor.top);
+        let minimum = Math.min(box.height, lineHeight * orphanCount);
+        if (next.localName === "table") {
+          minimum = (next as HTMLTableElement).rows[0]?.getBoundingClientRect().height ?? minimum;
+        } else if (!keep && next.dataset.wordLineRule === "auto" &&
+                   box.top + box.height > start(page(anchor.top, flowTop), flowTop) + available(page(anchor.top, flowTop))) {
+          const lines = visualLines(next);
+          if (lines.length) {
+            const multiple = Number(next.dataset.sdkWordAutoLineMultiple) || 1;
+            const line = box.height / lines.length;
+            const required = lines.length < orphanCount + (Number(nextStyle.widows) || 2) ? lines.length : orphanCount;
+            minimum = line * required - (multiple > 1 ? line * (1 - 1 / multiple) : 0);
+          }
+        }
+        height = leading + (keep ? box.height : minimum);
         if (!keep) break;
         next = next.nextElementSibling as HTMLElement | null;
         while (next && viewNodeRole(next) === "remove")

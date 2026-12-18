@@ -3,7 +3,7 @@ import type { DeepReadonly, WordMetadata } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { HANGING_CLOSING_PUNCTUATION } from "./typography-shared.js";
 import { stripCssCommentsAndStrings } from "./css-selectors.js";
-import { isMeasuredViewContent, markViewNode, viewNodeRole } from "./view-nodes.js";
+import { isMeasuredViewContent, markViewNode, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 
 const paragraphSelector = "p,h1,h2,h3,h4,h5,h6";
 const atomSelector =
@@ -60,6 +60,10 @@ function locale(language: string): Locale | undefined {
   if (/^ja(?:-|$)/.test(language)) return "ja";
   if (/^ko(?:-|$)/.test(language)) return "ko";
   return undefined;
+}
+function chineseIdeograph(previous: string, language: string): boolean {
+  const script = locale(language);
+  return (script === "hans" || script === "hant") && /\p{Script=Han}/u.test(previous);
 }
 function languageKey(value: string): string {
   const tag = value
@@ -197,7 +201,27 @@ function* fitPunctuation(
   // character up from a later line via punctuation compression.
   if (firstRect && lastRect && sameLine(firstRect, lastRect)) return;
 
-  if (hasHanging) {
+  // Moving an early closing mark can change later line breaks. For short
+  // runs probe the candidates in source order instead of pruning several
+  // interdependent probes from a single speculative layout.
+  if (filteredHanging && items.length > 1 && items.length <= 8) {
+    for (const item of items) {
+      const glyph = item.glyph;
+      yield "read";
+      const read = measure(), rect = read(glyph);
+      if (!rect) continue;
+      const offset = progress(rect) - progress(paragraph.getBoundingClientRect());
+      yield "write";
+      hang(item, true);
+      yield "read";
+      const after = measure(), moved = after(glyph);
+      if (!moved || progress(moved) - progress(paragraph.getBoundingClientRect()) >= offset - 0.5 ||
+          !sameLine(moved, after(glyph.prior)) || sameLine(moved, after(glyph.next))) {
+        yield "write";
+        hang(item, false);
+      }
+    }
+  } else if (hasHanging) {
     const beforeOrigin = batched ? progress(paragraph.getBoundingClientRect()) : 0,
       probes: { item: Punctuation; offset: number }[] = [];
     const isHangingCandidate = (glyph: Glyph, rect: DOMRect): boolean => {
@@ -382,11 +406,14 @@ function* fitPunctuation(
           const [start, end] = trimSpace.get(item)!;
           return sum + start + end;
         }, 0);
-      if (deficit <= 0 || deficit > capacity || room < -0.5) continue;
+      // Compressing the previous line can leave enough space for the
+      // following line's last character, but not its closing punctuation.
+      // Re-evaluate that hanging mark even when no more trim is necessary.
+      if ((deficit <= 0 && !trailing) || deficit > capacity || room < -0.5) continue;
       yield "write";
       for (const item of candidates) {
         const [start, end] = trimSpace.get(item)!;
-        place(item, (deficit * start) / capacity, (deficit * end) / capacity);
+        if (deficit > 0) place(item, (deficit * start) / capacity, (deficit * end) / capacity);
       }
       const alreadyHangs = trailing?.span.style.inlineSize === "0px";
       if (trailing && !alreadyHangs) hang(trailing, true);
@@ -443,7 +470,11 @@ export function wordPunctuationLayout(
     beforeSet = new Set(before?.characters),
     afterSet = new Set(after?.characters);
   const spacing = options?.characterSpacingControl;
+  const lastAlignments = new Map<HTMLElement, [string, string]>();
   function reset(): void {
+    for (const [paragraph, [value, priority]] of lastAlignments)
+      paragraph.style.setProperty("text-align-last", value, priority);
+    lastAlignments.clear();
     for (const element of overlays.splice(0)) {
       if (viewNodeRole(element) === "unwrap") element.replaceWith(...element.childNodes);
       else element.remove();
@@ -638,7 +669,14 @@ export function wordPunctuationLayout(
         // Word uses character compression while justifying or distributing
         // lines. Left, right and centered text retain the native advances.
         compress = css.textAlign === "justify" && spacing && spacing !== "doNotCompress";
-      if (!top && !overflow && !custom && !compress) continue;
+      const raw = paragraph.textContent;
+      // Word also allows the operator between two Han words to end a
+      // line in a table. Leave signed numeric tokens indivisible.
+      const plusBoundary = kinsoku && !overflow && /\p{Script=Han}\+\p{Script=Han}/u.test(raw);
+      if (!top && !overflow && !custom && !compress && !plusBoundary) continue;
+      // UAX #14 treats straight quotes as glue on both sides. Chinese
+      // Word text permits a boundary after Han before a straight quote.
+      const quoteBoundary = kinsoku && /\p{Script=Han}"/u.test(raw);
       // Proportional kana also changes advances in non-justified paragraphs.
       const hangingOnly = overflow && !top && !custom && !compress &&
         spacing !== "compressPunctuationAndJapaneseKana";
@@ -647,9 +685,8 @@ export function wordPunctuationLayout(
         paragraph.getBoundingClientRect().height <=
           (parseFloat(css.lineHeight) || parseFloat(css.fontSize) * 1.2 || 16) * 1.45
       ) continue;
-      const raw = paragraph.textContent;
       if (
-        !custom &&
+        !custom && !plusBoundary &&
         !/[\p{P}\p{Zs}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(raw)
       )
         continue;
@@ -695,11 +732,14 @@ export function wordPunctuationLayout(
           parent = text.parentElement!;
         if (!text.length || parent.closest("[data-sdk-word-autospace]")) return;
         const style = styleOf(parent),
-          lang = languageKey(
+          authoredLanguage = languageKey(
             style.getPropertyValue("--word-language-eastAsia") ||
               parent.closest("[lang]")?.getAttribute("lang") ||
               "",
           ),
+          // A Latin proofing language inherited by an East Asian script
+          // span cannot select that span's native line-breaking rules.
+          lang = parent.dataset.wordScript === "eastAsia" && !locale(authoredLanguage) ? "" : authoredLanguage,
           snapped = grid && style.getPropertyValue("--word-run-snap-to-grid").trim() !== "0",
           fontSize = parseFloat(style.fontSize),
           fullWidthVariant = style.fontVariantEastAsian.includes("full-width"),
@@ -822,6 +862,7 @@ export function wordPunctuationLayout(
         };
         const sparse = textRuns.map(() => new Map<number, Glyph>()),
           candidates = new Set<Glyph>();
+        let inlineStart: number | undefined;
         const glyphAt = (cursor: Cursor): Glyph => {
           const cached = sparse[cursor.run]!.get(cursor.offset);
           if (cached) return cached;
@@ -832,7 +873,17 @@ export function wordPunctuationLayout(
           sparse[cursor.run]!.set(cursor.offset, glyph);
           return glyph;
         };
+        let hasBoundary = false;
         for (const [run, entry] of textRuns.entries()) {
+          if (quoteBoundary) {
+            for (let i = entry.node.data.indexOf('"'); i >= 0; i = entry.node.data.indexOf('"', i + 1)) {
+              step();
+              const cursor = at(run, i), previous = cursor && neighbor(cursor, -1);
+              if (!cursor || !previous || !chineseIdeograph(previous.text, language(previous))) continue;
+              glyphAt(cursor).guard = "break";
+              hasBoundary = true;
+            }
+          }
           const script = locale(entry.language || inferredLanguage);
           if (!script || (entry.grid && word.doNotWrapTextWithPunct)) continue;
           const hang = lineRuleSets[script].hang;
@@ -842,15 +893,23 @@ export function wordPunctuationLayout(
             const cursor = at(run, offset)!;
             if (cursor.offset !== offset) continue;
             const rect = read(cursor);
-            if (!rect || sameLine(rect, firstRect) || !isCandidate(cursor, rect)) continue;
-            const glyph = glyphAt(cursor), prior = neighbor(cursor, -1)!, next = neighbor(cursor, 1);
+            if (!rect || sameLine(rect, firstRect)) continue;
+            // An earlier hanging mark may pull these characters back a
+            // line and expose another hanging mark at the next break.
+            // Include short Western words in this bounded search window.
+            const nearStart = candidates.size > 0 && candidates.size < 8 && !vertical &&
+              css.direction === "ltr" && rect.left - (inlineStart ??= paragraph.getBoundingClientRect().left) <= entry.fontSize * 6;
+            if (!nearStart && !isCandidate(cursor, rect)) continue;
+            const prior = neighbor(cursor, -1);
+            if (!prior) continue;
+            const glyph = glyphAt(cursor), next = neighbor(cursor, 1);
             glyph.prior = glyphAt(prior);
             glyph.prior.next = glyph;
             if (next) { glyph.next = glyphAt(next); glyph.next.prior = glyph; }
             candidates.add(glyph);
           }
         }
-        if (!candidates.size) continue;
+        if (!candidates.size && !hasBoundary) continue;
         glyphAt(first!);
         for (let run = textRuns.length - 1; run >= 0; run--) {
           let last: Cursor | undefined;
@@ -864,6 +923,15 @@ export function wordPunctuationLayout(
       }
       if (!glyphs.length) continue;
       for (const glyph of glyphs) glyph.language ||= inferredLanguage;
+      if (quoteBoundary || plusBoundary) {
+        for (const glyph of glyphs) {
+          if (plusBoundary && glyph.prior?.text === "+" && glyph.prior.prior &&
+              chineseIdeograph(glyph.prior.prior.text, glyph.language) && /\p{Script=Han}/u.test(glyph.text))
+            glyph.guard = "break";
+          if (glyph.text === '"' && glyph.prior && chineseIdeograph(glyph.prior.text, glyph.prior.language))
+            glyph.guard = "break";
+        }
+      }
       if (custom) {
         for (const glyph of glyphs) {
           const prev = glyph.prior;
@@ -923,6 +991,10 @@ export function wordPunctuationLayout(
               !(glyph.grid && word.doNotWrapTextWithPunct) &&
               glyph.prior &&
               lineRuleSets[script].hang.has(base) &&
+              // Two zero-advance closers would paint on top of one another.
+              // Only the last mark may hang, and only if the rest of the
+              // cluster still fits with its base on the preceding line.
+              !(glyph.next && lineRuleSets[script].hang.has(glyph.next.text)) &&
               (!hangingCandidates || hangingCandidates.has(glyph)),
           ),
           mark = (glyph.fullWidth || fullWidth.test(base)) && /[\p{P}\p{Zs}]/u.test(base),
@@ -1010,6 +1082,21 @@ export function wordPunctuationLayout(
       for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false, filteredHanging)) {
         /* Preserve layout order around floats and tables. */
       }
+    }
+    // A closing mark pulled back from a soft wrap hangs outside the measure.
+    // Word still distributes the remaining advance on that line, even when
+    // the mark ends the paragraph. Ordinary short last lines stay ragged.
+    const justify = toFit.filter(({ css, glyphs, punctuation }) => {
+      const last = glyphs.at(-1);
+      return last && fullWidth.test(last.text) && /\p{Terminal_Punctuation}/u.test(last.text) &&
+        punctuation.some(item => item.glyph === last && item.span.style.inlineSize === "0px") &&
+        css.textAlignLast === "auto" && css.direction === "ltr" &&
+        ["left", "start", "justify"].includes(css.textAlign);
+    });
+    for (const { paragraph } of justify) {
+      lastAlignments.set(paragraph, [paragraph.style.textAlignLast, paragraph.style.getPropertyPriority("text-align-last")]);
+      ownViewStyle(paragraph, "text-align-last");
+      paragraph.style.textAlignLast = "justify";
     }
   }
   return { reset, measure };

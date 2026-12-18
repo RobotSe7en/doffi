@@ -41,16 +41,20 @@ export class WorkbookV3DrawingLayer {
   private disposed = false;
   private readonly controls: WorkbookDrawingControls | undefined;
   select(nodeId: string | undefined): void { this.controls?.select(nodeId); }
-  constructor(container: HTMLElement, private readonly session: WorkbookKernelSession, private readonly hostLocale?: string, private readonly diagnostic?: (issue: WorkbookDrawingDiagnostic) => void, private readonly fontDiagnostics?: (fonts: readonly FontResolution[]) => void, interaction?: WorkbookDrawingInteraction) {
+  constructor(container: HTMLElement, private readonly session: WorkbookKernelSession, private readonly hostLocale?: string, private readonly diagnostic?: (issue: WorkbookDrawingDiagnostic) => void, private readonly fontDiagnostics?: (fonts: readonly FontResolution[]) => void, interaction?: WorkbookDrawingInteraction, private readonly headerWidth = 48) {
     const document = container.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.workbookV3Drawings = "";
-    this.element.style.cssText = "position:absolute;left:48px;top:24px;overflow:hidden;pointer-events:none";
+    this.element.style.cssText = "position:absolute;left:" + headerWidth + "px;top:24px;overflow:hidden;pointer-events:none";
     const root = this.element.attachShadow({ mode: "open" }), measurement = document.createElement("div");
     measurement.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;contain:layout";
     const measureRoot = measurement.attachShadow({ mode: "open" });
     this.style = document.createElement("style"); this.style.dataset.officeSourceStyles = ""; this.source = document.createElement("div"); this.view = document.createElement("div");
     if (interaction) this.controls = new WorkbookDrawingControls(this.view, interaction);
-    measureRoot.append(this.style, this.source); root.append(measurement, this.view); container.append(this.element);
+    // An unstyled chart must not pick up the surrounding toolbar font size.
+    // Keep this UA-like default outside the serialized source stylesheet.
+    const defaults = document.createElement("style");
+    defaults.textContent = ':where([data-office-kind="chart"]){font-size:10pt;line-height:normal}';
+    measureRoot.append(defaults, this.style, this.source); root.append(measurement, this.view); container.append(this.element);
   }
   cancel(): void { this.geometryGeneration++; this.controller?.abort(); }
   hasContent(sheetId: string): boolean {
@@ -116,7 +120,7 @@ export class WorkbookV3DrawingLayer {
     if (!snapshot || !sources || !dimensions || this.disposed) return Promise.resolve();
     const pending = this.queue.catch(() => {}).then(async () => {
       if (this.disposed || controller.signal.aborted) return;
-      this.element.style.left = snapshot.metadata.workbook.sheets.find(s=>s.sheetId===sheetId)?.rightToLeft ? "14px" : "48px";
+      this.element.style.left = snapshot.metadata.workbook.sheets.find(s=>s.sheetId===sheetId)?.rightToLeft ? "14px" : this.headerWidth + "px";
       this.element.style.width = size.width + "px"; this.element.style.height = size.height + "px";
       const fixedWidth = Math.min(size.width, metrics.frozenWidth), fixedHeight = Math.min(size.height, metrics.frozenHeight), panes: WorkbookPane[] = [];
       const pane = (kind: WorkbookPane["kind"], left: number, top: number, width: number, height: number, frozenRow: boolean, frozenColumn: boolean): void => {

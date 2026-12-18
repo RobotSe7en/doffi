@@ -1,4 +1,4 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver, wordCssMarks, wordStage3MarkKeys } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, SourceStyleResolver, wordScriptRole, wordCssMarks, wordStage3MarkKeys } from "@doffi/core";
 import type { WordFormat, WordTabStops, KernelValue, SourceStyleNode, WordChunkView, WordKernelSession, WordNodeView, WordSourceElement } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import type { WordV3EditorMode } from "./editor.js";
@@ -125,11 +125,24 @@ function readParagraphFormat(cache: ParagraphFormats, session: WordKernelSession
   const head = paragraphHead(session, node, chunkId); let formats = cache.get(head.chunkId); if (!formats) cache.set(head.chunkId, formats = new Map());
   let format = formats.get(head.node.nodeId); if (!format) { format = paragraphFormat(session, range, head.node, head.chunkId, resolver); formats.set(head.node.nodeId, format); } return format;
 }
-function runFormat(base: ParagraphFormat, run: NonNullable<WordNodeView["runs"]>[number] | undefined): WordV3SelectionFormat {
+// A single OOXML run can carry four fonts. Use the character at the
+// insertion point, keeping combining marks and surrogate pairs attached.
+function scriptAt(text: string, offset: number) {
+  let i = Math.min(offset, text.length - 1);
+  while (i >= 0) {
+    if (i && /[\udc00-\udfff]/.test(text[i]!)) i--;
+    const ch = String.fromCodePoint(text.codePointAt(i)!);
+    if (ch === "\ufffc") return undefined;
+    if (!/[\p{Mark}\u200c\u200d]/u.test(ch)) return wordScriptRole(ch);
+    i--;
+  }
+  return undefined;
+}
+function runFormat(base: ParagraphFormat, run: NonNullable<WordNodeView["runs"]>[number] | undefined, role?: ReturnType<typeof wordScriptRole>): WordV3SelectionFormat {
   const pathCss:Record<string,string>={}; for(const path of run?.path??[]) {for(const name of (path.attributes.class??"").split(/\s+/))Object.assign(pathCss,base.resolver.specifiedClass(name));}
   const marks: Record<string,KernelValue> = { ...base.marks, ...run?.sourceMarks, ...wordCssMarks(pathCss),...(pathCss["font-weight"]!==undefined?{bold:/bold|^[6-9]00$/.test(pathCss["font-weight"])}:{}),...(pathCss["font-style"]!==undefined?{italic:pathCss["font-style"]==="italic"}:{}), ...run?.marks }, string = (key: string): string | null => typeof marks[key] === "string" ? marks[key] as string : null;
   return { ...base.format, ...Object.fromEntries(wordStage3MarkKeys.map(key=>[key,marks[key]])), characterProperties:{...base.format.characterProperties,...pathCss}, bold: marks.bold === true, italic: marks.italic === true, underline: marks.underline === true, strike: marks.dstrike !== true && marks.strike === true,
-    color: string("color"), background: string("background"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, fontFamily: string("eastAsia") ?? string("ascii") ?? string("hAnsi"), hyperlink: string("hyperlink") };
+    color: string("color"), background: string("background"), fontSize: typeof marks.fontSize === "string" || typeof marks.fontSize === "number" ? marks.fontSize : null, fontFamily: (role && string(role)) ?? string("eastAsia") ?? string("ascii") ?? string("hAnsi"), hyperlink: string("hyperlink") };
 }
 function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | undefined, resolver?: SourceStyleResolver, includeMarks = true, cache: ParagraphFormats = new Map()): WordV3SelectionFormat | null {
   if (!range) return null;
@@ -139,7 +152,7 @@ function wordV3PointFormat(session: WordKernelSession, range: WordV3Range | unde
   const nodes = anchorChunk === focusChunk ? collectParagraphs(view, point.nodeId) : [];
   const forward = anchorChunk < focusChunk || anchorChunk === focusChunk && (range.anchor.nodeId === point.nodeId ? range.anchor.offset < point.offset : nodes.findIndex(node => node.nodeId === range.anchor.nodeId) < nodes.findIndex(node => node.nodeId === point.nodeId));
   const offset = !base.format.collapsed && forward && point.offset > 0 ? point.offset - 1 : point.offset;
-  return runFormat(base, node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1]);
+  return runFormat(base, node.runs?.find(value => value.from <= offset && value.to > offset) ?? node.runs?.[node.runs.length - 1], scriptAt(node.text ?? "", offset));
 }
 
 const mixedKeys: readonly WordV3MixedFormatKey[] = [...wordStage3MarkKeys, "outlineLevel","bold", "italic", "underline", "strike", "fontFamily", "fontSize", "color", "background", "hyperlink", "align", "styleId", "numberingId"];
@@ -171,7 +184,25 @@ export function wordV3SelectionFormat(session: WordKernelSession, range: WordV3R
       if (!mixedKeys.every(key => mixed[key])) {
         const compare = (value: WordV3SelectionFormat): void => { for (const key of mixedKeys) if (value[key] !== base[key]) mixed[key] = true; };
         const runs = node.runs?.filter(run => run.from < end && run.to > start) ?? [];
-        if (!runs.length) compare(format.format); else for (const run of runs) compare(runFormat(format, run));
+        if (!runs.length) compare(format.format); else for (const run of runs) {
+          const text = node.text ?? "", lo = Math.max(start, run.from), hi = Math.min(end, run.to);
+          const firstRole = scriptAt(text, lo);
+          const current = runFormat(format, run, firstRole);
+          compare(current);
+          if (mixed.fontFamily || (current.ascii === current.hAnsi && current.ascii === current.eastAsia && current.ascii === current.cs)) continue;
+          // Check script changes inside this run without allocating a format per glyph.
+          let role = firstRole;
+          for (let j = lo; j < hi;) {
+            const ch = String.fromCodePoint(text.codePointAt(j)!);
+            j += ch.length;
+            if (ch === "\ufffc") continue;
+            role = wordScriptRole(ch, role);
+            if (role !== firstRole && current[role] && current[role] !== base.fontFamily) {
+              mixed.fontFamily = true;
+              break;
+            }
+          }
+        }
       }
     }
   }
@@ -247,6 +278,6 @@ export class WordV3StateReader {
     }
     const logicalHeight = canvas.layout.totalHeightPx(), physicalHeight = Number.parseFloat(canvas.stage.style.height) || logicalHeight;
     const scrollY = physicalHeight > 0 ? canvas.element.scrollTop * (logicalHeight / physicalHeight) : canvas.element.scrollTop;
-    return { zoom: canvas.zoom ?? 1, composing: false, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
+    return { zoom: canvas.zoom ?? 1, composing: false, mode, canUndo: session.canUndo, canRedo: session.canRedo, selection: this.selection, inTable: this.inTable, availableNumbering: this.numbering, pageIndex: canvas.clampedPageIndex ?? canvas.layout.pageAtScrollY(scrollY), pageCount: canvas.layout.pageCount(), outline: this.outline, counts: this.counts };
   }
 }

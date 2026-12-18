@@ -4,6 +4,7 @@ import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { completeRibbonTabs } from "../ribbon-tabs.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { SlideTransitions } from "./SlideTransitions.js";
 import { DrawingPresetSchema } from "@doffi/core";
 import type {
   PresentationWorkbenchProps,
@@ -18,6 +19,7 @@ import { useWorkbenchStyle } from "../style-inject.js";
 import { createPresentationRuntime } from "./presentation-runtime.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 import { PresentationHomeTab } from "./PresentationHomeTab.js";
+import { PresentationFind } from "./PresentationFind.js";
 import { PresentationPanels } from "./PresentationPanels.js";
 import { PresentationTextDialogs } from "./PresentationTextDialogs.js";
 import type { PresentationTextDialogRequest } from "./PresentationTextDialogs.js";
@@ -52,10 +54,12 @@ export function PresentationWorkbench(
   const root = useRef<HTMLElement | null>(null),
     host = useRef<HTMLDivElement | null>(null),
     image = useRef<HTMLInputElement | null>(null),
+    replaceImage = useRef<HTMLInputElement | null>(null),
     open = useRef<HTMLInputElement | null>(null),
     latest = useRef(props),
     [mountedRuntime, setRuntime] = useState<PresentationRuntime | null>(null),
     [version, redraw] = useState(0),
+    [findRequest, setFindRequest] = useState(0),
     [tab, setTab] = useState(props.activeTab ?? "home"),
     [dialog, setDialog] = useState<PresentationTextDialogRequest | null>(null),
     dialogId = useRef(0),
@@ -84,7 +88,7 @@ export function PresentationWorkbench(
       host.current,
       root.current,
       latest.current,
-      { image, open },
+      { image, replaceImage, open },
       (next) => {
         if (active) redraw(next);
       },
@@ -98,7 +102,9 @@ export function PresentationWorkbench(
           });
       },
       setError,
+      () => { if (active) setFindRequest(value => value + 1); },
     );
+    setFindRequest(0);
     setRuntime(mounted);
     void mounted.instance.ready.catch((reason) => {
       if (active && !mounted.disposed) latest.current.onError?.(reason);
@@ -148,6 +154,9 @@ export function PresentationWorkbench(
     activeTable =
       !!state?.activeTableCell ||
       !!state?.selectedObjects.some((object) => object.type === "table"),
+    activePicture =
+      state?.selectedObjects.length === 1 &&
+      state.selectedObjects[0]?.type === "image",
     activeChart =
       state?.selectedObjects.length === 1 &&
       state.selectedObjects[0]?.type === "chart",
@@ -327,6 +336,11 @@ export function PresentationWorkbench(
       ),
     },
     {
+      id: "transitions",
+      label: "切换",
+      render: () => <SlideTransitions runtime={runtime} disabled={busy || composing || mode !== "edit"} />,
+    },
+    {
       id: "slideshow",
       label: "幻灯片放映",
       render: () => (
@@ -424,49 +438,68 @@ export function PresentationWorkbench(
     },
     {
       id: "object-format",
-      label: "对象格式",
+      label: activePicture ? "图片格式" : "对象格式",
       contextual: true,
       isVisible: () => mode === "edit" && activeObject,
       render: () => (
-        <RibbonGroup title="对象排列" className="wb-ppt-two-rows">
-          <RibbonRow>
-            {tools([
-              "front",
-              "back",
-              "forward",
-              "backward",
-              "align-left",
-              "align-center",
-              "align-right",
-            ])}
-          </RibbonRow>
-          <RibbonRow>
-            {tools([
-              "align-top",
-              "align-middle",
-              "align-bottom",
-              "flip-horizontal",
-              "flip-vertical",
-              "inspector",
-            ])}
-          </RibbonRow>
-        </RibbonGroup>
+        <>
+          {activePicture && (
+            <RibbonGroup title="图片">
+              {tools(["replace-image", "crop-image"])}
+            </RibbonGroup>
+          )}
+          <RibbonGroup title="对象排列" className="wb-ppt-two-rows">
+            <RibbonRow>
+              {tools([
+                "front",
+                "back",
+                "forward",
+                "backward",
+                "align-left",
+                "align-center",
+                "align-right",
+              ])}
+            </RibbonRow>
+            <RibbonRow>
+              {tools([
+                "align-top",
+                "align-middle",
+                "align-bottom",
+                "flip-horizontal",
+                "flip-vertical",
+                "inspector",
+              ])}
+            </RibbonRow>
+          </RibbonGroup>
+        </>
       ),
     },
     ...(props.contextualTabExtensions ?? []),
   ];
+  const firstNumber = runtime?.editor.session.getStyles().presentation.metadata.presentation.firstSlideNumber ?? 1;
   const status = (
     <>
       <span className="wb-status-summary">
-        <span>{state ? `${state.slideCount} 张幻灯片` : "正在打开…"}</span>
-        <span>简体中文(中国大陆)</span>
+        <span>{state && state.slideCount && state.activeSlideIndex >= 0
+          ? `幻灯片 ${firstNumber + state.activeSlideIndex} / ${firstNumber === 1 ? state.slideCount : firstNumber + " .. " + (firstNumber + state.slideCount - 1)}`
+          : state?.slideCount === 0 ? "0 张幻灯片" : "正在打开…"}</span>
+        <span className="wb-ppt-language">简体中文(中国大陆)</span>
         <span className="wb-visually-hidden">
-          {state
-            ? `第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
+          {state && state.activeSlideIndex >= 0
+            ? `${state.slideCount} 张幻灯片 · 第 ${state.activeSlideIndex + 1} / ${state.slideCount} 页 · 已选 ${state.selectedObjects.length} 个对象 · ${state.comments.length} 条批注 · ${mode === "edit" ? "编辑模式" : "查看模式"}`
             : ""}
         </span>
       </span>
       <div className="wb-status-controls wb-ppt-status-controls">
+        <div className="wb-ppt-view-controls">
+          {runtime && (
+            <>
+              <RibbonTool commandId="notes" ariaLabel="切换演讲者备注" icon="file" target={runtime.registry} onError={runtime.report} />
+              {tools(["comments"])}
+              <RibbonTool commandId="preview" icon="panel" target={runtime.registry} onError={runtime.report} />
+            </>
+          )}
+        </div>
         <button
           type="button"
           aria-label="从当前幻灯片放映"
@@ -576,6 +609,7 @@ export function PresentationWorkbench(
                       "cut",
                       "paste",
                       "clone",
+                      ...(activePicture ? ["replace-image", "crop-image"] : []),
                       "delete",
                       "comments",
                     ].includes(command.id),
@@ -595,11 +629,29 @@ export function PresentationWorkbench(
           }}
         />
       </PresentationPanels>
+      {runtime && findRequest > 0 && !state?.presenting && (
+        <PresentationFind runtime={runtime} request={findRequest} onClose={() => setFindRequest(0)} />
+      )}
       {error && (
         <div className="wb-error" role="alert">
           {error}
         </div>
       )}
+      <input
+        ref={replaceImage}
+        type="file"
+        accept=".png,.jpg,.jpeg,.webp"
+        className="wb-ppt-file"
+        aria-label="替换图片文件"
+        disabled={busy || mode !== "edit" || !activePicture}
+        onChange={(event) => {
+          const input = event.currentTarget, file = input.files?.[0];
+          const { slide, picture } = input.dataset;
+          input.value = "";
+          if (file && runtime && slide && picture)
+            void runtime.run(() => runtime.editor.replaceImageFile(file, { chunkId: slide, nodeId: picture })).catch(runtime.report);
+        }}
+      />
       <input
         ref={image}
         type="file"

@@ -30,6 +30,10 @@ export interface BasicChartData {
 }
 export type BasicChartText = string | { readonly parts: readonly WorkbookNumberDisplayPart[]; readonly availableWidth: number };
 export interface BasicChartOptions {
+  readonly defaultAxisColor?: string;
+  /** Size the automatic axis gutters in points from the resolved role fonts. */
+  readonly measureAxes?: boolean;
+  readonly defaultGridColor?: string;
   /** The adapter may resolve local fonts on private connected probes after
    * rendering. These runs are derived labels, without canonical text offsets. */
   readonly onTextRun?: (run: BasicChartTextRun) => void;
@@ -60,9 +64,18 @@ export type BasicChartNumberContext = { readonly kind: "value-axis"; readonly st
   | { readonly kind: "data-label"; readonly content: "value" | "percent"; readonly seriesId: string; readonly index: number; readonly style: CSSStyleDeclaration };
 export interface BasicChartLayout { readonly plot: BasicChartRect; readonly title?: BasicChartRect; readonly legend?: BasicChartRect }
 const defaultPalette = ["#4472c4", "#ed7d31", "#a5a5a5", "#ffc000", "#5b9bd5", "#70ad47"];
+export function chartThemePalette(document: Document, base: DrawingPaintStyle): string[] {
+  return defaultPalette.map((fallback, index) => {
+    const name = "--office-theme-accent" + (index + 1);
+    return resolvedColor(document, base, name, property(base, name, fallback));
+  });
+}
 // Native auto delegates its shape to the application. Keep one stable shape
 // per original series, even when other series or source points are hidden.
 const automaticMarkers = ["circle", "square", "diamond", "triangle", "x", "plus", "star", "dash", "dot"] as const;
+// Office's automatic line series and legend swatch share a 2.25 pt
+// pen. Grid lines, borders and authored line widths are independent.
+const automaticSeriesWidth = 2.25;
 export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartAppearance>, data: BasicChartData, width: number, height: number, serial: string, account: (amount: number) => void, options: BasicChartOptions): BasicChartScene {
   const svgElement: typeof createSvgElement = (document, tag, attributes) => { account(1); return createSvgElement(document, tag, attributes); };
   const document = node.ownerDocument, formatNumber = options.formatNumber, styles = new Map<string, CSSStyleDeclaration>();
@@ -91,17 +104,15 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
   svg.style.cssText = "position:absolute;inset:0;overflow:visible;pointer-events:none";
   node.prepend(svg); plotLayer = svg;
   const base = style(chart.textCssClass), legendStyle = style(chart.legendCssClass);
-  const palette = defaultPalette.map((fallback, index) => {
-    const name = "--office-theme-accent" + (index + 1);
-    return resolvedColor(document, base, name, property(base, name, fallback));
-  });
+  const palette = chartThemePalette(document, base);
   const varyColors = options.varyColors ?? chart.kind === "pie";
   const fontScale = (s: CSSStyleDeclaration): number => {
     const value = Number(property(s, "--office-text-font-scale", "1"));
     if (!Number.isFinite(value) || value < 0 || value > 1) throw new DocumentError("InvalidDocument", "A chart text font scale must be in [0,1].");
     return value;
   };
-  const font = (s: CSSStyleDeclaration): Record<string, string> => ({ "font-size": String(parseFloat(s.fontSize) * 0.75 * fontScale(s)), "font-weight": s.fontWeight, "font-style": s.fontStyle,
+  const sizePt = (s: CSSStyleDeclaration): number => parseFloat(s.fontSize) * .75 * fontScale(s);
+  const font = (s: CSSStyleDeclaration): Record<string, string> => ({ "font-size": String(sizePt(s)), "font-weight": s.fontWeight, "font-style": s.fontStyle,
     "letter-spacing": String((parseFloat(s.letterSpacing) || 0) * .75 * fontScale(s)), "word-spacing": String((parseFloat(s.wordSpacing) || 0) * .75 * fontScale(s)),
     fill: property(s, "--office-text-color") ? resolvedColor(document, s, "--office-text") : s.color });
   const numberTexts: BasicChartScene["numberTexts"][number][] = [], textDecorations: ChartTextDecoration[] = [];
@@ -162,10 +173,38 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     title.style.cssText += `;position:absolute;${rect ? `left:${rect.x}pt;top:${rect.y}pt;width:${rect.width}pt;height:${rect.height}pt` : `left:6pt;right:6pt;top:20pt;height:${titleHeight}pt`};margin:0;text-align:center;${chart.titleVisible === false ? "display:none" : ""}`;
   }
   const entries = chart.kind === "pie" || varyColors && data.series.length === 1 ? data.categories.map((name, i) => ({ name, series: data.series[0]!, index: i })) : data.series.map(series => ({ name: series.name, series, index: -1 }));
-  const legendBand = chart.legend === "none" ? 0 : chart.legend === "bottom" || chart.legend === "top" ? 28 : Math.min(width * 0.25, 100);
-  const left = options.layout?.plot.x ?? (chart.kind === "pie" || valueRight ? 12 : 28) + (chart.legend === "left" ? legendBand : 0);
-  const top = options.layout?.plot.y ?? titleHeight + (chart.kind === "pie" ? 15 : 18) + (chart.legend === "top" ? legendBand : 0) + (categoryTop ? 16 : 0);
-  const right = options.layout ? left + options.layout.plot.width : width - (chart.kind === "pie" ? 12 : valueRight ? 28 : 16) - (chart.legend === "right" ? legendBand : 0), bottom = options.layout ? top + options.layout.plot.height : height - (chart.kind === "pie" ? 8 : categoryTop ? 12 : 26) - (chart.legend === "bottom" ? legendBand : 0);
+  const measure = options.measureAxes && !!axes && !options.layout;
+  const legendSize = measure && chart.legend !== "none" ? sizePt(legendStyle) : 0;
+  const legendBand = chart.legend === "none" ? 0 : chart.legend === "bottom" || chart.legend === "top"
+    ? measure ? Math.min(height / 3, legendSize * 2) : 28 : Math.min(width * 0.25, 100);
+  const showValues = chart.showValueAxis !== false && property(valStyle, "--office-axis-label-position") !== "none";
+  const showCategories = chart.showCategoryAxis !== false && property(catStyle, "--office-axis-label-position") !== "none";
+  const valueGap = measure ? sizePt(valStyle) * .9 : 7;
+  const categoryOffset = numeric(catStyle, "--office-axis-label-offset", 100) / 100;
+  const categoryGap = measure ? sizePt(catStyle) * (.5 + categoryOffset) : 6 + 10 * categoryOffset;
+  // Share the exact same formatted tick labels with measurement and paint.
+  const majorTicks = axes && data.series.length ? chartAxisTicks(scale.minimum, scale.maximum, scale.unit, 1024, 0.001) : [];
+  const tickLabels = showValues ? majorTicks.map(value =>
+    formatNumber(value, chart.numberFormat, { kind: "value-axis", style: valStyle })) : [];
+  let gutter = 0;
+  if (measure && tickLabels.length) {
+    const ctx = sharedMeasureContext(document)!;
+    ctx.font = valStyle.fontStyle + " " + valStyle.fontWeight + " " + valStyle.fontSize + " " +
+      property(valStyle, "--office-font-ascii", property(valStyle, "--office-minor-ascii", valStyle.fontFamily));
+    for (const label of tickLabels) if (typeof label === "string")
+      gutter = Math.max(gutter, ctx.measureText(label).width * .75 * fontScale(valStyle));
+    gutter = Math.min(width / 3, gutter + valueGap);
+  }
+  const inset = Math.min(width, height) * .02;
+  const endLabel = measure && showValues ? sizePt(valStyle) / 2 : 0;
+  const categoryBand = measure && showCategories ? Math.min(height / 3, categoryGap + sizePt(catStyle) * .7) : endLabel;
+  const titleBand = title && chart.titleVisible !== false ? titleHeight + 20 : 0;
+  const left = options.layout?.plot.x ?? (measure ? inset + (valueRight ? 0 : gutter) : chart.kind === "pie" || valueRight ? 12 : 28) + (chart.legend === "left" ? legendBand : 0);
+  const top = options.layout?.plot.y ?? (measure
+    ? titleBand + inset + (categoryTop ? categoryBand : endLabel)
+    : titleHeight + (chart.kind === "pie" ? 15 : 18) + (categoryTop ? 16 : 0)) + (chart.legend === "top" ? legendBand : 0);
+  const right = options.layout ? left + options.layout.plot.width : width - (measure ? width * .02 + (valueRight ? gutter : 0) : chart.kind === "pie" ? 12 : valueRight ? 28 : 16) - (chart.legend === "right" ? legendBand : 0);
+  const bottom = options.layout ? top + options.layout.plot.height : height - (measure ? inset + (categoryTop ? endLabel : categoryBand) : chart.kind === "pie" ? 8 : categoryTop ? 12 : 26) - (chart.legend === "bottom" ? legendBand : 0);
   const w = Math.max(1, right - left), h = Math.max(1, bottom - top);
   const labels: BasicChartScene["labels"][number][] = [];
   const labelFrames: ChartLabelFrame[] = [], legendFrame = chart.legend === "none" ? undefined : frameStyle(legendStyle);
@@ -263,7 +302,6 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     });
   } else {
     const { minimum, maximum, unit } = scale;
-    const majorTicks = chartAxisTicks(minimum, maximum, unit, 1024, 0.001);
     const y = (v: number): number => {
       const fraction = chartValueFraction(v, minimum, maximum, !chart.reverseValues), position = top + fraction * h;
       if (!Number.isFinite(position)) throw new DocumentError("ResourceLimitExceeded", "Chart values exceed the finite preview coordinate scale.");
@@ -274,14 +312,14 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
       const kind = property(s, "--office-axis-" + (minor ? "minor" : "major") + "-tick", "cross"); if (kind === "none") return;
       const length = minor ? 2 : 4, outside = vertical ? axes!.categoryOutside : axes!.valueOutside;
       const start = (kind === "out" ? 0 : -length) * outside, end = (kind === "in" ? 0 : length) * outside;
-      svg.append(svgElement(document, "line", { x1: x + (vertical ? 0 : start), x2: x + (vertical ? 0 : end), y1: y + (vertical ? start : 0), y2: y + (vertical ? end : 0), ...strokeAttributes(document, s, "--office-line", "#898989") }));
+      svg.append(svgElement(document, "line", { x1: x + (vertical ? 0 : start), x2: x + (vertical ? 0 : end), y1: y + (vertical ? start : 0), y2: y + (vertical ? end : 0), ...strokeAttributes(document, s, "--office-line", options.defaultAxisColor ?? "#898989") }));
     };
-    for (const value of majorTicks) {
+    for (const [index, value] of majorTicks.entries()) {
       const position = y(value);
-      if (chart.gridCssClass) svg.append(svgElement(document, "line", { x1: left, y1: position, x2: right, y2: position, "data-sdk-chart-grid": "value", ...strokeAttributes(document, gridStyle, "--office-line", "#d9d9d9") }));
+      if (chart.gridCssClass) svg.append(svgElement(document, "line", { x1: left, y1: position, x2: right, y2: position, "data-sdk-chart-grid": "value", ...strokeAttributes(document, gridStyle, "--office-line", options.defaultGridColor ?? "#d9d9d9") }));
       if (chart.showValueAxis !== false) {
         tick(axisX, position, false, valStyle);
-        if (property(valStyle, "--office-axis-label-position") !== "none") text(formatNumber(value, chart.numberFormat, { kind: "value-axis", style: valStyle }), left + axes!.valueLabel * w + (valueRight ? 7 : -7), position, valStyle, valueRight ? "start" : "end").dataset.sdkChartLabel = "value-axis";
+        if (showValues) text(tickLabels[index]!, left + axes!.valueLabel * w + (valueRight ? valueGap : -valueGap), position, valStyle, valueRight ? "start" : "end").dataset.sdkChartLabel = "value-axis";
       }
     }
     const minorUnit = numeric(valStyle, "--office-axis-minor-unit", unit / 5);
@@ -292,19 +330,18 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
       }
     }
     const baseline = y(Math.max(minimum, Math.min(maximum, 0))), axisY = top + axes!.y * h;
-    if (chart.showCategoryAxis !== false) svg.append(svgElement(document, "line", { x1: left, y1: axisY, x2: right, y2: axisY, "data-sdk-chart-axis": "category", ...strokeAttributes(document, catStyle, "--office-line", "#b7b7b7") }));
-    if (chart.showValueAxis !== false) svg.append(svgElement(document, "line", { x1: axisX, y1: top, x2: axisX, y2: bottom, "data-sdk-chart-axis": "value", ...strokeAttributes(document, valStyle, "--office-line", "#b7b7b7") }));
+    if (chart.showCategoryAxis !== false) svg.append(svgElement(document, "line", { x1: left, y1: axisY, x2: right, y2: axisY, "data-sdk-chart-axis": "category", ...strokeAttributes(document, catStyle, "--office-line", options.defaultAxisColor ?? "#b7b7b7") }));
+    if (chart.showValueAxis !== false) svg.append(svgElement(document, "line", { x1: axisX, y1: top, x2: axisX, y2: bottom, "data-sdk-chart-axis": "value", ...strokeAttributes(document, valStyle, "--office-line", options.defaultAxisColor ?? "#b7b7b7") }));
     const count = Math.max(1, data.categories.length), category = chartCategoryAxis(count, left, w, property(valStyle, "--office-axis-cross-between", "between") === "between", chart.reverseCategories ?? false);
     const group = category.interval, x = category.position;
     if (chart.categoryGridCssClass) {
-      const grid = strokeAttributes(document, style(chart.categoryGridCssClass), "--office-line", "#d9d9d9");
+      const grid = strokeAttributes(document, style(chart.categoryGridCssClass), "--office-line", options.defaultGridColor ?? "#d9d9d9");
       for (let index = 0; index < category.tickCount; index++) { const position = category.tick(index); svg.append(svgElement(document, "line", { x1: position, y1: top, x2: position, y2: bottom, "data-sdk-chart-grid": "category", ...grid })); }
     }
     if (chart.showCategoryAxis !== false) {
       const skip = Math.max(1, numeric(catStyle, "--office-axis-label-skip", 1)), tickSkip = Math.max(1, numeric(catStyle, "--office-axis-tick-skip", 1));
-      const offset = 6 + 10 * numeric(catStyle, "--office-axis-label-offset", 100) / 100;
       const alignment = property(catStyle, "--office-axis-label-align", "ctr"), anchor = alignment === "l" ? "start" : alignment === "r" ? "end" : "middle";
-      data.categories.forEach((category, index) => { if (index % skip === 0 && property(catStyle, "--office-axis-label-position") !== "none") text(options.formatCategory?.(index, catStyle) ?? category, x(index), top + axes!.categoryLabel * h + (categoryTop ? -offset : offset), catStyle, anchor).dataset.sdkChartLabel = "category-axis"; });
+      data.categories.forEach((category, index) => { if (index % skip === 0 && property(catStyle, "--office-axis-label-position") !== "none") text(options.formatCategory?.(index, catStyle) ?? category, x(index), top + axes!.categoryLabel * h + (categoryTop ? -categoryGap : categoryGap), catStyle, anchor).dataset.sdkChartLabel = "category-axis"; });
       for (let index = 0; index < category.tickCount; index++) {
         const position = category.tick(index);
         if (index % tickSkip === 0) tick(position, axisY, true, catStyle);
@@ -316,7 +353,7 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     plotLayer = svgElement(document, "g", { "clip-path": `url(#${serial}-plot-clip)`, "data-sdk-chart-plot": "" }); svg.append(plotLayer);
     data.series.forEach((series, seriesIndex) => {
       const s = seriesStyle.get(series.seriesId)!, segments: string[] = [];
-      const lineStroke = strokeAttributes(document, s, "--office-line", chart.kind === "line" ? palette[seriesIndexes.get(series.seriesId)! % palette.length]! : "none"), lineOutset = chart.kind === "line" ? chartStrokeOutset(lineStroke) + 1 : 0;
+      const lineStroke = strokeAttributes(document, s, "--office-line", chart.kind === "line" ? palette[seriesIndexes.get(series.seriesId)! % palette.length]! : "none", chart.kind === "line" ? automaticSeriesWidth : undefined), lineOutset = chart.kind === "line" ? chartStrokeOutset(lineStroke) + 1 : 0;
       const overlap = (chart.overlap ?? 0) / 100, slots = data.series.length - (data.series.length - 1) * overlap, bar = group / (slots + (chart.gapWidth ?? 150) / 100), total = slots * bar;
       const beforeSeries = plotLayer.lastChild;
       let previous: { x: number; value: number; y: number | undefined } | undefined, pen: { x: number; y: number } | undefined;
@@ -355,22 +392,25 @@ export function renderBasicChart(node: HTMLElement, chart: DeepReadonly<ChartApp
     const horizontal = chart.legend === "top" || chart.legend === "bottom", slot = 18;
     const context = sharedMeasureContext(document)!; context.font = legendStyle.font || legendStyle.fontSize + " " + legendStyle.fontFamily;
     const keys = entries.map(entry => {
-      if (chart.kind !== "line") return 7;
+      if (chart.kind !== "line") return measure ? legendSize * .55 : 7;
       const series = seriesDefinitions.get(entry.series.seriesId), point = entry.index < 0 ? undefined : pointDefinitions.get(pointKey(entry.series.seriesId, sourceIndex(entry.index)));
       return Math.max(22, (point?.marker ?? series?.marker ?? "none") === "none" ? 0 : point?.markerSize ?? series?.markerSize ?? 5);
     });
-    const widths = entries.map((entry, index) => context.measureText(entry.name).width * 0.75 + keys[index]! + 8), total = widths.reduce((sum, n) => sum + n, 0);
+    const widths = entries.map((entry, index) => context.measureText(entry.name).width * 0.75 + keys[index]! + (measure ? legendSize : 8)), total = widths.reduce((sum, n) => sum + n, 0);
     const legend = options.layout?.legend;
-    let cursor = legend ? legend.x + (legend.width - total) / 2 : left + (w - total) / 2;
+    let cursor = legend ? legend.x + (legend.width - total) / 2 : measure && horizontal ? (width - total + legendSize * .75) / 2 : left + (w - total) / 2;
     entries.forEach((entry, index) => {
       const previous = svg.lastChild;
       const keyWidth = keys[index]!;
       const x = horizontal ? cursor : legend ? legend.x + 8 : chart.legend === "left" ? 12 : right + 12; cursor += widths[index]!;
-      const y = horizontal ? legend ? legend.y + legend.height / 2 : chart.legend === "top" ? top - 14 : height - 14
+      const y = horizontal ? legend ? legend.y + legend.height / 2 : chart.legend === "top" ? measure ? titleBand + legendBand / 2 : top - 14 : height - legendBand / 2
         : (legend ? legend.y + legend.height / 2 : top + h / 2) + (index - (entries.length - 1) / 2) * slot;
       const s = entry.index >= 0 ? pointStyle(entry.series.seriesId, entry.index) : seriesStyle.get(entry.series.seriesId)!;
-      if (chart.kind === "line") { svg.append(svgElement(document, "line", { x1: x, y1: y, x2: x + keyWidth, y2: y, ...strokeAttributes(document, s, "--office-line", palette[(varyColors && entry.index >= 0 ? sourceIndex(entry.index) : seriesIndexes.get(entry.series.seriesId)!) % palette.length]!) })); marker(entry.series.seriesId, entry.index, x + keyWidth / 2, y, "legend"); }
-      else svg.append(svgElement(document, "rect", { x, y: y - 3, width: keyWidth, height: 7, fill: fill(entry.series.seriesId, Math.max(0, entry.index), s, { x, y: y - 3, width: keyWidth, height: 7 }) }));
+      if (chart.kind === "line") { svg.append(svgElement(document, "line", { x1: x, y1: y, x2: x + keyWidth, y2: y, ...strokeAttributes(document, s, "--office-line", palette[(varyColors && entry.index >= 0 ? sourceIndex(entry.index) : seriesIndexes.get(entry.series.seriesId)!) % palette.length]!, automaticSeriesWidth) })); marker(entry.series.seriesId, entry.index, x + keyWidth / 2, y, "legend"); }
+      else {
+        const bounds = { x, y: y - (measure ? keyWidth / 2 : 3), width: keyWidth, height: keyWidth };
+        svg.append(svgElement(document, "rect", { ...bounds, fill: fill(entry.series.seriesId, Math.max(0, entry.index), s, bounds) }));
+      }
       text(entry.name, x + keyWidth + 3, y + 1, legendStyle, "start");
       const group = svgElement(document, "g", { "data-sdk-chart-legend-entry": "" });
       let child = previous?.nextSibling ?? svg.firstChild;

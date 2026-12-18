@@ -3,6 +3,8 @@ import { wordFontHasHan } from "./word-font-probe.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
 import { detectUnitlessLineHeight } from "./typography-shared.js";
 
+const legacyChineseFace = /^"?(?:SimSun|SimHei|FangSong|KaiTi|宋体|黑体|仿宋|楷体)"?(?:,|$)/i;
+
 /** Preserve the native multiplier for section grids after resolving it to pixels. */
 export const wordAutoLineMultipliers: WeakMap<HTMLElement, number> = new WeakMap();
 
@@ -86,7 +88,11 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       const metrics = eastAsian ? han : latin,
         measured = (metrics?.fontBoundingBoxAscent ?? 0) + (metrics?.fontBoundingBoxDescent ?? 0);
       const includesLeading = linux && measured > 0 && /^"?Noto Sans CJK SC"?(?:,|$)/i.test(fontFamily);
-      height = (measured > 0 ? measured / sampleSize : 1) * size * (includesLeading ? 1 : 1.3);
+      // Traditional Chinese Office faces have a 256-unit em. Native Word
+      // adds 30% leading in integral design units before line multiplication.
+      const legacyCjk = legacyChineseFace.test(fontFamily);
+      const factor = includesLeading ? 1 : legacyCjk ? 1 + Math.floor(0.3 * 256) / 256 : 1.3;
+      height = (measured > 0 ? measured / sampleSize : 1) * size * factor;
     } else {
       if (!probe.isConnected) document.body.append(probe);
       Object.assign(probe.style, { fontFamily, fontSize: sampleSize + "px", fontWeight, fontStyle });
@@ -120,6 +126,23 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
   const zeroLineHeightRuns: HTMLElement[] = [];
   for (const [paragraph, multiple] of multipliers) {
     wordAutoLineMultipliers.set(paragraph, multiple);
+    // A paragraph default is not a visible run. Do not let the browser's
+    // implicit strut add descent when all authored runs are smaller. An
+    // explicit paragraph mark, raw text or a blank line retains its metrics.
+    const container = paragraph.closest('td,th,[data-office-story="header"],[data-office-story="footer"]');
+    const repeating = container?.hasAttribute("data-office-story");
+    if (paragraph.textContent?.trim()) {
+      const size = parseFloat(view.getComputedStyle(paragraph).fontSize);
+      if ([...paragraph.childNodes].every(child => child instanceof view.HTMLElement &&
+          child.hasAttribute("data-word-run") && parseFloat(view.getComputedStyle(child).fontSize) < size) &&
+          (container || !paragraph.querySelector("br,img,svg,[data-word-drawing]"))) {
+        zeroLineHeightRuns.push(paragraph);
+        if (repeating) {
+          ownViewStyle(paragraph, "min-height");
+          paragraph.style.minHeight = "0";
+        }
+      }
+    }
     const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
     for (const node of nodes) {
       const css = view.getComputedStyle(node);
@@ -130,7 +153,12 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
         fontSize: css.fontSize,
         fontWeight: css.fontWeight,
         fontStyle: css.fontStyle,
-        eastAsian: node.dataset.wordScript === "eastAsia",
+        // A source run can wrap an East Asian script span while its own
+        // inherited face remains Latin. Only measure the effective span as
+        // CJK, otherwise the Latin wrapper contributes a second larger strut.
+        eastAsian: (!!repeating && legacyChineseFace.test(css.fontFamily)) ||
+          node.dataset.wordScript === "eastAsia" &&
+          (!node.hasAttribute("data-word-run") || !node.querySelector("[data-sdk-word-script-view]")),
       });
     }
     // A run containing only line breaks contributes no glyph box. The
@@ -144,16 +172,31 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       zeroLineHeightRuns.push(run);
     }
   }
-  const lineHeightWrites: [HTMLElement, string][] = nodeFontSnapshots.map((entry) => [
-    entry.node,
-    single(entry.fontFamily, entry.fontSize, entry.fontWeight, entry.fontStyle, entry.eastAsian) *
-      entry.multiple +
-      "px",
-  ]);
+  // CSS centers extra leading. Word puts it below the line. Keep the
+  // measured line untouched, then position the painted runs as a group.
+  const shifts = new Map<HTMLElement, number>();
+  let current: HTMLElement | undefined;
+  const lineHeightWrites: [HTMLElement, string][] = nodeFontSnapshots.map((entry) => {
+    const height = single(entry.fontFamily, entry.fontSize, entry.fontWeight, entry.fontStyle, entry.eastAsian);
+    if (wordAutoLineMultipliers.has(entry.node)) current = entry.node;
+    if (current && entry.multiple > 1)
+      shifts.set(current, Math.max(shifts.get(current) ?? 0, height * (entry.multiple - 1) / 2));
+    return [entry.node, height * entry.multiple + "px"];
+  });
   probe.remove();
   for (const [paragraph, multiple] of multipliers) {
     ownViewAttribute(paragraph, "data-sdk-word-auto-line-multiple");
     paragraph.dataset.sdkWordAutoLineMultiple = String(multiple);
+    if (shifts.has(paragraph)) {
+      ownViewStyle(paragraph, "--sdk-word-ink-shift");
+      paragraph.style.setProperty("--sdk-word-ink-shift", -shifts.get(paragraph)! + "px");
+    } else paragraph.style.removeProperty("--sdk-word-ink-shift");
+
+    // For sub-single multiples the Word line box itself is the minimum.
+    if (multiple < 1 && !paragraph.textContent) {
+      ownViewStyle(paragraph, "min-height");
+      paragraph.style.minHeight = "0";
+    }
   }
   for (const [node, value] of lineHeightWrites) {
     ownViewStyle(node, "line-height");

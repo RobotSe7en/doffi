@@ -96,6 +96,26 @@ async function equivalent(bytes: Uint8Array, capacity = 1, fallback = false) {
   return streamed;
 }
 
+it("retains point spacing on individual paragraph borders in stream and tree imports", async () => {
+  const line = (side: string, distance: number) =>
+    `<w:${side} w:val="single" w:sz="4" w:space="${distance}" w:color="BFBFBF"/>`;
+  const content = docx(
+    '<w:p><w:pPr><w:pBdr>' + line("left", 2) + line("bottom", 4) + '</w:pBdr></w:pPr>' +
+    '<w:r><w:t>Section heading</w:t></w:r></w:p>' + p("Plain text"),
+  );
+  const result = await equivalent(content);
+  const before = (await result.view("s0.c0")).blocks[0]!.attributes.style;
+  expect(before).toMatch(/padding-bottom:\s*4pt/);
+  expect(before).toMatch(/padding-left:\s*2pt/);
+  expect((await result.view("s0.c1")).blocks[0]!.attributes.style ?? "").not.toMatch(/padding-(bottom|left)/);
+  const bytes = (await exportChunkedPackageToDocx(result.store)).bytes;
+  const source = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+  expect(source).toMatch(/<w:bottom\b[^>]*w:space="4"/);
+  expect(source).toMatch(/<w:left\b[^>]*w:space="2"/);
+  const reopened = await read(bytes);
+  expect((await reopened.view("s0.c0")).blocks[0]!.attributes.style).toMatch(/padding-bottom:\s*4pt/);
+});
+
 const cases: [string, () => Uint8Array][] = readdirSync(examples)
   .filter((name) => name.endsWith(".docx"))
   .map((name) => [name, () => sample(name)]);

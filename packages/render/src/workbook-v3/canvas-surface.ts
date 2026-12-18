@@ -15,8 +15,10 @@ import { WorkbookV3DrawingLayer } from "./drawing-layer.js";
 import type { FontResolution } from "../contracts.js";
 export interface WorkbookCanvasSelection { readonly from: { readonly row: number; readonly column: number }; readonly to: { readonly row: number; readonly column: number } }
 export type WorkbookCanvasHitRegion = "cell" | "rowHeader" | "colHeader" | "fillHandle" | "filterButton" | "corner";
-export interface WorkbookCanvasHit { readonly row: number; readonly column: number; readonly region: WorkbookCanvasHitRegion; readonly resize?: "row" | "column" }
+export interface WorkbookCanvasHit { readonly row: number; readonly column: number; readonly region: WorkbookCanvasHitRegion; readonly tableId?: string; readonly resize?: "row" | "column" }
 export interface CanvasWorkbookSurfaceOptions {
+  /** Display one worksheet point per CSS pixel, as on the Mac desktop. */
+  readonly macPointScale?: boolean;
   readonly fonts?: readonly WordWebFont[];
   readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
   readonly drawingInteraction?: import("./drawing-controls.js").WorkbookDrawingInteraction;
@@ -26,10 +28,15 @@ export interface CanvasWorkbookSurfaceOptions {
   readonly onSheetChange?: (sheetId: string) => void;
   readonly onError?: (error: unknown) => void;
 }
+type NativeFilter = NonNullable<WorkbookSheet["autoFilter"]>;
+interface FilterButtons { range: WorkbookRange; columns: Map<number, NativeFilter["columns"][number]> }
+function filterButtons(filter: NativeFilter): FilterButtons {
+  return { range: filter.range, columns: new Map(filter.columns.map(entry => [entry.column, entry])) };
+}
 interface AxisItem { index: number; offset: number; size: number; screen: number }
 interface Pane { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly frozenRow: boolean; readonly frozenColumn: boolean }
 interface DrawCell { readonly row: number; readonly column: number; readonly cell: WorkbookViewportCell; readonly box: WorkbookCanvasRect; readonly style: SourceStyleMap }
-const HEADER_HEIGHT = 24, HEADER_WIDTH = 48, SCROLLBAR = 14;
+const SCROLLBAR = 14;
 const columnName = (index: number): string => { let name = ""; for (let n = index + 1; n; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + (n - 1) % 26) + name; return name; };
 const groups = (ids: readonly number[]): { first: number; count: number }[] => { const result: { first: number; count: number }[] = []; for (const id of ids) { const last = result[result.length - 1]; if (last && last.first + last.count === id) last.count++; else result.push({ first: id, count: 1 }); } return result; };
 /** Exactly two persistent canvases; no row/cell DOM, even for hidden runs,
@@ -66,16 +73,19 @@ export class CanvasWorkbookSurface {
   private readonly drawings: WorkbookV3DrawingLayer | undefined;
   private drawingExtent = { width: 0, height: 0 };
   constructor(readonly container: HTMLElement, readonly session: WorkbookKernelSession, readonly options: CanvasWorkbookSurfaceOptions = {}) {
+    this.headerWidth = options.macPointScale ? 22 * 96 / 72 : 48;
+    this.headerHeight = 24;
     const doc = container.ownerDocument;
     this.element = doc.createElement("div"); this.element.dataset.workbookV3 = ""; this.element.tabIndex = 0; this.element.setAttribute("role", "grid"); this.element.setAttribute("aria-label", "工作表");
     this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:100px;overflow:hidden;outline:none;touch-action:none;background:white";
     this.gridCanvas = doc.createElement("canvas"); this.interactionCanvas = doc.createElement("canvas");
-    for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
+    for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; if (options.macPointScale) canvas.style.imageRendering = "pixelated"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
-    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { zoom: () => this.zoom, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
+    container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { headerWidth: this.headerWidth, zoom: () => this.screenScale, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
-    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction);
+    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction, this.headerWidth);
     const win = doc.defaultView!;
+    if (options.macPointScale) this.applyScale();
     this.resize();
     const resize = (): void => { const width = this.width, height = this.height, dpr = this.dpr; this.resize(); if (this.width !== width || this.height !== height || this.dpr !== dpr) this.invalidate(); };
     if (typeof win.ResizeObserver === "function") { this.resizeObserver = new win.ResizeObserver(resize); this.resizeObserver.observe(this.element); }
@@ -87,15 +97,26 @@ export class CanvasWorkbookSurface {
   get sheetId(): string { return this.sheet.sheetId; }
   get axisMetrics(): WorkbookSheetAxisMetrics { return this.metrics; }
   get currentSelection(): WorkbookCanvasSelection { return this.selection; }
-  get viewportSize(): { readonly width: number; readonly height: number } { return { width: Math.max(0, this.width - HEADER_WIDTH - SCROLLBAR), height: Math.max(0, this.height - HEADER_HEIGHT - SCROLLBAR) }; }
+  get viewportSize(): { readonly width: number; readonly height: number } { return { width: Math.max(0, this.width - this.headerWidth - SCROLLBAR), height: Math.max(0, this.height - this.headerHeight - SCROLLBAR) }; }
   get isDisposed(): boolean { return this.disposed; }
   axisSize(axis: "row" | "column", index: number): number | undefined { return (axis === "row" ? this.rows : this.cols).find(item => item.index === index)?.size; }
+  private filters: { filter: FilterButtons; tableId?: string }[] = [];
+  private hasFilterButton(filter: FilterButtons, row: number, column: number): boolean {
+    const { range } = filter;
+    if (range.from.row !== row || column < range.from.column || column > range.to.column) return false;
+    const entry = filter.columns.get(column);
+    return !entry || entry.showButton && !entry.hiddenButton;
+  }
   private refreshSheetCatalog(): void {
     const workbook = this.session.getStyles().workbook;
     const sheet = workbook.sheets.find(s => s.sheetId === this.sheet.sheetId);
     if (sheet) {
       this.sheet = sheet;
       this.metadata = sheet.metadata as unknown as Partial<WorkbookSheet> ?? {};
+      this.filters = [];
+      if (this.metadata.autoFilter) this.filters.push({ filter: filterButtons(this.metadata.autoFilter) });
+      for (const table of this.metadata.tables ?? []) if (table.header && table.autoFilter)
+        this.filters.push({ filter: filterButtons(table.autoFilter), tableId: table.tableId });
       this.scroller.setRightToLeft(this.rightToLeft);
     }
     const rich = (workbook as unknown as { richTextCells?: readonly { sheetId: string; row: number; column: number; text: string; runs: readonly { text: string; cssClass?: string }[] }[] }).richTextCells ?? [];
@@ -118,7 +139,7 @@ export class CanvasWorkbookSurface {
       if (requested.size) await loadWordWebFonts(this.element.ownerDocument, this.options.fonts, requested);
       if (this.disposed || generation !== this.sheetGeneration) return;
     }
-    this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes); this.painterThemeCss = styles.themeCss;
+    this.painter?.dispose(); this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes, this.options.macPointScale); this.painterThemeCss = styles.themeCss;
     this.layoutFontKey = this.painter.layoutFontKey(this.metadata.defaultCssClass ?? "");
     this.fontMetricsDirty = true;
     await this.updateLayoutMetrics();
@@ -141,7 +162,11 @@ export class CanvasWorkbookSurface {
     const height = Math.min(pane.y + pane.height, rect.y + Math.max(22, rect.height)) - y;
     return width > 0 && height > 0 ? { x, y, width, height } : undefined;
   }
+  private readonly headerWidth: number;
+  private readonly headerHeight: number;
   private scale = 1;
+  /** Includes the physical point conversion used for pointer coordinates. */
+  get screenScale(): number { return this.scale * (this.options.macPointScale ? 72 / 96 : 1); }
   get zoom(): number { return this.scale; }
   /** Keep axis geometry and scroll offsets in worksheet pixels. The canvases,
    * drawings and floating input share a single transform and physical viewport. */
@@ -149,20 +174,23 @@ export class CanvasWorkbookSurface {
     if (!Number.isFinite(scale) || scale < 0.25 || scale > 4) throw new RangeError("Workbook zoom must be between 25% and 400%.");
     if (this.disposed || this.scale === scale) return;
     this.scale = scale;
-    const style = this.element.style;
+    this.applyScale();
+    this.resize();
+    this.invalidate();
+  }
+  private applyScale(): void {
+    const scale = this.screenScale, style = this.element.style;
     style.transformOrigin = "top left";
     style.transform = scale === 1 ? "" : "scale(" + scale + ")";
     style.width = style.height = 100 / scale + "%";
     style.minHeight = 100 / scale + "px";
-    this.resize();
-    this.invalidate();
   }
   resize(): void {
     if (this.disposed) return;
     const rect = this.element.getBoundingClientRect();
-    this.width = Math.max(1, rect.width / this.scale);
-    this.height = Math.max(1, rect.height / this.scale);
-    const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1) * this.scale;
+    this.width = Math.max(1, rect.width / this.screenScale);
+    this.height = Math.max(1, rect.height / this.screenScale);
+    const dpr = Math.max(1, this.element.ownerDocument.defaultView!.devicePixelRatio || 1) * this.screenScale;
     if (this.dpr !== dpr) this.drawings?.invalidateFonts();
     this.dpr = dpr;
     for (const canvas of [this.gridCanvas, this.interactionCanvas]) {
@@ -193,7 +221,7 @@ export class CanvasWorkbookSurface {
     const styles = this.session.getStyles();
     if (this.painter && styles.workbook === this.painter.shared && styles.themeCss === this.painterThemeCss) return;
     this.painter?.dispose();
-    this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes);
+    this.painter = new WorkbookCanvasCellPainter(this.element.ownerDocument, styles.workbook, styles.themeCss, this.options.hostLocale, this.fontProbes, this.options.macPointScale);
     this.painterThemeCss = styles.themeCss;
     this.cellCache.clear();
     const key = this.painter.layoutFontKey(this.metadata.defaultCssClass ?? "");
@@ -207,9 +235,15 @@ export class CanvasWorkbookSurface {
   private async updateLayoutMetrics(): Promise<void> {
     this.fontMetricsDirty = false;
     const next = this.painter.layoutMetrics(this.metadata.defaultCssClass ?? ""), prior = this.layoutMetrics;
+    if (this.options.macPointScale) {
+      // Mac Excel quantizes the Normal font's digit advance to screen points.
+      // Quantize the font box plus cell padding before accumulating rows.
+      next.minimumRowHeightPx = Math.max(1, Math.ceil(next.minimumRowHeightPx * .75)) / .75;
+      next.maximumDigitWidthPx = Math.max(1, Math.round(next.maximumDigitWidthPx * .75)) / .75;
+    }
     if (prior?.maximumDigitWidthPx === next.maximumDigitWidthPx && prior.minimumRowHeightPx === next.minimumRowHeightPx)
       return;
-    await this.session.setLayoutMetrics(next.maximumDigitWidthPx, next.minimumRowHeightPx);
+    await this.session.setLayoutMetrics(next.maximumDigitWidthPx, next.minimumRowHeightPx, !!this.options.macPointScale);
     this.layoutMetrics = next;
     this.metricsVersion++;
   }
@@ -322,8 +356,8 @@ export class CanvasWorkbookSurface {
   }
   private assignAxis(axis: WorkbookAxisWindow): void {
     const position = this.scroller.position;
-    this.rows = axis.rows.map((index, i) => ({ index, offset: axis.rowOffsets[i]!, size: axis.rowHeights[i]!, screen: HEADER_HEIGHT + axis.rowOffsets[i]! - (index < this.metrics.frozenRows ? 0 : position.top) }));
-    this.cols = axis.cols.map((index, i) => ({ index, offset: axis.colOffsets[i]!, size: axis.colWidths[i]!, screen: HEADER_WIDTH + axis.colOffsets[i]! - (index < this.metrics.frozenColumns ? 0 : position.left) }));
+    this.rows = axis.rows.map((index, i) => ({ index, offset: axis.rowOffsets[i]!, size: axis.rowHeights[i]!, screen: this.headerHeight + axis.rowOffsets[i]! - (index < this.metrics.frozenRows ? 0 : position.top) }));
+    this.cols = axis.cols.map((index, i) => ({ index, offset: axis.colOffsets[i]!, size: axis.colWidths[i]!, screen: this.headerWidth + axis.colOffsets[i]! - (index < this.metrics.frozenColumns ? 0 : position.left) }));
   }
   // Axis offsets, worksheet addresses and scroll positions always increase
   // in source order. Only map the inline axis at the paint/input boundary.
@@ -331,7 +365,7 @@ export class CanvasWorkbookSurface {
   private physicalX(x:number,width=0):number { return this.rightToLeft ? this.width-x-width:x; }
   private panes(): Pane[] {
     const size = this.viewportSize, fixedW = Math.min(size.width, this.metrics.frozenWidth), fixedH = Math.min(size.height, this.metrics.frozenHeight);
-    const panes = [{ x: HEADER_WIDTH, y: HEADER_HEIGHT, width: fixedW, height: fixedH, frozenRow: true, frozenColumn: true }, { x: HEADER_WIDTH + fixedW, y: HEADER_HEIGHT, width: size.width - fixedW, height: fixedH, frozenRow: true, frozenColumn: false }, { x: HEADER_WIDTH, y: HEADER_HEIGHT + fixedH, width: fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: true }, { x: HEADER_WIDTH + fixedW, y: HEADER_HEIGHT + fixedH, width: size.width - fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: false }].filter(pane => pane.width > 0 && pane.height > 0);
+    const panes = [{ x: this.headerWidth, y: this.headerHeight, width: fixedW, height: fixedH, frozenRow: true, frozenColumn: true }, { x: this.headerWidth + fixedW, y: this.headerHeight, width: size.width - fixedW, height: fixedH, frozenRow: true, frozenColumn: false }, { x: this.headerWidth, y: this.headerHeight + fixedH, width: fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: true }, { x: this.headerWidth + fixedW, y: this.headerHeight + fixedH, width: size.width - fixedW, height: size.height - fixedH, frozenRow: false, frozenColumn: false }].filter(pane => pane.width > 0 && pane.height > 0);
     if (this.rightToLeft) for(const pane of panes) pane.x=this.physicalX(pane.x,pane.width);
     return panes;
   }
@@ -350,7 +384,7 @@ export class CanvasWorkbookSurface {
         cells.push({ row: row.index, column: col.index, cell, box: { x: this.physicalX(col.screen,col.size), y: row.screen, width: col.size, height: row.size }, style: this.styleFor(row.index, col.index, cell.styleId) });
       }
       for (const [range, geometry] of this.mergeBoxes) {
-        const position = this.scroller.position, box = { x: this.physicalX(HEADER_WIDTH + geometry.left - (pane.frozenColumn ? 0 : position.left),geometry.width), y: HEADER_HEIGHT + geometry.top - (pane.frozenRow ? 0 : position.top), width: geometry.width, height: geometry.height };
+        const box = this.mergedRect(geometry, pane);
         if (box.x + box.width > pane.x && box.x < pane.x + pane.width && box.y + box.height > pane.y && box.y < pane.y + pane.height) {
           const cell = this.value(range.from.row, range.from.column);
           cells.push({ row: range.from.row, column: range.from.column, cell, box, style: this.styleFor(range.from.row, range.from.column, cell.styleId) });
@@ -406,19 +440,30 @@ export class CanvasWorkbookSurface {
       for (const edge of edges.values()) this.painter.border(ctx, edge.item.style, edge.side, ...edge.coords);
       ctx.restore();
     }
-    ctx.fillStyle = "#f3f5f7"; ctx.fillRect(this.physicalX(0,this.width-SCROLLBAR), 0, this.width - SCROLLBAR, HEADER_HEIGHT); ctx.fillRect(this.physicalX(0,HEADER_WIDTH), 0, HEADER_WIDTH, this.height - SCROLLBAR); ctx.fillStyle = "#57616e"; ctx.font = "12px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    for (const row of this.rows) if (row.index < this.metrics.frozenRows || row.screen >= HEADER_HEIGHT + this.metrics.frozenHeight) ctx.fillText(String(row.index + 1), this.physicalX(HEADER_WIDTH / 2), row.screen + row.size / 2);
-    for (const col of this.cols) if (col.index < this.metrics.frozenColumns || col.screen >= HEADER_WIDTH + this.metrics.frozenWidth) ctx.fillText(columnName(col.index), this.physicalX(col.screen + col.size / 2), HEADER_HEIGHT / 2);
+    ctx.fillStyle = this.options.macPointScale ? "#fafafa" : "#f3f5f7"; ctx.fillRect(this.physicalX(0,this.width-SCROLLBAR), 0, this.width - SCROLLBAR, this.headerHeight); ctx.fillRect(this.physicalX(0,this.headerWidth), 0, this.headerWidth, this.height - SCROLLBAR); ctx.fillStyle = "#57616e"; ctx.font = "12px sans-serif"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    for (const row of this.rows) if (row.index < this.metrics.frozenRows || row.screen >= this.headerHeight + this.metrics.frozenHeight) ctx.fillText(String(row.index + 1), this.physicalX(this.headerWidth / 2), row.screen + row.size / 2);
+    for (const col of this.cols) if (col.index < this.metrics.frozenColumns || col.screen >= this.headerWidth + this.metrics.frozenWidth) ctx.fillText(columnName(col.index), this.physicalX(col.screen + col.size / 2), this.headerHeight / 2);
     this.paintEmptyGrid(ctx);
-    ctx.strokeStyle = "#9aa4b0"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(this.physicalX(HEADER_WIDTH + this.metrics.frozenWidth), HEADER_HEIGHT); ctx.lineTo(this.physicalX(HEADER_WIDTH + this.metrics.frozenWidth), this.height - SCROLLBAR); ctx.moveTo(this.physicalX(HEADER_WIDTH), HEADER_HEIGHT + this.metrics.frozenHeight); ctx.lineTo(this.physicalX(this.width - SCROLLBAR), HEADER_HEIGHT + this.metrics.frozenHeight); ctx.stroke(); this.paintOverlay();
+    if (this.options.macPointScale) {
+      ctx.beginPath(); ctx.lineWidth = 1 / this.dpr; ctx.strokeStyle = "#dedede";
+      for (const col of this.cols) if (col.index < this.metrics.frozenColumns || col.screen >= this.headerWidth + this.metrics.frozenWidth) {
+        const x = this.physicalX(col.screen);
+        ctx.moveTo(x, 0); ctx.lineTo(x, this.headerHeight);
+      }
+      for (const row of this.rows) if (row.index < this.metrics.frozenRows || row.screen >= this.headerHeight + this.metrics.frozenHeight) {
+        ctx.moveTo(this.physicalX(0), row.screen); ctx.lineTo(this.physicalX(this.headerWidth), row.screen);
+      }
+      ctx.stroke();
+    }
+    ctx.strokeStyle = "#9aa4b0"; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(this.physicalX(this.headerWidth + this.metrics.frozenWidth), this.headerHeight); ctx.lineTo(this.physicalX(this.headerWidth + this.metrics.frozenWidth), this.height - SCROLLBAR); ctx.moveTo(this.physicalX(this.headerWidth), this.headerHeight + this.metrics.frozenHeight); ctx.lineTo(this.physicalX(this.width - SCROLLBAR), this.headerHeight + this.metrics.frozenHeight); ctx.stroke(); this.paintOverlay();
   }
   /** Extend the visible grid beyond a bounded sheet without allocating
    * cells, changing its print area or exposing invalid selection targets. */
   private paintEmptyGrid(ctx: CanvasRenderingContext2D): void {
     const m = this.metrics, pos = this.scroller.position;
     const right = this.width - SCROLLBAR, bottom = this.height - SCROLLBAR;
-    const endX = HEADER_WIDTH + Math.max(m.frozenWidth, m.totalWidth - pos.left);
-    const endY = HEADER_HEIGHT + Math.max(m.frozenHeight, m.totalHeight - pos.top);
+    const endX = this.headerWidth + Math.max(m.frozenWidth, m.totalWidth - pos.left);
+    const endY = this.headerHeight + Math.max(m.frozenHeight, m.totalHeight - pos.top);
     if (endX >= right && endY >= bottom) return;
     ctx.save();
     ctx.beginPath(); ctx.rect(this.physicalX(0,right), 0, right, bottom); ctx.clip();
@@ -426,19 +471,19 @@ export class CanvasWorkbookSurface {
     const vertical = (x: number, y: number) => { ctx.moveTo(this.physicalX(x), y); ctx.lineTo(this.physicalX(x), bottom); };
     const horizontal = (y: number, x: number) => { ctx.moveTo(this.physicalX(x), y); ctx.lineTo(this.physicalX(right), y); };
     if (endY < bottom) for (const column of this.cols) {
-      if (column.index < m.frozenColumns || column.screen >= HEADER_WIDTH + m.frozenWidth) vertical(column.screen, endY);
+      if (column.index < m.frozenColumns || column.screen >= this.headerWidth + m.frozenWidth) vertical(column.screen, endY);
     }
     if (endX < right) for (const row of this.rows) {
-      if (row.index < m.frozenRows || row.screen >= HEADER_HEIGHT + m.frozenHeight) horizontal(row.screen, endX);
+      if (row.index < m.frozenRows || row.screen >= this.headerHeight + m.frozenHeight) horizontal(row.screen, endX);
     }
     const width = Math.max(1, m.defaultColumnWidth), height = Math.max(1, m.defaultRowHeight);
     for (let x = endX, c = m.columnCount; x < right && c < 16384; x += width, c++) {
-      vertical(x, HEADER_HEIGHT);
-      if (width >= 12) ctx.fillText(columnName(c), this.physicalX(x + width / 2), HEADER_HEIGHT / 2);
+      vertical(x, this.headerHeight);
+      if (width >= 12) ctx.fillText(columnName(c), this.physicalX(x + width / 2), this.headerHeight / 2);
     }
     for (let y = endY, r = m.rowCount; y < bottom && r < 1048576; y += height, r++) {
-      horizontal(y, HEADER_WIDTH);
-      if (height >= 12) ctx.fillText(String(r + 1), this.physicalX(HEADER_WIDTH / 2), y + height / 2);
+      horizontal(y, this.headerWidth);
+      if (height >= 12) ctx.fillText(String(r + 1), this.physicalX(this.headerWidth / 2), y + height / 2);
     }
     if (this.metadata.showGridLines !== false) ctx.stroke();
     ctx.restore();
@@ -453,6 +498,11 @@ export class CanvasWorkbookSurface {
   }
   setSuggestions(ops: readonly OpEnvelope[]): void { this.suggestions = ops; this.paintOverlay(); }
   setFormulaReferences(ranges: readonly WorkbookRange[]): void { this.references = ranges; this.paintOverlay(); }
+  private mergedRect(box: { top: number; left: number; width: number; height: number }, pane: Pick<Pane, "frozenRow" | "frozenColumn">): WorkbookCanvasRect {
+    const position = this.scroller.position;
+    return { x: this.physicalX(this.headerWidth + box.left - (pane.frozenColumn ? 0 : position.left), box.width),
+      y: this.headerHeight + box.top - (pane.frozenRow ? 0 : position.top), width: box.width, height: box.height };
+  }
   private paintOverlay(): void {
     if (this.disposed || !this.metrics) return; const ctx = this.overlay; ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, this.width, this.height);
     const mark = (selection: WorkbookCanvasSelection, color: string, fill = false): void => {
@@ -464,36 +514,84 @@ export class CanvasWorkbookSurface {
         ctx.save(); ctx.beginPath(); ctx.rect(pane.x, pane.y, pane.width, pane.height); ctx.clip(); if (fill) { ctx.fillStyle = color; ctx.globalAlpha = .12; ctx.fillRect(box.x, box.y, box.width, box.height); ctx.globalAlpha = 1; } ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.strokeRect(box.x + 1, box.y + 1, box.width - 2, box.height - 2); ctx.restore();
       }
     };
-    mark(this.selection, "#19764b", true);
-    const handle = this.cellRect(Math.max(this.selection.from.row, this.selection.to.row), Math.max(this.selection.from.column, this.selection.to.column));
+    const { from, to } = this.selection;
+    const single = from.row === to.row && from.column === to.column;
+    const activeMerge = single && [...this.mergeBoxes].find(([range]) => inWorkbookRange(from.row, from.column, range));
+    if (activeMerge) {
+      // Clip one continuous perimeter at each pane, just like the cell fill.
+      // A stroke around each pane fragment would put seams through the title.
+      for (const pane of this.panes()) {
+        const box = this.mergedRect(activeMerge[1], pane);
+        ctx.save(); ctx.beginPath(); ctx.rect(pane.x, pane.y, pane.width, pane.height); ctx.clip();
+        ctx.strokeStyle = "#19764b"; ctx.lineWidth = 2;
+        ctx.strokeRect(box.x + 1, box.y + 1, box.width - 2, box.height - 2);
+        ctx.restore();
+      }
+    } else mark(this.selection, "#19764b", !single);
+    const handle = this.selectionHandle();
     if (handle) { ctx.fillStyle = "#19764b"; ctx.fillRect(handle.x + (this.rightToLeft ? 0:handle.width) - 4, handle.y + handle.height - 4, 7, 7); }
     for (const range of this.references) mark(range, "#4880df");
     for (const presence of this.presence) if (presence.anchor?.kind === "cell-coord" && presence.anchor.sheetId === this.sheetId) { const coordinate = { row: presence.anchor.row, column: presence.anchor.col }; ctx.globalAlpha = presence.status === "typing" || presence.status === "thinking" ? .55 + .45 * Math.abs(Math.sin(performance.now() / 400)) : 1; mark({ from: coordinate, to: coordinate }, presence.actorKind === "agent" ? "#9e65dc" : "#3987d9"); ctx.globalAlpha = 1; }
     for (const op of this.suggestions) if (op.payload.kind === "map-set" && op.payload.key === "cell") { const value = op.payload.value as unknown as { sheetId: string; row: number; column: number }; if (value.sheetId === this.sheetId) mark({ from: value, to: value }, "#b67b13", true); }
-    const range = this.metadata.autoFilter?.range;
-    if (range) for (const col of this.cols) if (col.index >= range.from.column && col.index <= range.to.column) {
-      const box = this.cellRect(range.from.row, col.index); if (!box) continue; const edge=box.x+(this.rightToLeft ? 18:box.width); ctx.fillStyle = "#617286"; ctx.beginPath(); ctx.moveTo(edge - 13, box.y + 7); ctx.lineTo(edge - 5, box.y + 7); ctx.lineTo(edge - 9, box.y + 12); ctx.fill();
+    for (const { filter } of this.filters) {
+      const { range } = filter;
+      const row = this.rows.find(row => row.index === range.from.row);
+      if (!row || row.index >= this.metrics.frozenRows && row.screen < this.headerHeight + this.metrics.frozenHeight) continue;
+      for (const col of this.cols) {
+        if (col.index >= this.metrics.frozenColumns && col.screen < this.headerWidth + this.metrics.frozenWidth) continue;
+        if (!this.hasFilterButton(filter, row.index, col.index)) continue;
+        const box = this.cellRect(range.from.row, col.index);
+        if (!box || box.width < 12 || box.height < 10) continue;
+        const size = Math.min(18, box.height, box.width), x = box.x + (this.rightToLeft ? 0 : box.width - size), y = box.y + box.height - size;
+        ctx.fillStyle = "#f6f6f6"; ctx.fillRect(x, y, size, size);
+        ctx.strokeStyle = "#969696"; ctx.lineWidth = 1; ctx.strokeRect(x + .5, y + .5, size - 1, size - 1);
+        const active = filter.columns.get(col.index)?.criterion;
+        ctx.fillStyle = active ? "#107c41" : "#787878";
+        ctx.beginPath(); ctx.moveTo(x + size * .23, y + size * .35); ctx.lineTo(x + size * .77, y + size * .35);
+        ctx.lineTo(x + size / 2, y + size * .71); ctx.fill();
+        if (active) ctx.fillRect(x + size / 2 - 1, y + size * .55, 2, size * .28);
+      }
     }
     for (const item of this.sheetAnnotations) for (const range of item.anchor?.ranges ?? []) { const box = this.cellRect(range.from.row, range.from.column); if (box) { ctx.fillStyle = "#d04a41"; ctx.beginPath(); const edge=box.x+(this.rightToLeft?0:box.width); ctx.moveTo(edge+(this.rightToLeft?7:-7),box.y); ctx.lineTo(edge,box.y); ctx.lineTo(edge,box.y+7); ctx.fill(); } }
 
   }
+  private selectionHandle(): WorkbookCanvasRect | undefined {
+    const { from, to } = this.selection;
+    return this.positionedCell(Math.max(from.row, to.row), Math.max(from.column, to.column), true);
+  }
   cellRect(row: number, column: number): WorkbookCanvasRect | undefined {
+    return this.positionedCell(row, column, false);
+  }
+  private positionedCell(row: number, column: number, handle: boolean): WorkbookCanvasRect | undefined {
     const merge = [...this.mergeBoxes].find(([range]) => inWorkbookRange(row, column, range));
-    if (merge) { const [range, box] = merge, position = this.scroller.position; return { x: this.physicalX(HEADER_WIDTH + box.left - (range.from.column < this.metrics.frozenColumns ? 0 : position.left),box.width), y: HEADER_HEIGHT + box.top - (range.from.row < this.metrics.frozenRows ? 0 : position.top), width: box.width, height: box.height }; }
+    if (merge) {
+      const [range, box] = merge;
+      // The anchor can remain frozen while the opposite corner scrolls.
+      const corner = handle ? range.to : range.from;
+      const frozenColumn = corner.column < this.metrics.frozenColumns, frozenRow = corner.row < this.metrics.frozenRows;
+      const rect = this.mergedRect(box, { frozenColumn, frozenRow });
+      if (handle && (!frozenColumn && this.physicalX(rect.x, rect.width) + rect.width <= this.headerWidth + this.metrics.frozenWidth ||
+          !frozenRow && rect.y + rect.height <= this.headerHeight + this.metrics.frozenHeight)) return;
+      return rect;
+    }
     const rr = this.rows.find(item => item.index === row), cc = this.cols.find(item => item.index === column); return rr && cc ? { x: this.physicalX(cc.screen,cc.size), y: rr.screen, width: cc.size, height: rr.size } : undefined;
   }
   hitTest(x: number, y: number): WorkbookCanvasHit | undefined {
     x=this.physicalX(x);
     if (this.disposed || !this.metrics || x < 0 || y < 0 || x >= this.width - SCROLLBAR || y >= this.height - SCROLLBAR) return undefined;
-    if (x < HEADER_WIDTH && y < HEADER_HEIGHT) return { row: 0, column: 0, region: "corner" };
+    if (x < this.headerWidth && y < this.headerHeight) return { row: 0, column: 0, region: "corner" };
     const find = (items: AxisItem[], point: number, frozen: number, origin: number, size: number): AxisItem | undefined => items.find(item => item.screen <= point && item.screen + item.size > point && (point < origin + size ? item.index < frozen : item.index >= frozen));
-    const row = find(this.rows, y, this.metrics.frozenRows, HEADER_HEIGHT, this.metrics.frozenHeight), col = find(this.cols, x, this.metrics.frozenColumns, HEADER_WIDTH, this.metrics.frozenWidth);
-    if (x < HEADER_WIDTH && row) return { row: row.index, column: 0, region: "rowHeader", ...(Math.abs(y - row.screen - row.size) < 4 ? { resize: "row" as const } : {}) };
-    if (y < HEADER_HEIGHT && col) return { row: 0, column: col.index, region: "colHeader", ...(Math.abs(x - col.screen - col.size) < 4 ? { resize: "column" as const } : {}) };
+    const row = find(this.rows, y, this.metrics.frozenRows, this.headerHeight, this.metrics.frozenHeight), col = find(this.cols, x, this.metrics.frozenColumns, this.headerWidth, this.metrics.frozenWidth);
+    if (x < this.headerWidth && row) return { row: row.index, column: 0, region: "rowHeader", ...(Math.abs(y - row.screen - row.size) < 4 ? { resize: "row" as const } : {}) };
+    if (y < this.headerHeight && col) return { row: 0, column: col.index, region: "colHeader", ...(Math.abs(x - col.screen - col.size) < 4 ? { resize: "column" as const } : {}) };
     if (!row || !col) return undefined;
-    const handle = this.cellRect(Math.max(this.selection.from.row, this.selection.to.row), Math.max(this.selection.from.column, this.selection.to.column));
+    const handle = this.selectionHandle();
     if (handle && Math.abs(x - this.physicalX(handle.x,handle.width) - handle.width) <= 5 && Math.abs(y - handle.y - handle.height) <= 5) return { row: row.index, column: col.index, region: "fillHandle" };
-    if (this.metadata.autoFilter?.range.from.row === row.index && col.index >= this.metadata.autoFilter.range.from.column && col.index <= this.metadata.autoFilter.range.to.column && x > col.screen + col.size - 18) return { row: row.index, column: col.index, region: "filterButton" };
+    const button = Math.min(18, col.size, row.size);
+    if (col.size >= 12 && row.size >= 10 && x >= col.screen + col.size - button && y >= row.screen + row.size - button) {
+      const target = this.filters.find(({ filter }) => this.hasFilterButton(filter, row.index, col.index));
+      if (target) return { row: row.index, column: col.index, region: "filterButton", ...(target.tableId ? { tableId: target.tableId } : {}) };
+    }
     const merge = [...this.mergeBoxes.keys()].find(range => inWorkbookRange(row.index, col.index, range)); return { row: merge?.from.row ?? row.index, column: merge?.from.column ?? col.index, region: "cell" };
   }
   async hitTestAsync(x: number, y: number): Promise<WorkbookCanvasHit | undefined> { await this.settled(); return this.hitTest(x, y); }

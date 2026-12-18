@@ -49,6 +49,51 @@ function numeral(value: number, format: string): string {
   return String(value);
 }
 
+type Definition = DeepReadonly<WordMetadata["numbering"][number]>;
+type Level = Definition["levels"][number];
+
+/** One independent, ordered counter stream per story or chunk. The status
+ * bar and printed markers must advance and format the same list labels. */
+export function wordNumberingLabels(
+  definitions: readonly Definition[],
+  numberingStart: Readonly<Record<string, readonly number[]>> = {},
+): (id: string | undefined, level: number | undefined, style: string | undefined) =>
+  { rule: Level; text: string } | undefined {
+  const lookup = new Map(definitions.map(item => [item.numberingId, item]));
+  const counters = new Map(Object.entries(numberingStart).map(([id, values]) => [id, [...values]]));
+  const links = new Map<string, { id: string; level: number }>();
+  for (const definition of definitions) {
+    for (const rule of definition.levels) {
+      if (rule.pStyle && !links.has(rule.pStyle))
+        links.set(rule.pStyle, { id: definition.numberingId, level: rule.level });
+    }
+  }
+  return (id, explicit, style) => {
+    const linked = !id && style ? links.get(style) : undefined;
+    const definition = lookup.get(id ?? linked?.id ?? "");
+    const level = linked?.level ?? explicit ?? 0;
+    const rule = definition?.levels.find(item => item.level === level);
+    if (!definition || !rule) return;
+    const values = counters.get(definition.numberingId) ?? [];
+    values[level] = (values[level] ?? rule.start - 1) + 1;
+    for (const deeper of definition.levels)
+      if (
+        deeper.level > level &&
+        deeper.restart !== 0 &&
+        (deeper.restart === undefined || deeper.restart - 1 >= level)
+      )
+        values[deeper.level] = deeper.start - 1;
+    counters.set(definition.numberingId, values);
+    const text = rule.text.replace(/%([1-9])/g, (_match, token: string) => {
+      const index = Number(token) - 1;
+      const format = definition.levels.find((item) => item.level === index);
+      const effectiveFormat = rule.isLgl && index < level ? "decimal" : (format?.format ?? "decimal");
+      return numeral(values[index] ?? format?.start ?? 1, effectiveFormat);
+    });
+    return { rule, text };
+  };
+}
+
 export function composeWordNumbering(
   document: Document,
   word: DeepReadonly<WordMetadata> | undefined,
@@ -60,49 +105,28 @@ export function composeWordNumbering(
 ): readonly FontResolution[] {
   if (!word?.numbering.length) return [];
   const view = document.defaultView!,
-    definitions = new Map(word.numbering.map((item) => [item.numberingId, item])),
     tabs = new Map(word.tabs.map((item) => [item.paragraphNodeId, item])),
-    styleLinks = new Map<string, { numberingId: string; level: number }>(),
+    linkedStyles = word.numbering.some(def => def.levels.some(level => level.pStyle)),
     entries: {
       paragraph: HTMLElement;
       marker: HTMLElement;
       suffix: "tab" | "space" | "nothing";
       hasContent: boolean;
     }[] = [];
-  for (const def of word.numbering) {
-    for (const lvl of def.levels) {
-      if (lvl.pStyle && !styleLinks.has(lvl.pStyle))
-        styleLinks.set(lvl.pStyle, { numberingId: def.numberingId, level: lvl.level });
-    }
-  }
   for (const story of word.stories) {
     const root = document.querySelector('[data-node-id="' + CSS.escape(story.rootNodeId) + '"]');
     if (!root) continue;
-    const counters = new Map<string, number[]>(Object.entries(numberingStart ?? {}).map(([id, values]) => [id, [...values]]));
-    const selector = styleLinks.size ? "[data-word-numbering],[data-word-style]" : "[data-word-numbering]";
+    const label = wordNumberingLabels(word.numbering, numberingStart);
+    const selector = linkedStyles ? "[data-word-numbering],[data-word-style]" : "[data-word-numbering]";
     for (const paragraph of root.querySelectorAll<HTMLElement>(selector)) {
       if (paragraph.dataset.wordNumberingOff === "true") continue;
-      let numId = paragraph.dataset.wordNumbering;
-      let level = paragraph.dataset.wordLevel !== undefined ? Number(paragraph.dataset.wordLevel) : 0;
-      if (!numId && paragraph.dataset.wordStyle) {
-        const linked = styleLinks.get(paragraph.dataset.wordStyle);
-        if (!linked) continue;
-        numId = linked.numberingId;
-        level = linked.level;
-      }
-      const definition = definitions.get(numId ?? "");
-      const rule = definition?.levels.find((item) => item.level === level);
-      if (!definition || !rule) continue;
-      const values = counters.get(definition.numberingId) ?? [];
-      values[level] = (values[level] ?? rule.start - 1) + 1;
-      for (const deeper of definition.levels)
-        if (
-          deeper.level > level &&
-          deeper.restart !== 0 &&
-          (deeper.restart === undefined || deeper.restart - 1 >= level)
-        )
-          values[deeper.level] = deeper.start - 1;
-      counters.set(definition.numberingId, values);
+      const value = label(
+        paragraph.dataset.wordNumbering,
+        paragraph.dataset.wordLevel === undefined ? undefined : Number(paragraph.dataset.wordLevel),
+        paragraph.dataset.wordStyle,
+      );
+      if (!value) continue;
+      const { rule } = value;
       const marker = markViewNode(document.createElement("span"));
       marker.className = "sdk-number-marker " + rule.cssClass;
       marker.setAttribute("aria-hidden", "true");
@@ -124,12 +148,7 @@ export function composeWordNumbering(
         if (rule.suffix === "space") marker.append(document.createTextNode(" "));
         hasContent = true;
       } else {
-        marker.textContent = rule.text.replace(/%([1-9])/g, (_match, token: string) => {
-          const index = Number(token) - 1;
-          const format = definition.levels.find((item) => item.level === index);
-          const effectiveFormat = rule.isLgl && index < level ? "decimal" : (format?.format ?? "decimal");
-          return numeral(values[index] ?? format?.start ?? 1, effectiveFormat);
-        });
+        marker.textContent = value.text;
         if (rule.suffix === "space") marker.textContent += " ";
         hasContent = Boolean(marker.textContent);
       }

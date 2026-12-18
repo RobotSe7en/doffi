@@ -325,6 +325,16 @@ export function composeWordDrawings(
           frame.before(anchor);
           account(anchor);
           style(paragraph, { position: "relative", isolation: "isolate" });
+          // An empty anchor still has a paragraph mark. For a horizontal
+          // separator Word places that line below the stroke. Glyph-based
+          // wrapping alone sees no text on this line.
+          if (wrap === "topAndBottom" && !layout.behindText && !g.height &&
+              !g.rotation && (layout.vertical ?? "paragraph") === "paragraph" &&
+              !layout.alignV && !paragraph.textContent?.replace(/[\s\uFFFC]/g, "")) {
+            const clearance = g.y + (layout.effectExtent?.bottom ?? 0) + d.bottom;
+            if (clearance > 0)
+              style(paragraph, { "padding-top": Math.max(clearance, parseFloat(paragraph.style.paddingTop) || 0) + "pt" });
+          }
           style(frame, {
             position: "absolute",
             left: g.x + "pt",

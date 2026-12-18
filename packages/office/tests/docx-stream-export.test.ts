@@ -208,6 +208,20 @@ const tabStops = (defaultInterval: number): core.WordTabStops => ({
   stops: [{ position: defaultInterval + 6, alignment: "right", leader: "dot" }],
 });
 
+it("keeps a complex page field in a block content control across both export paths", async () => {
+  const control =
+    '<w:sdt><w:sdtPr><w:id w:val="-1"/></w:sdtPr><w:sdtContent><w:p>' +
+    '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>PAGE</w:instrText></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:sdtContent></w:sdt>';
+  const store = await load(withHeader(p("body"), control + p("after")));
+  await equivalent(store, false);
+  const parts = unzipSync((await exportChunkedPackageToDocx(store)).bytes);
+  const header = strFromU8(parts["word/header1.xml"]!);
+  expect(header).toMatch(/<w:sdt>[\s\S]*PAGE[\s\S]*>2<[^]*<\/w:sdt>/);
+  expect(header.match(/<w:fldChar /g)).toHaveLength(3);
+});
+
 it("overrides imported body and header tabs before and after checkpoints", async () => {
   await edit(withHeader(tabParagraph("body"), tabParagraph("header")), 1, async (s, store) => {
     const targets = s
@@ -999,4 +1013,11 @@ it("enforces exclusive ZIP entry ownership and incremental output budgets", asyn
     };
     await expect(write()).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
   }
+});
+
+it("keeps an East Asian title's direct face distinct from the direct Latin font", async () => {
+  const run = '<w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Arial" w:eastAsia="SimHei"/></w:rPr>';
+  const xml = await equivalent(await load(docx("<w:p>" + run + "<w:t>章节标题</w:t></w:r></w:p>")));
+  expect(xml).toContain('w:eastAsia="SimHei"');
+  expect(xml).not.toContain('w:eastAsia="Times New Roman"');
 });

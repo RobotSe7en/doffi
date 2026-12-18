@@ -112,6 +112,7 @@ export interface WorkbookV3SharedData {
     }[];
     readonly nativeParts?: Readonly<Record<string, WorkbookV3Asset>>;
     readonly locale?: string;
+    readonly iterationEnabled?: true;
     readonly dateSystem: "1900" | "1904";
 }
 export interface WorkbookV3Plan {

@@ -57,7 +57,7 @@ import { priorRunMarks } from "./revision-view.js";
 import { reviewWordTableStructures } from "./table-review.js";
 import { wordTableLayout } from "./table-layout.js";
 import { isWordDirectoryField, wordCssProperties, wordSequenceEffect } from "./chunk-model.js";
-import { projectWordChunk, wordNativeText, wordNativeOffset, WordTextIndex } from "./block-projection.js";
+import { projectWordChunk, reserveNodeIds, wordNativeText, wordNativeOffset, WordTextIndex } from "./block-projection.js";
 import { WordLayoutVersions } from "./layout-versions.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { isTextBoundary } from "../document/text.js";
@@ -2368,7 +2368,59 @@ export class WordKernelSession {
     });
   }
   splitTable(target: WordNodeTarget, atRow: number): Promise<string> {
-    return this.edit(async tx=>{const{chunkId,node}=await this.target(target),layout=wordTableLayout(node);if(!Number.isInteger(atRow)||atRow<1||atRow>=layout.rows.length)fail("Split row must be inside the table.");if(layout.cells.some(cell=>cell.row<atRow&&cell.row+cell.rowSpan>atRow))fail("A vertical merge crosses the split row.");const source=this.loadedChunk(chunkId).projection.nodes.find(n=>n.nodeId===node.nodeId)!,id=this.newId("table");tx.create(chunkId,id,source.parentId,this.positionAfter(chunkId,node.nodeId),"table","table");for(const[key,value]of Object.entries(node.properties))if(key.startsWith("css:")||key==="grid"||key.startsWith("attr:"))tx.set(chunkId,id,key,value);for(const row of layout.rows.slice(atRow)){const previous=this.loadedChunk(chunkId).projection.nodes.find(n=>n.nodeId===row.nodeId)!;tx.op(chunkId,{kind:"tree-move",nodeId:row.nodeId,parentId:id,position:previous.position},{kind:"tree-move",nodeId:row.nodeId,parentId:previous.parentId,position:previous.position});}return id;});
+    return this.edit(async tx => {
+      const { chunkId, node } = await this.target(target), layout = wordTableLayout(node);
+      if (!Number.isInteger(atRow) || atRow < 1 || atRow >= layout.rows.length)
+        fail("Split row must be inside the table.");
+      if (layout.cells.some(cell => cell.row < atRow && cell.row + cell.rowSpan > atRow))
+        fail("A vertical merge crosses the split row.");
+
+      const { projection } = this.loadedChunk(chunkId), root = this.root(chunkId);
+      const tree = new Map(projection.nodes.map(n => [n.nodeId, n]));
+      const source = tree.get(node.nodeId)!, id = this.newId("table");
+      const position = this.positionAfter(chunkId, node.nodeId);
+      // A paragraph separates the two grids. Word joins adjacent tables with the same style.
+      this.textParagraph(tx, chunkId, source.parentId, this.between(source.position, position), "");
+      tx.create(chunkId, id, source.parentId, position, "table", "table");
+      for (const [key, value] of Object.entries(node.properties))
+        if (key.startsWith("css:") || key.startsWith("attr:") ||
+            ["grid", "lookMask", "rowBandSize", "columnBandSize"].includes(key))
+          tx.set(chunkId, id, key, value);
+
+      const tail = layout.rows.slice(atRow);
+      for (const row of tail) {
+        const previous = tree.get(row.nodeId)!;
+        tx.op(chunkId,
+          { kind: "tree-move", nodeId: row.nodeId, parentId: id, position: previous.position },
+          { kind: "tree-move", nodeId: row.nodeId, parentId: previous.parentId, position: previous.position });
+      }
+
+      // Native table styles bind individual rows, cells, paragraphs and inline source IDs.
+      for (const [key, raw] of Object.entries(projection.properties[root] ?? {})) {
+        if (!key.startsWith("record:tables:")) continue;
+        const record = raw as unknown as WordRecord;
+        const table = record.value as unknown as WordMetadata["tables"][number];
+        if (table.nodeId !== node.nodeId) continue;
+        const first = { ...table }, second = { ...table, nodeId: id };
+        if (table.styleContexts) {
+          const moved = new Set<string>();
+          for (const row of tail) reserveNodeIds(row, moved);
+          first.styleContexts = table.styleContexts.filter(c => !moved.has(c.nodeId));
+          second.styleContexts = table.styleContexts
+            .filter(c => c.nodeId === node.nodeId || moved.has(c.nodeId))
+            .map(c => c.nodeId === node.nodeId ? { ...c, nodeId: id } : c);
+        }
+        if (table.continuationFormats) {
+          first.continuationFormats = table.continuationFormats.filter(c => c.row < atRow);
+          second.continuationFormats = table.continuationFormats
+            .filter(c => c.row >= atRow).map(c => ({ ...c, row: c.row - atRow }));
+        }
+        tx.set(chunkId, root, key, { ...record, value: first });
+        tx.set(chunkId, root, "record:tables:" + id, { ...record, index: 1000000 + this.serial, value: second });
+        break;
+      }
+      return id;
+    });
   }
   setTableStyleOptions(target:WordNodeTarget,flags:{readonly firstRow?:boolean;readonly lastRow?:boolean;readonly bandedRows?:boolean;readonly firstColumn?:boolean;readonly lastColumn?:boolean;readonly bandedCols?:boolean}):Promise<void>{
     return this.edit(async tx=>{const{chunkId,node}=await this.target(target);wordTableLayout(node);let mask=Number(node.properties.lookMask??0x4a0);const bits={firstRow:0x20,lastRow:0x40,firstColumn:0x80,lastColumn:0x100,bandedRows:0x200,bandedCols:0x400};for(const[key,value]of Object.entries(flags)){if(!(key in bits)||typeof value!=="boolean")fail("Invalid table style option.");const bit=bits[key as keyof typeof bits],enabled=key.startsWith("banded")?!value:value;mask=enabled?mask|bit:mask&~bit;}tx.set(chunkId,node.nodeId,"lookMask",mask);});

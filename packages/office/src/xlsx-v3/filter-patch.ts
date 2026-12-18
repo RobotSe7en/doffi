@@ -124,7 +124,7 @@ export function patchWorkbookFilterNames(files: Map<string, Uint8Array>, shared:
             calc = { name: "calcPr", uri: S, attrs: new Map(), namespaces: root.namespaces, content: [], part };
             root.content.push(calc);
         }
-        setXmlAttr(calc, " calcMode", "auto");
+        if (attr(calc, "calcMode", "") !== "autoNoTable") setXmlAttr(calc, " calcMode", "auto");
         setXmlAttr(calc, " fullCalcOnLoad", "1");
         setXmlAttr(calc, " forceFullCalc", "1");
     }

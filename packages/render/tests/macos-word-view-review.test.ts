@@ -230,3 +230,131 @@ it("MAC-WORD-VIEW invalidates a live hidden-text unit before its derived hidden 
   }, await wordStoreData(store));
   expect(result.activeDiscovered).toBe(true); expect(result.unpublished).toBe(true); expect(result.cancelled).toBe("OperationCancelled"); expect(result.shown).toBeGreaterThan(result.closed + 100); expect(result.closedAgain).toBeCloseTo(result.closed, 4); expect(result.marked).toBe("inline"); expect(result.source).toBe(true); expect(result.history).toEqual([false, false]); expect(result.errors).toEqual([]);
 }, 60000);
+
+it.each(["readonly", "edit"])("measures repeating stories with run typography and per-page fields in %s", async mode => {
+  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const header = wordParagraph(wordRun("月度报告", '<w:sz w:val="16"/>'), '<w:jc w:val="right"/>');
+  const footer = wordParagraph('<w:fldSimple w:instr="PAGE">' + wordRun("9") + '</w:fldSimple>', '<w:jc w:val="center"/>');
+  const docx = macosWordDocx(wordParagraph(wordRun("First")) + wordParagraph(wordRun("Second"), "<w:pageBreakBefore/>"), {
+    section: '<w:headerReference w:type="default" r:id="part2"/><w:footerReference w:type="default" r:id="part3"/>',
+    additions: {
+      "word/header.xml": '<w:hdr ' + ns + '>' + header + '</w:hdr>',
+      "word/footer.xml": '<w:ftr ' + ns + '>' + footer + '</w:ftr>',
+    },
+  });
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "stories", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(docx, store, { documentId: "stories" });
+  const result = await browser.page.evaluate(async ({ data, mode }) => {
+    const w = window as unknown as Record<string, any>;
+    const s = w.wordV3.createWordKernelSession({ actorId: "reader", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    await s.open();
+    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false } });
+    try {
+      await e.ready; await e.canvas.measureAll(); await e.idle();
+      return Array.from(e.canvas.stage.querySelectorAll(".word-v3-page") as NodeListOf<HTMLElement>, page => {
+        const top = page.querySelector<HTMLElement>(".sdk-page-story[data-office-story=header] p")!;
+        const bottom = page.querySelector<HTMLElement>(".sdk-page-story[data-office-story=footer] p")!;
+        return [top.textContent, getComputedStyle(top).textAlign, top.style.minHeight, bottom.textContent, getComputedStyle(bottom).textAlign];
+      });
+    } finally { await e.dispose(); await s.dispose(); }
+  }, { data: await wordStoreData(store), mode });
+  expect(result).toEqual(["1", "2"].map(page => ["月度报告", "right", "0px", page, "center"]));
+});
+
+it.each(["readonly","edit"])("aligns only hanging CJK sentence endings to the measure in %s", async mode => {
+  // A non-integral number of ideographs fits the line. Vary the indent
+  // independently of the font so neither a page width nor a phrase is special.
+  const text = "山川河流".repeat(8);
+  const body = [0,80,160].flatMap(indent=>["。","！",""].map(mark=>
+    wordParagraph(wordRun(text + mark, '<w:lang w:eastAsia="zh-CN"/>'),
+      '<w:ind w:right="'+(1226+indent)+'"/><w:overflowPunct w:val="1"/><w:jc w:val="left"/>'))).join("");
+  const store = new InMemoryChunkStore({ formatVersion:2,documentId:"hang",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{} });
+  await importDocxToChunkedPackage(macosWordDocx(body),store,{documentId:"hang"});
+  const result = await browser.page.evaluate(async ({data,mode})=>{
+    const w=window as any,s=w.wordV3.createWordKernelSession({actorId:"reader",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+    await s.open();
+    const e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordV3Fonts,background:false}});
+    try {
+      await e.ready;await e.canvas.measureAll();await e.idle();
+      return Array.from(e.canvas.stage.querySelectorAll(".word-v3-body p") as NodeListOf<HTMLElement>,p=>{
+        const hanging=p.querySelector<HTMLElement>(".sdk-word-punctuation");
+        return {aligned:getComputedStyle(p).textAlignLast==="justify", mark:hanging?.style.inlineSize==="0px",
+          gap:hanging?Math.abs(hanging.getBoundingClientRect().left-p.getBoundingClientRect().right):null};
+      });
+    } finally { await e.dispose();await s.dispose(); }
+  },{data:await wordStoreData(store),mode});
+  expect(result.some(r=>r.mark)).toBe(true);
+  expect(result.some(r=>!r.mark)).toBe(true);
+  for(const r of result) {
+    expect(r.aligned).toBe(r.mark);
+    if(r.mark) expect(r.gap).toBeLessThan(1);
+  }
+});
+
+it.each(["readonly", "edit"])("uses authored directory metrics, adjacent list styles and a single merged fill in %s", async mode => {
+  const spacing = '<w:spacing w:line="312" w:lineRule="auto" w:before="0" w:after="0"/>';
+  const entries = [16, 19, 21].map(size => wordParagraph(
+    '<w:r><w:rPr><w:sz w:val="' + size + '"/></w:rPr><w:t>附录</w:t><w:tab/><w:t>17</w:t></w:r>',
+    '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5500"/></w:tabs>' + spacing,
+  )).join("");
+  const numbered = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="3"/></w:numPr>' +
+    '<w:spacing w:before="0" w:after="180" w:line="240" w:lineRule="auto"/><w:contextualSpacing/>';
+  const list = ["编制", "校核", "批准"].map((label, index) => wordParagraph(wordRun(label),
+    numbered + (index === 2 ? '<w:rPr><w:b w:val="0"/><w:sz w:val="24"/></w:rPr>' : ""))).join("");
+  const rows = ["245769", "D9DBDE", "FFFFFF"].map((color, i) =>
+    '<w:tr><w:trPr><w:trHeight w:val="580"/></w:trPr><w:tc><w:tcPr>' +
+    (i ? '<w:vMerge/>' : '<w:vMerge w:val="restart"/>') +
+    '<w:shd w:val="clear" w:fill="' + color + '"/></w:tcPr>' + wordParagraph(i ? "" : wordRun("阶段")) +
+    '</w:tc><w:tc>' + wordParagraph(wordRun(String(i + 1))) + '</w:tc></w:tr>').join("");
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr><w:tblGrid>' +
+    '<w:gridCol w:w="2000"/><w:gridCol w:w="4000"/></w:tblGrid>' + rows + '</w:tbl>';
+  const numbering = '<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+    '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num></w:numbering>';
+  const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "metrics", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+  await importDocxToChunkedPackage(macosWordDocx(entries + list + table, { additions: { "word/numbering.xml": numbering } }), store, { documentId: "metrics" });
+  const result = await browser.page.evaluate(async ({ data, mode }) => {
+    const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "metrics", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    await s.open();
+    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false, macPointScale: true } });
+    try {
+      await e.ready; await e.canvas.measureAll(); await e.idle();
+      const root = e.canvas.stage as HTMLElement;
+      const paragraphs = [...root.querySelectorAll<HTMLElement>(".word-v3-body p")].filter(p => !p.closest("td,th"));
+      const tops = paragraphs.filter(p => p.hasAttribute("data-word-numbering")).map(p => p.getBoundingClientRect().top);
+      const leaders = paragraphs.slice(0, 3).map(p => {
+        const tab = p.querySelector<HTMLElement>("[data-word-tab]")!;
+        const range = document.createRange();
+        range.selectNodeContents(tab);
+        const baseline = range.getBoundingClientRect().bottom;
+        const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+        let page = walker.nextNode();
+        while (page && page.textContent !== "17") page = walker.nextNode();
+        if (!page) throw new Error("Missing page number after leader");
+        range.selectNodeContents(page);
+        return { offset: baseline - range.getBoundingClientRect().bottom, overflow: p.scrollWidth - p.clientWidth,
+          glyphs: tab.textContent, page: range.toString() };
+      });
+      const heights = paragraphs.slice(0, 3).map(p => {
+        const runs = [...p.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
+        return [p.getBoundingClientRect().height, Math.max(...runs.map(run => parseFloat(getComputedStyle(run).lineHeight))) * .75];
+      });
+      const segments = [...root.querySelectorAll<HTMLElement>("td[rowspan] > .sdk-word-continuation-segment")];
+      return { tops, heights, leaders, base: getComputedStyle(segments[0]!.parentElement!).backgroundColor,
+        fills: segments.map(el => getComputedStyle(el).backgroundColor) };
+    } finally { await e.dispose(); await s.dispose(); }
+  }, { data: await wordStoreData(store), mode });
+  expect(result.heights).toHaveLength(3);
+  for (const leader of result.leaders) {
+    expect(leader.page).toBe("17");
+    expect(leader.glyphs).toMatch(/^\.+$/);
+    expect(leader.offset).toBeCloseTo(0, 1);
+    expect(leader.overflow).toBe(0);
+  }
+  for (const [actual, run] of result.heights) expect(actual).toBeCloseTo(run!, 0);
+  expect(result.tops).toHaveLength(3);
+  const [a, b, c] = result.tops;
+  expect(c! - b!).toBeCloseTo(b! - a!, 0);
+  expect(result.base).toBe("rgb(36, 87, 105)");
+  expect(result.fills).toEqual(Array(3).fill("rgb(36, 87, 105)"));
+});

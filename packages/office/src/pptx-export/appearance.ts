@@ -127,7 +127,11 @@ export function objectAppearance(
     preset !== "line" &&
     !["linear", "none"].includes(css["--office-fill-kind"] ?? "") &&
     !css["--office-text-color"];
-  if (!refs.length && !defaultWhite) return { properties, style: "" };
+  // A fontRef can be the only effective theme reference on a shape.
+  const fontRole = (["major", "minor"] as const).find(role =>
+    ["ascii", "h-ansi", "east-asia", "complex-script"].every(script =>
+      own["--office-font-" + script] === "var(--office-" + role + "-" + script + ")"));
+  if (!refs.length && !defaultWhite && !fontRole) return { properties, style: "" };
   let style = "<p:style>";
   for (const kind of ["line", "fill", "effect"] as const) {
     const ref = refs.find((ref) => ref.kind === kind),
@@ -149,7 +153,7 @@ export function objectAppearance(
       ? raw
       : { ...raw, "--office-text-color": raw.color ?? css.color ?? "#000000" };
   style +=
-    '<a:fontRef idx="none">' +
+    '<a:fontRef idx="' + (fontRole ?? "none") + '">' +
     colorXml(textCss, "--office-text", textRaw) +
     "</a:fontRef></p:style>";
   return { properties, style };

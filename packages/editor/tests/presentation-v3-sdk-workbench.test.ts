@@ -139,9 +139,11 @@ it("isolates ShadowRoot instances, host styles and narrow chrome while retaining
  await e.insertImageFile(new File([png],'tiny.png',{type:'image/png'}));await e.idle();const original=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('clone');const cloned=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;await a.instance.executeCommand('undo');const undone=a.session.getSlide(e.stage.activeChunkId).objects.filter(o=>o.kind==='image').length;
  await a.instance.executeCommand('insert-table-dialog');const d=a.instance.element.querySelector('dialog'),rect=d.getBoundingClientRect(),fits=rect.left>=0&&rect.right<=390;window.flushReact(()=>d.dispatchEvent(new Event('cancel',{cancelable:true})));
- await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
+ const status=a.instance.element.querySelector('.wb-status-summary');
+ const statusFits=status.clientWidth>0 && status.scrollWidth<=status.clientWidth && getComputedStyle(status.querySelector('.wb-ppt-language')).display==='none';
+ await a.instance.dispose();await b.instance.dispose();await a.session.dispose();await b.session.dispose();return{scrollWidth:document.documentElement.scrollWidth,statusFits,isolated,styleCount,hostUnchanged,original,cloned,undone,fits,failures:[...a.failures,...b.failures]};
 })()`);
-  expect(result).toMatchObject({ scrollWidth: 390, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
+  expect(result).toMatchObject({ scrollWidth: 390, statusFits: true, isolated: true, styleCount: 1, hostUnchanged: true, original: 1, cloned: 2, undone: 1, fits: true, failures: [] });
 });
 
 it("uses the editor clipboard after keyboard copy and routes print from external notes and native text", async () => {
@@ -489,6 +491,232 @@ it("distinguishes slide and arrangement actions, maps table deletes and stacks f
   expect(harness.errors).toEqual([]);
 });
 
+it("MAC-DESKTOP-PPT exposes the native Home groups and opens layout from the slide group", async () => {
+  const page = harness.page;
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.evaluate(async () => { const w = window as any; w.current = await w.createPresentationWorkbench(); });
+  await page.locator('.doffi-wb-root[data-width="wide"]').waitFor();
+  expect(await page.locator(".wb-ribbon .ribbon-group:visible").evaluateAll(groups =>
+    groups.slice(0, 7).map(group => group.getBoundingClientRect().right),
+  )).toEqual([139, 271, 613, 906, 1075, 1278, 1335]);
+  expect(await page.locator(".wb-ppt-insert-group .ribbon-tool.large").allTextContents()).toEqual(["图片", "形状", "文本框"]);
+  const layout = page.getByRole("button", { name: "版式", exact: true });
+  await layout.click();
+  const select = page.getByRole("dialog", {name:"幻灯片版式", exact:true}).locator('select[name="layout"]');
+  await select.waitFor({ timeout: 3000 });
+  await select.press("Escape");
+  await select.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1410, height: 900 });
+  await expect.poll(() => page.locator(".wb-ribbon").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.evaluate(async () => {
+    const { instance, session } = (window as any).current;
+    await instance.dispose(); await session.dispose();
+  });
+});
+
+it("MAC-DESKTOP-PPT finds literal ranges, navigates both ways, wraps in readonly and never edits the deck", async () => {
+  const page = harness.page;
+  await page.evaluate(async () => {
+    const w = window as any;
+    const current = w.deck = await w.createPresentationWorkbench();
+    const e = current.instance.editor;
+    await e.insertTextBox("😀 Demo.x demo.x");
+    await e.addSlide();
+    await e.insertTextBox("demo.x Example");
+    await e.showSlide(0);
+    await e.idle();
+    current.before = current.session.getSlides().map((s: any) => current.session.getSlide(s.chunkId));
+  });
+  const input = page.getByLabel("幻灯片查找内容", { exact: true });
+  const status = page.locator('.wb-ppt-find [role="status"]');
+  const slide = () => page.evaluate(() => (window as any).deck.instance.editor.getState().activeSlideIndex);
+  await page.getByRole("button", { name: "查找", exact: true }).click();
+  await input.fill("demo.x");
+  await input.press("Enter");
+  await expect.poll(() => status.innerText()).toBe("1 / 3");
+  const mark = page.locator(".wb-ppt-match").first();
+  await mark.waitFor({ timeout: 3000 });
+  expect(await mark.evaluate(el => [getComputedStyle(el).position, getComputedStyle(el).pointerEvents])).toEqual(["absolute", "none"]);
+  await input.press("Shift+Enter");
+  await expect.poll(() => status.innerText()).toBe("3 / 3");
+  expect(await slide()).toBe(1);
+  await input.press("Escape");
+  expect(await page.locator(".wb-ppt-match").count()).toBe(0);
+  await page.evaluate(async () => {
+    const { instance } = (window as any).deck;
+    await instance.setMode("readonly"); instance.editor.element.focus();
+  });
+  await page.keyboard.press("Meta+f");
+  await input.fill("Demo.x");
+  await page.getByLabel("区分大小写", { exact: true }).check();
+  await page.getByRole("button", { name: "下一个匹配" }).click();
+  await expect.poll(() => status.innerText()).toBe("1 / 1");
+  expect(await slide()).toBe(0);
+  await input.fill("demo.*");
+  await input.press("Enter");
+  await expect.poll(() => status.innerText()).toBe("未找到");
+  await page.getByRole("button", { name: "关闭查找", exact: true }).click();
+  const result = await page.evaluate(async () => {
+    const { instance, session, before, failures } = (window as any).deck;
+    const unchanged = session.getSlides().every((s: any, i: number) => before[i] === session.getSlide(s.chunkId));
+    await instance.dispose(); await session.dispose();
+    return { unchanged, failures };
+  });
+  expect(result).toEqual({ unchanged: true, failures: [] });
+  expect(harness.errors).toEqual([]);
+});
+
+it("MAC-DESKTOP-PPT paints across objects in one reversible transaction and cancels sticky painting", async () => {
+  const page = harness.page;
+  await page.evaluate(async () => {
+    const w = window as any, current = w.paint = await w.createPresentationWorkbench(), e = current.instance.editor;
+    current.source = await e.insertTextBox("Source");
+    await e.formatSelection({ bold: true, fontSize: 24, color: "#843c0c" });
+    await e.setParagraphAndTextLayout({ paragraph: { textAlign: "right" } });
+    current.target = await e.insertTextBox("Target");
+    await e.setSelectionGeometry({ x: 360, y: 75 });
+    await e.formatSelection({ bold: false, fontSize: 12, color: "#222222" });
+    await e.idle();
+    e.select([current.source]);
+    await current.instance.settled();
+  });
+  const brush = page.getByRole("button", { name: "格式刷", exact: true });
+  const field = page.locator("[data-presentation-text-object]").filter({ hasText: "Target" });
+  const status = () => page.evaluate(async () => {
+    const { instance, session, target, failures } = (window as any).paint;
+    await instance.settled();
+    const e = instance.editor, state = e.getState();
+    const fmt = state.selectionTextFormat;
+    return {
+      text: session.getSlide(e.stage.activeChunkId).nodes.get(target).text,
+      x: state.selectedObjects[0]?.x, bold: fmt?.bold, color: fmt?.color,
+      size: fmt?.fontSize, align: fmt?.textAlign, failures,
+    };
+  });
+  await brush.click();
+  await expect.poll(() => brush.getAttribute("aria-pressed")).toBe("true");
+  await field.click();
+  await expect.poll(status).toMatchObject({ text: "Target", x: 360, bold: true, size: 24, color: "#843c0c", align: "right", failures: [] });
+  expect(await brush.getAttribute("aria-pressed")).toBe("false");
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect.poll(status).toMatchObject({ text: "Target", x: 360, bold: false, size: 12, color: "#222222", align: "left", failures: [] });
+  await page.getByRole("button", { name: "重做", exact: true }).click();
+  await expect.poll(status).toMatchObject({ bold: true, size: 24, align: "right", failures: [] });
+  await brush.dblclick();
+  await page.locator('.presentation-v3-stage[data-format-painter="sticky"]').waitFor({ timeout: 2000 });
+  await page.locator("[data-presentation-text-object]").filter({ hasText: "Source" }).click();
+  await expect.poll(() => brush.getAttribute("aria-pressed")).toBe("true");
+  await page.keyboard.press("Escape");
+  await expect.poll(() => brush.getAttribute("aria-pressed")).toBe("false");
+  await page.evaluate(async () => {
+    const { instance } = (window as any).paint;
+    await instance.executeCommand("format-painter");
+    await instance.setMode("readonly");
+  });
+  expect(await page.evaluate(() => (window as any).paint.instance.commands().find((command: any) => command.id === "format-painter")))
+    .toMatchObject({ active: false, enabled: false });
+  expect(await page.locator(".presentation-v3-stage[data-format-painter]").count()).toBe(0);
+  expect(await page.evaluate(async () => {
+    const { instance, session, failures } = (window as any).paint;
+    await instance.dispose(); await session.dispose();
+    return failures;
+  })).toEqual([]);
+});
+
+it("MAC-DESKTOP-PPT copies fill and stroke without moving or resizing a destination shape", async () => {
+  const page = harness.page;
+  const ids = await page.evaluate(async () => {
+    const w = window as any, current = w.paint = await w.createPresentationWorkbench(), e = current.instance.editor;
+    const first = await e.insertShape("rect");
+    await e.setSelectionStyle({ fillColor: "#887766", fillOpacity: .7, strokeWidth: 3, strokeColor: "#112233" });
+    const second = await e.insertShape("ellipse");
+    await e.setSelectionStyle({ fillColor: "#777777", fillOpacity: 1, strokeWidth: 2, strokeColor: "#555555" });
+    await e.setSelectionGeometry({ x: 380, width: 120 });
+    await e.idle();
+    e.select([first]);
+    await current.instance.settled();
+    return { first, second };
+  });
+  await page.getByRole("button", { name: "格式刷", exact: true }).click();
+  await page.locator('[data-presentation-object][data-node-id="' + ids.second + '"]').click();
+  const status = () => page.evaluate(async () => {
+    const { instance } = (window as any).paint;
+    await instance.settled();
+    return instance.editor.getState().selectedObjects[0];
+  });
+  await expect.poll(status).toMatchObject({ nodeId: ids.second, x: 380, width: 120, fillColor: "#887766", fillOpacity: .7, strokeColor: "#112233", strokeWidth: 3 });
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect.poll(status).toMatchObject({ nodeId: ids.second, x: 380, width: 120, fillColor: "#777777", fillOpacity: 1, strokeColor: "#555555", strokeWidth: 2 });
+  expect(await page.evaluate(async () => {
+    const { instance, session, failures } = (window as any).paint;
+    await instance.dispose(); await session.dispose();
+    return failures;
+  })).toEqual([]);
+});
+
+it("MAC-DESKTOP-PPT commits native text direction, validated columns, shape fill and outline through Home", async () => {
+  const page = harness.page;
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await page.evaluate(async () => {
+    const w = window as any;
+    w.tools = await w.createPresentationWorkbench();
+  });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const item = (name: string) => page.getByRole("menuitem", { name, exact: true });
+  for (const label of ["栏", "文字方向", "形状填充", "形状轮廓"]) expect(await button(label).isDisabled()).toBe(true);
+  await page.evaluate(async () => {
+    const tools = (window as any).tools;
+    tools.id = await tools.instance.editor.insertTextBox("测试文本");
+    await tools.instance.settled();
+  });
+  const values = () => page.evaluate(async () => {
+    const { instance, session, id, failures } = (window as any).tools;
+    await instance.settled();
+    const node = session.getSlide(instance.editor.stage.activeChunkId).nodes.get(id);
+    const { fillColor, strokeColor } = instance.editor.getState().selectedObjects[0];
+    return { text: node.text, layout: node.properties.object.text, fillColor, strokeColor, failures };
+  });
+  await button("栏").click();
+  await page.getByRole("menuitemcheckbox", {name: "两栏", exact: true}).click();
+  await expect.poll(values).toMatchObject({ text: "测试文本", layout: { columns: 2 }, failures: [] });
+  await button("文字方向").click();
+  await page.getByRole("menuitemcheckbox", {name: "竖排", exact: true}).click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 2, direction: "vertical" } });
+  await button("栏").click();
+  await item("更多栏…").click();
+  const dialog = page.getByRole("dialog", {name: "分栏", exact: true});
+  const count = dialog.getByLabel("栏数", { exact: true });
+  await count.fill("17");
+  await count.press("Enter");
+  expect(await dialog.isVisible()).toBe(true);
+  expect(await values()).toMatchObject({ layout: { columns: 2 } });
+  await count.fill("3");
+  await dialog.getByLabel("间距 (磅)", { exact: true }).fill("6");
+  await dialog.getByRole("button", { name: "确定" }).click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 3, columnSpacing: 6, direction: "vertical" } });
+  await button("撤销").click();
+  await expect.poll(values).toMatchObject({ layout: { columns: 2, direction: "vertical" } });
+  for (const [label, color] of [["形状填充", "#243648"], ["形状轮廓", "#abcd00"]] as const) {
+    await button(label).click();
+    const menu = page.getByRole("menu", { name: label, exact: true });
+    await menu.getByLabel("十六进制颜色", { exact: true }).fill(color);
+    await menu.getByRole("button", { name: "应用" }).click();
+  }
+  await expect.poll(values).toMatchObject({ text: "测试文本", fillColor: "#243648", strokeColor: "#abcd00", failures: [] });
+  await button("形状轮廓").click();
+  await item("无轮廓").click();
+  await expect.poll(values).toMatchObject({ fillColor: "#243648", strokeColor: null });
+  await button("撤销").click();
+  await expect.poll(values).toMatchObject({ fillColor: "#243648", strokeColor: "#abcd00" });
+  await button("形状填充").click();
+  await item("无填充").click();
+  await expect.poll(values).toMatchObject({ fillColor: null, strokeColor: "#abcd00", failures: [] });
+  await page.evaluate(async () => {
+    const { instance, session } = (window as any).tools;
+    await instance.dispose(); await session.dispose();
+  });
+});
+
 it("MAC-CHROME-PPT keeps native Home dimensions, fits the slide and exits via the show controls", async () => {
   const page=harness.page;
   await page.evaluate(async () => {
@@ -774,4 +1002,184 @@ it("keeps chart drafts isolated from remote changes, detects same-data conflicts
     }
   })()`);
   expect(result).toEqual({unrelated:true,retained:true,conflict:true,reloaded:true,refreshed:true,beforeAdvanced:0,advanced:72,saved:72,failures:[]});
+});
+
+it.each([0, 7])("keeps physical slide navigation with a displayed starting number of %i and a focusable notes prompt", async first => {
+  const fixture = new Map(readDocumentZip(new Uint8Array(await readFile(workbenchRepository + "/examples/pptx/02-theme-placeholders.pptx")), { container: "opc" }));
+  const main = "ppt/presentation.xml";
+  const xml = new TextDecoder().decode(fixture.get(main)).replace(/ firstSlideNum="[^"]*"/, "");
+  fixture.set(main, new TextEncoder().encode(xml.replace("<p:presentation ", '<p:presentation firstSlideNum="' + first + '" ')));
+  const { page } = harness;
+  await page.setViewportSize({ width: 1760, height: 1080 });
+  const result = await page.evaluate(async source => {
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI;
+    const store = new api.InMemoryChunkStore({ formatVersion: 2, documentId: "offset", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await global.presentationWorkbenchOffice.importPptxToChunkedPackage(Uint8Array.from(source), store, { documentId: "offset" });
+    const { instance: wb, session, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store });
+    try {
+      await wb.executeCommand("notes");
+      await wb.settled();
+      const rail = wb.element.querySelector(".wb-ppt-thumbnails button");
+      const value = rail.dataset.slideNumber, physical = rail.getAttribute("aria-label");
+      const prompt = wb.element.querySelector(".wb-ppt-notes-prompt");
+      prompt.click();
+      await wb.settled();
+      await new Promise(requestAnimationFrame);
+      return { value, physical, focused: document.activeElement === wb.element.querySelector(".wb-ppt-notes textarea"),
+        width: rail.querySelector("canvas").width, summary: wb.element.querySelector(".wb-status-summary").textContent, failures };
+    } finally {
+      await wb.dispose();
+      await session.dispose();
+    }
+  }, Array.from(writeDocumentZip(fixture, { container: "opc" })));
+  expect(result).toMatchObject({ value: String(first), physical: "幻灯片 1", width: 140, focused: true, failures: [] });
+  expect(result.summary).toContain("幻灯片 " + first + " / " + first + " .. ");
+});
+
+it("reorders a non-current thumbnail by dragging to the lower half, preserving slide identity and one-step undo", async () => {
+  const page = harness.page;
+  await page.evaluate(`(async()=>{
+    window.dragDeck=await window.createPresentationWorkbench();
+    const {session, instance}=dragDeck;
+    for (let i=0;i<3;i++) await session.addSlide();
+    await instance.settled();
+  })()`);
+  try {
+    const order = () => page.evaluate<string[]>("dragDeck.session.getSlides().map(s=>s.chunkId)");
+    const before = await order();
+    const item = (id: string) => page.locator('.wb-ppt-thumbnails button[data-slide-chunk-id="' + id + '"]');
+    const target = item(before[3]!);
+    await target.waitFor();
+    const bounds = (await target.boundingBox())!;
+    await item(before[1]!).dragTo(target, { targetPosition: { x: 10, y: bounds.height * .8 } });
+    await page.evaluate("dragDeck.instance.settled()");
+    expect(await order()).toEqual([before[0], before[2], before[3], before[1]]);
+    expect(await page.evaluate("dragDeck.instance.editor.stage.activeChunkId")).toBe(before[1]);
+    await page.evaluate(`(async()=>{
+      await dragDeck.instance.executeCommand("undo");await dragDeck.instance.settled();
+    })()`);
+    expect(await order()).toEqual(before);
+    await page.evaluate("dragDeck.instance.setMode('readonly')");
+    expect(await item(before[1]!).getAttribute("draggable")).toBe("false");
+    expect(await page.evaluate("dragDeck.failures")).toEqual([]);
+  } finally {
+    await page.evaluate(`(async()=>{await dragDeck.instance.dispose();await dragDeck.session.dispose()})()`);
+  }
+});
+
+it("crops and replaces a picture without changing its identity or resetting the crop, including PPTX output", async () => {
+  const page = harness.page;
+  const source = await page.evaluate<Record<string, any>>(`(async()=>{
+    window.photo=await window.createPresentationWorkbench();
+    const e=photo.instance.editor, canvas=document.createElement("canvas");
+    canvas.width=30;canvas.height=20;
+    const file=new File([await new Promise(resolve=>canvas.toBlob(resolve))],"original.png",{type:"image/png"});
+    const id=await e.insertImageFile(file);
+    await e.idle();
+    photo.instance.setTab("object-format");
+    window.pictureState=()=>{const node=e.stage.objectElement(id),img=node.querySelector("img");
+      return {id:node.dataset.nodeId,sha:img.dataset.assetSha256,width:Number(node.dataset.officeWidth),
+        right:Number(node.dataset.officeCropRight??0),sourceWidth:img.getBoundingClientRect().width/e.stage.scale}};
+    return pictureState();
+  })()`);
+  try {
+    const state = () => page.evaluate<Record<string, any>>("pictureState()");
+    const settle = () => page.evaluate("photo.instance.settled()");
+    await page.getByRole("button", { name: "裁剪", exact: true }).click();
+    const grip = (await page.locator('[data-presentation-crop="e"]').boundingBox())!;
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x - 22, grip.y + grip.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await settle();
+    const crop = await state();
+    expect(crop.id).toBe(source.id);
+    expect(crop.width).toBeLessThan(source.width);
+    expect(crop.right).toBeCloseTo(1 - crop.width / source.width, 5);
+    expect(crop.sourceWidth).toBeCloseTo(source.sourceWidth, 0);
+    await page.keyboard.press("Escape");
+    const chooser = page.waitForEvent("filechooser");
+    await page.getByRole("button", { name: "更改图片", exact: true }).click();
+    const images = new Map(readDocumentZip(await readFile(new URL("../../../examples/pptx/07-images.pptx", import.meta.url))));
+    const bytes = Buffer.from(images.get("ppt/media/sample.png")!);
+    await (await chooser).setFiles({ name: "replacement.png", mimeType: "image/png", buffer: bytes });
+    await settle();
+    const changed = await state();
+    expect(changed.sha).not.toBe(source.sha);
+    expect(changed).toMatchObject({ id: source.id, width: crop.width, right: crop.right });
+    const output = await page.evaluate<number[]>(`(async()=>{
+      await photo.session.flush();
+      return Array.from((await presentationWorkbenchOffice.exportChunkedPackageToPptx(photo.store)).bytes);
+    })()`);
+    const parts = new Map(readDocumentZip(Uint8Array.from(output), { container: "opc" }));
+    expect([...parts.values()].some(data => bytes.equals(data))).toBe(true);
+    expect(new TextDecoder().decode(parts.get("ppt/slides/slide1.xml"))).toContain('r="' + Math.round(crop.right * 100000) + '"');
+    await page.evaluate("photo.instance.executeCommand('undo')"); await settle();
+    expect(await state()).toEqual(crop);
+    await page.evaluate("photo.instance.executeCommand('undo')"); await settle();
+    expect(await state()).toEqual(source);
+    expect(await page.evaluate("photo.failures")).toEqual([]);
+  } finally {
+    await page.evaluate(`(async()=>{await photo.instance.dispose();await photo.session.dispose()})()`);
+  }
+});
+
+it("edits a slide wipe in the ribbon and updates stage behavior through undo and redo", async () => {
+  const p = harness.page;
+  await p.evaluate(async () => {
+    const w = window as any;
+    w.effects = await w.createPresentationWorkbench();
+    w.effects.instance.setTab("transitions");
+  });
+  const read = () => p.evaluate(async () => {
+    const { instance, failures } = (window as any).effects;
+    await instance.settled();
+    const stage = instance.editor.stage;
+    return { ...stage.transition, click: stage.advancesOnClick, failures };
+  });
+  try {
+    await p.getByRole("button", { name: "擦除", exact: true }).click({ timeout: 2000 });
+    expect(await read()).toMatchObject({ wipe: "r", speed: "fast", click: true, failures: [] });
+    await p.getByLabel("擦除方向").selectOption("d", { timeout: 2000 });
+    expect((await read()).wipe).toBe("d");
+    await p.getByLabel("持续时间", { exact: true }).selectOption("med", { timeout: 2000 });
+    expect((await read()).speed).toBe("med");
+    expect(await p.getByLabel("持续时间", { exact: true }).locator("option:checked").innerText()).toBe("00.75");
+    const timings = await p.evaluate(() => {
+      const { stage } = (window as any).effects.instance.editor;
+      stage.previewTransition();
+      const clip = stage.root.querySelector(".presentation-v3-outgoing")?.getAnimations()[0]?.effect;
+      return [clip?.getTiming().duration, clip?.getKeyframes().at(-1).clipPath];
+    });
+    expect(timings).toEqual([750, "inset(100% 0px 0px)"]);
+    await p.getByRole("checkbox", { name: "单击鼠标时" }).uncheck({ timeout: 2000 });
+    expect((await read()).click).toBe(false);
+    await p.getByRole("button", { name: "无", exact: true }).click();
+    expect((await read()).wipe).toBe("none");
+    await p.evaluate(async () => (window as any).effects.session.undo());
+    expect(await read()).toMatchObject({ wipe: "d", speed: "med", click: false, failures: [] });
+    await p.evaluate(async () => (window as any).effects.session.redo());
+    expect((await read()).wipe).toBe("none");
+    await p.getByRole("button",{name:"推入",exact:true}).click();
+    await p.getByLabel("推入方向").selectOption("l");
+    expect((await read()).effect).toEqual({kind:"push",dir:"l"});
+    await p.getByRole("button",{name:"分割",exact:true}).click();
+    await p.getByLabel("分割方向").selectOption("horzin");
+    expect((await read()).effect).toEqual({kind:"split",orient:"horz",dir:"in"});
+    await p.getByRole("checkbox",{name:"自动换片间隔"}).check();
+    const delay = p.getByLabel("自动换片间隔（秒）",{exact:true});
+    await delay.fill("2.35"); await delay.press("Enter");
+    expect((await read()).advanceAfterMs).toBe(2350);
+    await p.getByLabel("持续时间",{exact:true}).selectOption("custom");
+    const duration = p.getByLabel("自定义持续时间（秒）",{exact:true});
+    await duration.fill("1.25"); await duration.press("Enter");
+    expect((await read()).durationMs).toBe(1250);
+    await p.getByRole("button",{name:"淡入/淡出",exact:true}).click();
+    await p.getByLabel("过渡方式").selectOption("black");
+    expect(await read()).toMatchObject({effect:{kind:"fade",thruBlk:true},durationMs:1250,advanceAfterMs:2350,click:false,failures:[]});
+    await p.getByRole("checkbox",{name:"自动换片间隔"}).uncheck();
+    expect((await read()).advanceAfterMs).toBeUndefined();
+  } finally {
+    await p.evaluate(async () => { const { instance, session } = (window as any).effects; await instance.dispose(); await session.dispose(); });
+  }
 });

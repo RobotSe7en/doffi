@@ -32,11 +32,22 @@ export function wordGridReader(source: XmlNode, styles: DocxStyles, maxCells: nu
     return width;
   });
   const constraints: { start: number; span: number; css: string }[] = [];
+  // A fixed table can carry an unusable preferred width (the native twip
+  // value exceeds a signed short) and a stale, evenly divided tblGrid. In
+  // that case Word uses the complete first row of preferred cell widths.
+  const preferredNode = child(properties, "tblW"),
+    preferred = preferredNode ? styles.width(preferredNode, "width").width : undefined,
+    fixed = attr(child(properties, "tblLayout"), "type") === "fixed",
+    firstRow = fixed && preferred?.endsWith("pt") && parseFloat(preferred) > 32767 / 20
+      ? new Array<number>(declared.length).fill(0)
+      : undefined;
   let rowCount = 0;
   let columns = declared.length;
   const addWidth = (node: XmlNode | undefined, start: number, span: number) => {
     if (!node || !span) return;
     const css = styles.width(node, "width").width;
+    if (firstRow && rowCount === 1 && start < firstRow.length && span === 1 && css?.endsWith("pt"))
+      firstRow[start] = parseFloat(css);
     if (css && (start + span > declared.length || declared.slice(start, start + span).some(w => !w)))
       constraints.push({
         start,
@@ -68,8 +79,10 @@ export function wordGridReader(source: XmlNode, styles: DocxStyles, maxCells: nu
       );
   }
   function finish(available: number): number[] {
-    const tableWidth = child(properties, "tblW"),
-      preferred = tableWidth ? styles.width(tableWidth, "width").width : undefined;
+    if (firstRow && firstRow.length === columns && firstRow.length &&
+        firstRow.reduce((total, width) => total + width, 0) <= 32767 / 20 &&
+        firstRow.every(width => width > 0))
+      return firstRow;
     const requested =
       preferred && preferred !== "auto"
         ? resolveSourceCssLength(preferred, { font: 12, percent: available })

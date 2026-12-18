@@ -121,7 +121,10 @@ export function lineXml(
     "<" +
     tag +
     attributes({
-      w: emu(width, 0, 2147483647),
+      // Word counts an explicit pen width toward a text box's inner
+      // bounds even when its outline is invisible.
+      w: kind === "none" && css[prefix + "-width"] === undefined
+        ? undefined : emu(width, 0, 2147483647),
       cap: css[prefix + "-cap"] ?? "flat",
       cmpd: css[prefix + "-cmpd"] ?? "sng",
       algn: css[prefix + "-algn"] ?? "ctr",

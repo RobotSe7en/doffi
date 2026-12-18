@@ -1,3 +1,4 @@
+import { parseSlideTransition, projectSlideTransition } from "./schema.js";
 import { normalizeCss } from "../document/css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
@@ -84,6 +85,12 @@ export function projectSlideChunk(projection: ChunkProjectionSnapshot, styles: P
     const budget = { nodes: 0 };
     const build = (node: typeof live[number]): SlideNodeView => {
         const props = properties[node.nodeId] ?? {}, attributes = Object.fromEntries(Object.entries(props).filter(([k]) => k.startsWith("attr:")).map(([k, v]) => [k.slice(5), String(v)])), children = (byParent.get(node.nodeId) ?? []).map(build);
+        if (props.slideTransition !== undefined) {
+            if (attributes["data-office-kind"] !== "slide" || node.parentId !== null)
+                throw new DocumentError("InvalidOperation", "A transition must belong to a slide root.");
+            projectSlideTransition(attributes, parseSlideTransition(props.slideTransition));
+            attributes["data-office-transition-edited"] = "true";
+        }
         for (const key of ["x", "y", "width", "height", "rotation", "flipH", "flipV"])
             if (props[key] !== undefined)
                 attributes[`data-office-${key === "flipH" ? "flip-h" : key === "flipV" ? "flip-v" : key}`] = String(props[key]);

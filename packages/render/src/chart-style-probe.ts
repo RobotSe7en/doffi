@@ -50,10 +50,19 @@ export function createChartStyleProbe(scope: HTMLElement, source: HTMLElement, a
     return !resolved || resolved.toLowerCase() === "currentcolor" ? "currentColor" : computed.textDecorationColor;
   };
   const base = view.getComputedStyle(source), raw = own(source);
+  // DrawingML paints the outer chart frame independently of its children.
+  // CSS custom properties otherwise leak even the frame dash into an axis.
+  // The compositor also projects inherited slide paint onto the frame's
+  // inline style. The decoration-only resolver deliberately omits that layer.
+  const framePaint = new Set([...Object.keys(raw), ...source.style].filter(name =>
+    /^--office-(?:fill|line)-/.test(name) && !name.includes("-reference")));
   decorations.set(source, { line: base.textDecorationLine, style: base.textDecorationStyle, color: color(raw["text-decoration-color"], base, "currentColor") });
   paintKeys.set(source, new Set());
   function role(probe: HTMLElement, parent: HTMLElement): CSSStyleDeclaration {
     const raw = own(probe), computed = view.getComputedStyle(probe), inherited = decorations.get(parent)!;
+    if (parent === source) for (const name of framePaint) {
+      if (raw[name] === undefined) probe.style.setProperty(name, "initial");
+    }
     const decoration = { line: raw["text-decoration-line"] === undefined ? inherited.line : computed.textDecorationLine,
       style: raw["text-decoration-style"] === undefined ? inherited.style : computed.textDecorationStyle,
       color: color(raw["text-decoration-color"], computed, inherited.color) };

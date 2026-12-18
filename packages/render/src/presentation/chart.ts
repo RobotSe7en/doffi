@@ -31,7 +31,8 @@ export function renderChart(node: HTMLElement, chart: DeepReadonly<PresentationC
     }
     const styleProbe = createChartStyleProbe(styleScope, node, account, probes);
     return renderBasicChart(node, chart, data, width, height, serial, account, { formatNumber: formatChartNumber, ...(orientation ? { orientation } : {}),
-      ...(title ? { title } : {}), style: styleProbe,
+      ...(title ? { title } : {}), style: styleProbe, measureAxes: true,
+      ...(chart.nativeStyle === undefined ? { defaultAxisColor: "#000000", defaultGridColor: "#000000" } : {}),
     });
   } finally { for (const probe of probes) probe.remove(); }
 }

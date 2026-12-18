@@ -1,7 +1,7 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
 import { containsValidation, workbookRuleVersion, workbookLinkAt, workbookLinkTarget, workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
-import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookLink, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
+import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookLink, WorkbookSheet, WorkbookAutoFilter, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
 import { encodeWorkbookHTML, parseWorkbookHTML, encodeWorkbookTSVCell, parseWorkbookTSV } from "./clipboard.js";
@@ -114,7 +114,7 @@ export class WorkbookV3Editor {
     listen(this.surface.element, "pointerdown", event => {
       if (event.button !== 0 || event.target !== this.surface.interactionCanvas) return;
       const hit = this.hit(event); if (!hit) return; event.preventDefault(); this.surface.element.focus();
-      if (hit.region === "filterButton") { this.openFilter(hit.column); return; }
+      if (hit.region === "filterButton") { this.openFilter(hit); return; }
       this.cancelEdit(); const selection = this.surface.currentSelection;
       this.gesture = { hit, startX: event.clientX, startY: event.clientY, selection, pointerId: event.pointerId };
       if (hit.resize) { const index = hit.resize === "row" ? hit.row : hit.column; this.gesture.size = this.surface.axisSize(hit.resize, index) ?? (hit.resize === "row" ? this.surface.axisMetrics.defaultRowHeight : this.surface.axisMetrics.defaultColumnWidth); }
@@ -132,7 +132,7 @@ export class WorkbookV3Editor {
       const gesture = this.gesture; this.gesture = undefined; if (!gesture || gesture.pointerId !== event.pointerId) return;
       if (gesture.deferred) this.prepareClipboard();
       if (this.mode !== "edit") return;
-      if (gesture.hit.resize && gesture.size !== undefined) { const size = Math.max(0, gesture.size + (gesture.hit.resize === "row" ? event.clientY - gesture.startY : (event.clientX - gesture.startX) * (this.surface.rightToLeft ? -1 : 1)) / this.surface.zoom); run(() => this.session.setAxisSize(this.surface.sheetId, gesture.hit.resize!, gesture.hit.resize === "row" ? gesture.hit.row : gesture.hit.column, size)); }
+      if (gesture.hit.resize && gesture.size !== undefined) { const size = Math.max(0, gesture.size + (gesture.hit.resize === "row" ? event.clientY - gesture.startY : (event.clientX - gesture.startX) * (this.surface.rightToLeft ? -1 : 1)) / this.surface.screenScale); run(() => this.session.setAxisSize(this.surface.sheetId, gesture.hit.resize!, gesture.hit.resize === "row" ? gesture.hit.row : gesture.hit.column, size)); }
       else if (gesture.hit.region === "fillHandle") run(() => this.fill(gesture.selection, this.surface.currentSelection, {format:this.defaultFillFormat}));
     });
     listen(this.surface.interactionCanvas, "pointercancel", () => { this.gesture = undefined; });
@@ -327,7 +327,7 @@ export class WorkbookV3Editor {
   }
   get selection(): WorkbookCanvasSelection { return this.surface.currentSelection; }
   setMode(mode: "readonly" | "edit"): void { if (mode !== "readonly" && mode !== "edit") throw new Error("Invalid editor mode."); if (mode === "readonly") this.cancelEdit(); this.mode = mode; this.surface.selectDrawing(this.selectedDrawingId); this.showValidationPrompt(); this.surface.element.setAttribute("aria-readonly", String(mode === "readonly")); this.renderReview(); this.emit(); }
-  private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest((event.clientX - box.left) / this.surface.zoom, (event.clientY - box.top) / this.surface.zoom); }
+  private hit(event: MouseEvent): WorkbookCanvasHit | undefined { const box = this.surface.element.getBoundingClientRect(); return this.surface.hitTest((event.clientX - box.left) / this.surface.screenScale, (event.clientY - box.top) / this.surface.screenScale); }
   select(selection: WorkbookCanvasSelection, options: { readonly deferPrefetch?: boolean } = {}): void {
     const metrics = this.surface.axisMetrics;
     if (!metrics || ![selection.from, selection.to].every(at => Number.isSafeInteger(at.row) && at.row >= 0 && at.row < metrics.rowCount && Number.isSafeInteger(at.column) && at.column >= 0 && at.column < metrics.columnCount)) throw new DocumentError("InvalidOperation", "Selection lies outside the worksheet.");
@@ -604,11 +604,39 @@ export class WorkbookV3Editor {
     }
     const run = doc.createElement("input"); run.dataset.workbookRun = ""; run.setAttribute("aria-label", "撤回 Agent 任务ID"); run.placeholder = "Agent 任务ID"; run.style.width = "110px"; run.value = oldRun; this.review.append(run); button("撤回任务", () => this.revertAgentRun(run.value));
   }
-  private openFilter(column: number): void {
+  private openFilter({ column, row, tableId }: WorkbookCanvasHit): void {
+    const sheetId = this.surface.sheetId;
+    const sheet = this.session.getStyles().workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+    const metadata = sheet.metadata as unknown as WorkbookSheet;
+    const filter = tableId ? metadata.tables?.find(table => table.tableId === tableId)?.autoFilter : metadata.autoFilter;
+    if (!filter) return;
     if (this.mode !== "edit") return; this.surface.element.querySelector("[data-workbook-filter]")?.remove(); const doc = this.element.ownerDocument, popup = doc.createElement("div"); popup.dataset.workbookFilter = ""; popup.style.cssText = "position:absolute;right:18px;top:28px;z-index:5;background:white;border:1px solid #bbc4cf;padding:8px;display:flex;gap:4px";
     const input = doc.createElement("input"); input.setAttribute("aria-label", "筛选值"); const button = (label: string, action: () => Promise<unknown>): void => { const element = doc.createElement("button"); element.textContent = label; element.onclick = () => { void action().then(() => popup.remove()).catch(error => this.options.onError?.(error)); }; popup.append(element); };
-    popup.append(input); button("筛选", () => this.session.filterRows(this.surface.sheetId, column, { operator: "eq", value: cellInput(input.value).value })); button("清除", () => this.session.clearFilter(this.surface.sheetId));
-    for (const [label, descending] of [["升序", false], ["降序", true]] as const) button(label, async () => { const sheet = this.session.getStyles().workbook.sheets.find(sheet => sheet.sheetId === this.surface.sheetId)!, metadata = sheet.metadata as unknown as { autoFilter?: { range: WorkbookCanvasSelection } }, range = metadata?.autoFilter?.range ?? ordered(this.selection); await this.session.sortRange({ sheetId: sheet.sheetId, ...range, from: { ...range.from, row: metadata?.autoFilter ? range.from.row + 1 : range.from.row } }, column, descending); });
+    const revision = this.session.previewRevision;
+    const ensureCurrent = () => {
+      if (this.surface.sheetId !== sheetId || this.session.previewRevision !== revision)
+        throw new DocumentError("RevisionConflict", "数据区域已更改，请重新打开筛选。");
+    };
+    const apply = async (clear: boolean) => {
+      ensureCurrent();
+      const columns: WorkbookAutoFilter["columns"] = filter.columns.filter(item => item.column !== column);
+      if (!clear) columns.push({ column, hiddenButton: false, showButton: true,
+        criterion: { kind: "values", values: input.value ? [input.value] : [], dates: [], blank: !input.value } });
+      columns.sort((a, b) => a.column - b.column);
+      await this.session.applyFilter(sheetId, { ...filter, columns }, tableId);
+    };
+    const cell = this.surface.cellRect(row, column);
+    if (cell) {
+      popup.style.right = "auto";
+      popup.style.left = Math.max(0, Math.min(cell.x, this.surface.element.clientWidth - 370)) + "px";
+      popup.style.top = Math.max(0, Math.min(cell.y + cell.height, this.surface.element.clientHeight - 64)) + "px";
+    }
+    popup.append(input); button("筛选", () => apply(false)); button("清除", () => apply(true));
+    for (const [label, descending] of [["升序", false], ["降序", true]] as const) button(label, async () => {
+      ensureCurrent();
+      const { from, to } = filter.range;
+      await this.session.sortRange({ sheetId, from: { ...from, row: from.row + 1 }, to }, column, descending);
+    });
     button("关闭", async () => {}); this.surface.element.append(popup); input.focus();
   }
   async settled(): Promise<void> { await this.ready; await this.queue; while (this.inputCommits.size) await Promise.all([...this.inputCommits]); await this.surface.settled(); }

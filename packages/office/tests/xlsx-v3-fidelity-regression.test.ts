@@ -18,6 +18,39 @@ async function twice(bytes: Uint8Array, check: (bytes: Uint8Array, s: WorkbookKe
 const metadata = (s: WorkbookKernelSession) => s.getStyles().workbook.nativeMetadata as unknown as WorkbookMetadata;
 
 describe("Workbook v3 native fidelity, edited source and double reopen", () => {
+  it.each([false, true])("reads ISO date cells and Excel differential styles with date1904=%s", async mac => {
+    const files = unzipSync(source("06-rules-validation"));
+    const book = "xl/workbook.xml", styles = "xl/styles.xml", sheet = "xl/worksheets/sheet1.xml";
+    const revision = 'xmlns:xr="http://schemas.microsoft.com/office/spreadsheetml/2014/revision" xr:uid="{D64711D4-6EF8-4580-A7DD-B7D08E14BA6F}"';
+    files[book] = strToU8(text(files, book).replace('date1904="0"', 'date1904="' + Number(mac) + '"')
+      .replace('calcMode="auto"', 'calcMode="autoNoTable" iterate="1" iterateCount="100" iterateDelta="0.001"'));
+    files[styles] = strToU8(text(files, styles).replace('builtinId="0"', revision)
+      .replace('patternType="solid"><fgColor rgb="FFFFC7CE"', '><bgColor rgb="FFFFC7CE"'));
+    const raw = text(files, sheet).replace('<dataValidation type=', '<dataValidation ' + revision + ' type=');
+    const date = mac ? "1904-01-01" : "1900-02-29";
+    const dated = (iso: string) => strToU8(raw.replace('<c r="A2"><v>10</v>', '<c r="A2" t="d"><v>' + iso + '</v>'));
+    files[sheet] = dated(date + "T12:00:00Z");
+    await twice(zipSync(files), async (bytes, s) => {
+      const id = s.getStyles().workbook.sheets[0]!.sheetId, output = unzipSync(bytes);
+      expect((await s.getCell(id, 1, 0)).value).toBe(mac ? 0.5 : 60.5);
+      expect((await s.getCell(id, 1, 1)).value).toBe(mac ? 1 : 121);
+      expect(text(output, book)).toContain('calcMode="autoNoTable"');
+      expect(text(output, book)).toContain('iterate="1"');
+      expect(output[styles]).toEqual(files[styles]);
+      expect(text(output, sheet)).toContain("D64711D4");
+    }, async s => {
+      const id = s.getStyles().workbook.sheets[0]!.sheetId;
+      expect(s.getStyles().workbook.iterationEnabled).toBe(true);
+      await s.setCell(id, 1, 1, { value: null, formula: "=A2*2" });
+      await s.setCell(id, 1, 1, { value: null, formula: "=B2+1" });
+      expect((await s.getCell(id, 1, 1)).value).toBeNull();
+      await expect(s.recalculate()).rejects.toThrow(/circular/);
+      await s.undo();
+      expect((await s.getCell(id, 1, 1)).formula).toBe("=A2*2");
+    });
+    files[sheet] = dated("2025-02-29");
+    await expect(open(zipSync(files))).rejects.toThrow(/calendar day/);
+  });
   it.each(["11-print-layout", "14-preserved-formulas", "15-ten-thousand-rows", "16-sparse-far-cell"])("covers the independent source missing from the original roundtrip matrix: %s", async name => {
     const bytes = source(name), original = unzipSync(bytes), before = await open(bytes), sheets = before.getStyles().workbook.sheets; await before.dispose();
     await twice(bytes, (output, s) => { expect(s.getStyles().workbook.sheets.map(v => [v.name, v.rowCount, v.columnCount])).toEqual(sheets.map(v => [v.name, Math.max(v.rowCount, 5), Math.max(v.columnCount, 21)])); const parts = unzipSync(output); for (const [path, value] of Object.entries(original)) if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(path) && path !== "xl/workbook.xml") expect(parts[path], path).toEqual(value); if (name === "15-ten-thousand-rows") expect(s.getStyles().workbook.sheets[0]!.rowCount).toBeGreaterThanOrEqual(10000); if (name === "16-sparse-far-cell") expect(s.getStyles().workbook.sheets[0]!.rowCount).toBeGreaterThan(10000); });

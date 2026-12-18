@@ -33,6 +33,7 @@ export interface RibbonToolProps {
   readonly target?: WorkbenchCommandTarget | null;
   readonly commandId: string;
   readonly label?: string;
+  readonly ariaLabel?: string;
   readonly command?: WorkbenchCommandState;
   readonly icon?: OfficeIconName;
   readonly glyph?: ReactNode;
@@ -62,7 +63,7 @@ export function RibbonTool(props: RibbonToolProps): ReactElement {
       }
       data-command-id={props.commandId}
       data-icon={icon}
-      aria-label={label}
+      aria-label={props.ariaLabel ?? label}
       title={command?.reason ?? label}
       aria-pressed={props.active ?? command?.active}
       disabled={props.disabled ?? (command ? !command.enabled : !props.onClick)}

@@ -8,7 +8,7 @@ import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
 import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction, paintWordV3FieldResult } from "./field-eval.js";
 import { tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { pageLabel } from "../page-label.js";
-import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
+import { instantiateWordDomData, createWordChunkDom, wordDomData, applyWordChunkAncestry } from "./chunk-dom.js";
 import type { WordDomData } from "./chunk-dom.js";
 import type { WordPageBand } from "./layout-index.js";
 import { wordPx } from "./layout-index.js";
@@ -18,14 +18,62 @@ import type { OffscreenMeasurePool, WordMeasuredChunk, WordPageFragment } from "
 // Layout-only spaces and word joiners must never contribute to source UTF-16
 // offsets, native selection/IME reconciliation, clipboard or printed text.
 // Native Word paragraphs without explicit widow control can leave a lone
-// line at a physical page boundary. Inherit from the imported main story so
-// explicit paragraph styles retain priority over this browser default.
+// line at a physical page boundary under single spacing. Multiple and
+// exact main-story paragraphs keep two lines. The zero-specificity selector
+// gives authored widow control priority over the fallback.
 export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shadow:inset 2px 0 #ba292e}
 .word-v3-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
 .word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
-.word-main{widows:1;orphans:1}
+.word-v3-page{color:#000}
+.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"]{
+  --sdk-word-merge-base:var(--sdk-word-merge-fill)
+}
+.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"] > .sdk-word-continuation-segment{
+  background-color:var(--sdk-word-merge-fill)!important
+}
+.sdk-page-story [data-word-content-control]:not(:focus-within):not(:hover){outline:none!important}
+@media print{.sdk-page-story [data-word-content-control]{outline:none!important}}
+/* The Mac editing window rasterizes heavier edges than Word's PDF output.
+   Limit optical compensation and pixel snapping to the live canvas. */
+@media screen and (max-resolution:1.499dppx){
+  .word-v3-stage[data-word-mac-screen] .word-v3-page{
+    --sdk-word-edge-delta:clamp(-0.45px, (var(--sdk-word-pixel,1) - 1) * 1px, 1.75px);
+    --sdk-word-mac-stroke:calc(0.53px + max(0px,0.61px - 0.043em) + 0.96 * var(--sdk-word-edge-delta));
+    --sdk-word-mac-cjk-stroke:calc(0.45px + max(0px,0.61px - 0.043em) + 0.85 * var(--sdk-word-edge-delta));
+    --sdk-word-mac-edge:0.18px;
+    --sdk-word-light-stroke:0.03em;
+    --sdk-word-light-smoothing:antialiased;
+    --sdk-word-mac-display-stroke:0.31px;
+    --sdk-word-mac-symbol-stroke:0.6px;
+    --sdk-word-mac-rule:1;
+    --sdk-word-mac-smoothing:auto
+  }
+  /* Use grayscale coverage for CJK and repeated tab glyphs. A real CJK
+     bold face supplies its own edges. Synthetic weights keep their stroke. */
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-script="eastAsia"],
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-tab]{
+    -webkit-font-smoothing:antialiased
+  }
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-sdk-word-script-view][data-word-script="eastAsia"]{
+    --sdk-word-mac-edge:0px;
+    --sdk-word-mac-smoothing:antialiased
+  }
+  .word-v3-stage[data-word-mac-screen][data-word-scaled-down] [data-sdk-word-hairline]{
+    stroke-width:calc(0.75px * var(--sdk-word-pixel));
+    shape-rendering:crispEdges
+  }
+}
+@media screen and (min-resolution:1.5dppx){
+  .word-v3-stage .word-v3-page{--sdk-word-hidpi-stroke:min(0.041em,max(0.025em,0.021em + 0.23px,min(0.044em,0.54px)))}
+}
+.word-main{widows:1;orphans:1;font-kerning:none}
+.word-main td,.word-main th{overflow-wrap:anywhere}
+.word-v3-page .word-v3-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
+.word-v3-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not([data-sdk-word-graphic-run]){position:relative;top:var(--sdk-word-ink-shift)}
+
+:where(.word-main section > p[data-sdk-word-exact-line],.word-main section > p[data-word-line-rule="auto"][data-sdk-word-auto-line-multiple]:not([data-sdk-word-auto-line-multiple="1"])){widows:2;orphans:2}
 [data-sdk-word-autospace]::before{content:" "}span.sdk-word-kinsoku-boundary[aria-hidden="true"]::before{content:"\\2060"}
-[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.word-v3-stage{position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.sdk-line-numbers{position:absolute;left:0;top:0;pointer-events:none;font-size:10pt;line-height:1;color:#555;z-index:3}.sdk-line-number{position:absolute;right:0;text-align:right}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}
+[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.word-v3-stage{overflow-wrap:normal;position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.sdk-line-numbers{position:absolute;left:0;top:0;pointer-events:none;font-size:10pt;line-height:1;color:#555;z-index:3}.sdk-line-number{position:absolute;right:0;text-align:right}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}
 [data-sdk-word-hidden="true"]{display:none}:host([data-doffi-show-marks]) [data-sdk-word-hidden="true"]{display:inline;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:#666}
 [data-word-layout-mode="continuous"] .word-v3-page,[data-word-layout-mode="draft"] .word-v3-page{box-shadow:none;background:white}[data-word-layout-mode="draft"] .sdk-auxiliary,[data-word-layout-mode="draft"] .sdk-page-story{display:none!important}
 [data-word-draft-break]::before{content:"···分页符···";color:#777;font:11px sans-serif}[data-word-draft-break="column"]::before{content:"···分栏符···"}`;
@@ -64,7 +112,31 @@ export class WordPagePainter {
           if ((fragment.layer ?? "body") !== layer) continue;
           const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
           wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
-          wrapper.append(instantiateWordDomData(document, fragment.data)); flow.append(wrapper);
+          wrapper.append(instantiateWordDomData(document, fragment.data));
+          if (layer !== "body" && wrapper.firstElementChild?.matches('[data-sdk-word-height="0"],[data-sdk-word-width="0"]')) {
+            // Preserve fractional anchors for print. Mac Word centers a
+            // one-pixel rule on the nearest pixel in its editing window.
+            const svg = wrapper.firstElementChild.querySelector("svg");
+            if (svg) {
+              const x = fragment.leftPx - Math.round(fragment.leftPx);
+              const y = fragment.topPx - Math.round(fragment.topPx);
+              svg.style.left = -x + "px";
+              svg.style.top = -y + "px";
+              svg.style.transform = `translate(${x}px,${y}px)`;
+              // Keep the SVG viewport, selection and print coordinates fixed.
+              // Only the painted 0.75 pt path moves. Its local units are pt.
+              const object = wrapper.firstElementChild;
+              const rule = svg.querySelector<SVGPathElement>('path[stroke-width="0.75"]');
+              if (rule) {
+                rule.setAttribute("data-sdk-word-hairline", "");
+                const center = (offset: number): number => ((offset < 0 ? -0.5 : 0.5) - offset) * 0.75;
+                const dx = object.getAttribute("data-sdk-word-width") === "0" ? center(x) : 0;
+                const dy = object.getAttribute("data-sdk-word-height") === "0" ? center(y) : 0;
+                rule.style.transform = `translate(calc(${dx}px * var(--sdk-word-mac-rule,0)),calc(${dy}px * var(--sdk-word-mac-rule,0)))`;
+              }
+            }
+          }
+          flow.append(wrapper);
         }
       }
     }
@@ -142,6 +214,12 @@ export class WordPagePainter {
     behind.className = "word-v3-behind"; front.className = "word-v3-front";
     page.append(behind, body, front);
     this.paintFragments(band, { body, behind, front });
+    // Native table edges may extend into the side margins. The page still
+    // clips the paper edges, and the text area still clips vertically.
+    if (body.querySelector("table")) {
+      body.style.overflow = "visible";
+      body.style.clipPath = `inset(0 ${-wordPx(band.setup.margins.right)}px 0 ${-wordPx(band.setup.margins.left)}px)`;
+    }
     if (!this.index.draft) await this.stories(page, band);
     await this.fields(page, band);
     const metadata = this.session.getStyles().word.metadata, section = metadata.sections[band.sectionIndex]!;
@@ -296,17 +374,43 @@ export class WordPagePainter {
     }
     return { styles, section, stories, marks, signature: values };
   }
+  // Measure a repeating story with the body font, script and paragraph
+  // pipeline once. Page-specific fields are evaluated on the copies below.
+  private readonly storyLayouts = new WeakMap<WordNodeView, {
+    view: WordChunkView; styles: WordStyles; width: number; sectionIndex: number; blocks: WordDomData[];
+  }>();
+  private async storyLayout(view: WordChunkView, descriptor: WordChunkDescriptor, blocks: readonly WordNodeView[], styles: WordStyles, band: WordPageBand): Promise<WordDomData[]> {
+    const first = blocks[0];
+    if (!first) return [];
+    const width = wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right);
+    const cached = this.storyLayouts.get(first);
+    if (cached?.view === view && cached.styles === styles && cached.width === width && cached.sectionIndex === band.sectionIndex) return cached.blocks;
+    // The pool clears its children after each body slice. A sibling keeps
+    // this measurement connected while its own fonts are loading.
+    const host = this.pool.element.cloneNode(false) as HTMLElement;
+    host.removeAttribute("data-word-measure-pool");
+    this.pool.element.after(host);
+    try {
+      const dom = await createWordChunkDom(host.ownerDocument, host, view, styles, { ...descriptor, sectionIndex: band.sectionIndex }, {
+        blocks, flowWidthPx: width, sharedThemeStyle: this.pool.theme, limits: this.pool.limits, ...(this.fonts ? { fonts: this.fonts } : {}),
+      });
+      try {
+        const data = [...dom.flow.children].filter(node => !node.classList.contains("sdk-story-label")).map(wordDomData);
+        this.storyLayouts.set(first, { view, styles, width, sectionIndex: band.sectionIndex, blocks: data });
+        return data;
+      } finally { dom.dispose(); }
+    } finally { host.remove(); }
+  }
   private async stories(page: HTMLElement, band: WordPageBand, prepared?: Awaited<ReturnType<WordPagePainter["storySnapshot"]>>): Promise<void> {
     const { styles, section, stories, marks, signature } = prepared ?? await this.storySnapshot(band);
     if (!stories.length) { this.storySignatures.set(page, signature); return; }
-    const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
     for (const { kind, id, parts } of stories) {
       const root = page.ownerDocument.createElement("div"); root.className = "sdk-page-story"; root.dataset.officeStory = kind;
       root.style.cssText = `left:${wordPx(band.setup.margins.left)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;${kind === "header" ? "top" : "bottom"}:${wordPx((kind === "header" ? section.headerDistance : section.footerDistance) ?? 36)}px`;
       for (const { view, descriptor, blocks } of parts) {
         const { chunk, flow } = createWordV3ChunkLayer(page.ownerDocument, view.chunkId, "body", view, descriptor, styles);
         chunk.dataset.wordStoryId = id;
-        for (const block of blocks) flow.append(instantiateWordNode(page.ownerDocument, block, assets));
+        for (const data of await this.storyLayout(view, descriptor, blocks, styles, band)) flow.append(instantiateWordDomData(page.ownerDocument, data));
         root.append(chunk);
       }
       if(marks.size && kind==="header") for(const node of root.querySelectorAll<HTMLElement>("[data-word-drawing]")) {

@@ -4,7 +4,7 @@ import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
 import type { ChunkProjectionSnapshot, KernelChunkSnapshot, KernelOpPayload, OpEnvelope } from "../kernel/types.js";
 import { definitionPrefix, parseDefinition } from "./definitions.js";
-import { presentationPositionValid, validatePresentationSharedData } from "./schema.js";
+import { parseSlideTransition, presentationPositionValid, validatePresentationSharedData } from "./schema.js";
 import { projectSlideChunk, slideChunkAssetReferences, slideMarkStyle } from "./slide-projection.js";
 import type { PresentationStyles, SlideChunkDescriptor } from "./types.js";
 
@@ -40,6 +40,7 @@ export function validateSlidePayload(p: KernelOpPayload, rootNodeId?: string): v
             !validDataSet(value.data))
             fail("Invalid remote chart data.");
     }
+    if (p.kind === "map-set" && p.key === "slideTransition") parseSlideTransition(p.value);
     if (p.kind === "map-set" && p.key === "slidePosition" && !presentationPositionValid(p.value))
         fail("Invalid remote slide order.");
     if (p.kind === "map-set" && p.key === "record:dataSets" && (!Array.isArray(p.value) || !p.value.every(validDataSet)))

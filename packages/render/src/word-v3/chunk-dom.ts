@@ -1,3 +1,4 @@
+import { includeMacWordFaces } from "../word-mac-fonts.js";
 import { noteDirectory } from "./note-directory.js";
 import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "@doffi/core";
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, WordMetadataSchema } from "@doffi/core";
@@ -37,7 +38,7 @@ import { composeWordParagraphMarks } from "../word-paragraph-marks.js";
 import { composeWordLanguages } from "../word-languages.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../word-font-probe.js";
 import { FontProbeCache } from "../font-probe-cache.js";
-import { collectDocumentFontNames, hasUnloadedWordWebFonts, loadWordWebFonts, resolvePreviewFontsInScope } from "../fonts.js";
+import { collectDocumentFontNames, hasUnloadedWordWebFonts, previewFontAvailable, loadWordWebFonts, resolvePreviewFontsInScope } from "../fonts.js";
 import type { HostedWordFonts, WordWebFont } from "../fonts.js";
 import type { RenderLimits } from "../contracts.js";
 
@@ -354,6 +355,14 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
       if (projection && projection.nodeId !== node.nodeId && run.from === projection.from) span.dataset.nodeId = projection.nodeId;
       runMarks(span, run);
       if (run.embed?.kind === "paragraph-mark") {
+        // A formatted empty paragraph has only a noneditable native mark.
+        // Its caret still needs a zero-width source before the mark so a
+        // click in an empty cell cannot target the previous selection.
+        if (run.from === 0) {
+          span.dataset.wordTo = span.dataset.wordFrom;
+          span.append(document.createTextNode(""));
+          element.append(span);
+        }
         const marker = sourceNode(document, run.embed.source, assets) as HTMLElement;
         for (const [key, value] of wordMarkCssEntries(run.marks, run.sourceMarks, run.text, run.path)) marker.style.setProperty(key, value);
         element.append(marker); path = run.path; continue;
@@ -594,8 +603,10 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
       requested = fontState?.requests.get(fontKey);
       if (!requested) {
         const requestedCss: string[] = [];
+        let bold = false;
         for (const element of fontElements.filter(e => e.matches("p,h1,h2,h3,h4,h5,h6,td,th,[data-word-run],[data-word-source-node]"))) {
           const css = document.defaultView!.getComputedStyle(element), text = element.textContent ?? "";
+          bold ||= Number(css.fontWeight) >= 600 || css.getPropertyValue("--word-bold-cs").trim() === "1";
           requestedCss.push("font-family:" + css.fontFamily);
           for (const role of ["ascii", "hAnsi", "eastAsia", "cs"]) {
             if (role === "eastAsia" && !/[\u2e80-\uffef]|\p{Script_Extensions=Han}/u.test(text) || role === "cs" && !/[\u0590-\u08ff]/.test(text)) continue;
@@ -603,7 +614,10 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
             if (value) requestedCss.push("--word-font-" + role + ":" + value);
           }
         }
-        requested = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
+        const names = collectDocumentFontNames({ html: "", styles: [{ css: requestedCss.join(";") }], metadata: bridge.metadata });
+        if (bold) includeMacWordFaces(names, options.fonts, document.defaultView!, family =>
+          previewFontAvailable(family, () => probes!.canvas(() => document.createElement("canvas").getContext("2d")!), probes));
+        requested = names;
         if (fontState) { if (fontState.requests.size >= 512) fontState.requests.clear(); fontState.requests.set(fontKey, requested); }
       }
     }
@@ -657,7 +671,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     }
     const hasHiddenText = composeWordRunDecorations(scoped, bridge.model, limits); await checkpoint();
     composeWordContextualSpacing(scoped, bridge.model); await checkpoint();
-    const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted); await checkpoint();
+    const textFonts = resolvePreviewFontsInScope(scoped, scope, "[data-node-id],[data-sdk-word-script-view]", probes, hosted, limits.maxNodes); await checkpoint();
     // Long paragraphs can contain a million characters in a few spans.
     // Raise the text work allowance without increasing the mounted node cap.
     composeWordTypography(scoped, bridge.model, limits, flow, limits.maxNodes * 160); await checkpoint();

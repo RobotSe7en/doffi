@@ -37,7 +37,7 @@ export const workbookWorkbenchStyles: string = `
   min-width: 0;
 }
 .doffi-wb-root .wb-book-formula .wb-book-name {
-  width: 114px;
+  width: 84px;
   flex: none;
   border: 0;
   border-right: 1px solid #ddd;
@@ -322,5 +322,25 @@ export const workbookWorkbenchStyles: string = `
   flex-direction: row;
   gap: 4px;
 }
+.doffi-wb-root .wb-cell-style-gallery {display:none}
+.doffi-wb-root[data-kind="workbook"][data-width="wide"] .workbook-styles-group {
+  width: auto;
+}
+.doffi-wb-root[data-kind="workbook"][data-width="wide"] .wb-cell-style-gallery {
+  display:grid;
+  grid-template-columns: repeat(5, 82px);
+  grid-template-rows: repeat(2, 21px);
+  gap:4px 2px;
+  padding:4px;
+  border:1px solid #d0d0d0;
+  border-radius:3px;
+  align-self:center;
+}
+.doffi-wb-root .wb-cell-style-gallery button {
+  min-width:0; min-height:0; padding:0 4px; border:1px solid transparent;
+  border-radius:1px; text-align:left; font-size:12px; overflow:hidden; text-overflow:ellipsis;
+}
+.doffi-wb-root .wb-cell-style-gallery button:nth-child(5) {grid-column:1}
+.doffi-wb-root .wb-cell-style-gallery button:is(:hover,[aria-pressed="true"]) {border-color:#217346}
 .doffi-wb-root .wb-book-fx {font:italic 20px Georgia,serif;color:#bbc0c2;flex:none;width:28px;text-align:center}
 `;

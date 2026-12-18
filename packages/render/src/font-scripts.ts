@@ -20,3 +20,10 @@ export function officeFontSegments(text: string, initial: OfficeFontRole = "asci
   }
   return Object.freeze(segments.map(segment => Object.freeze(segment)));
 }
+
+// System fonts are not listed by FontFaceSet. Office's single-weight CJK
+// families use an outline. A registered family always takes precedence.
+const singleWeightCjk = new Set(["simsun", "宋体", "nsimsun", "新宋体", "simhei", "黑体", "fangsong", "仿宋", "kaiti", "楷体", "simkai"]);
+export function singleWeightCjkFamily(name: string): boolean {
+  return singleWeightCjk.has(name.toLowerCase());
+}

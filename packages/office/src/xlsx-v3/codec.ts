@@ -24,7 +24,7 @@ import { XlsxStyles } from "../xlsx/styles.js";
 import { scanWorksheet, type DenseRowReader } from "../xlsx/scan.js";
 import { cellFormulaSinglePass, cellFormula } from "../xlsx/cell.js";
 import { readSheet, rowDimension } from "../xlsx/sheet.js";
-import { value, spreadsheetText, integer } from "../xlsx/values.js";
+import { value, spreadsheetDate, spreadsheetText, integer } from "../xlsx/values.js";
 import { xlsxLimits } from "../xlsx/options.js";
 import type { XlsxReadOptions } from "../xlsx/options.js";
 import { ImportControl } from "../import-control.js";
@@ -127,7 +127,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
             declaredReferences = integer(stringRoot, "count");
     }
     const sheetPlans: StreamingSheet[] = native.sheets.map(s => ({ sheetId: s.sheetId, name: s.name, rowCount: 1048576, columnCount: 16384, tileIds: [], nativePart: s.part }));
-    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue };
+    const shared: WorkbookV3SharedData = { sheets: sheetPlans, strings: [""], styles: styles.cellFormats.map((format, index) => ({ nativeStyleIndex: index, ...format }) as unknown as KernelValue), dateSystem: native.dateSystem, ...(native.iterationEnabled ? { iterationEnabled: true } : {}), ...properties.locale ? { locale: properties.locale } : {}, definedNames: native.names as unknown as KernelValue };
     const engine = new ColumnarWorkbookStore(shared), formulaIndex = new Map<string, {
         sheetId: string;
         row: number;
@@ -199,6 +199,8 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookV3Pack
                 v = rawValue;
                 error = true;
             }
+            else if (kind === "d")
+                v = spreadsheetDate(rawValue, node, native.dateSystem);
             else if (kind === "n") {
                 if (raw && rawValue.trim()) {
                     v = Number(rawValue);

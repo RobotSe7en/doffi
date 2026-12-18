@@ -942,12 +942,12 @@ export const workbenchChromeStyles: string = /* css */ `
 
 .doffi-wb-root[data-kind="document"] .font-group {
   width: 375px;
-  padding-inline: 13px;
+  padding-inline: 10px;
 }
 
 .doffi-wb-root[data-kind="document"] .paragraph-group {
   width: 338px;
-  padding-inline: 13px;
+  padding-inline: 10px;
 }
 
 .doffi-wb-root[data-kind="document"]
@@ -1337,6 +1337,146 @@ export const workbenchChromeStyles: string = /* css */ `
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+
+/* The native title, tab strip and ribbon share an edge. The browser
+   host keeps the window controls, leaving room here for the doffi mark. */
+.doffi-wb-root:not([data-kind="workbook"]) .wb-tabs {
+  margin-top: -2px;
+  padding-inline: 20px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-tabs > button {
+  padding-bottom: 9px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-tabs > button[aria-selected="true"]:after {
+  bottom: 4px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-ribbon {
+  margin-inline: 8px;
+  border-radius: 16px;
+}
+.doffi-wb-root .wb-brand {
+  color: var(--wb-accent);
+  font: 700 19px/1 -apple-system, sans-serif;
+  letter-spacing: -.7px;
+  width: 78px;
+  flex: none;
+  padding-inline-start: 4px;
+}
+.doffi-wb-root .wb-title-suffix {
+  white-space: nowrap;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-titlebar {
+  padding-inline-end: 4px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-qat {
+  gap: 0;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-autosave {
+  gap: 6px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-autosave button {
+  width: 36px;
+  height: 18px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-qat [data-command-id="undo"] {
+  margin-right: 12px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-header-actions {
+  gap: 8px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-header-actions > button {
+  height: 26px;
+  min-width: 26px;
+}
+.doffi-wb-root[data-kind="document"] .wb-titlebar .wb-mode,
+.doffi-wb-root:not([data-kind="workbook"]) .wb-titlebar .wb-open {
+  width: 82px;
+  padding: 3px 5px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-title-heading {
+  max-width: calc(100% - 804px);
+}
+.doffi-wb-root:not([data-kind="workbook"]):is([data-width="narrow"], [data-width="mobile"], [data-width="small"]) .wb-title-heading {
+  position: static;
+  transform: none;
+  flex: 1;
+  max-width: none;
+}
+.doffi-wb-root:is([data-width="narrow"], [data-width="mobile"], [data-width="small"]) .wb-title-suffix,
+.doffi-wb-root:is([data-width="narrow"], [data-width="mobile"], [data-width="small"]) .wb-brand {
+  display: none;
+}
+.doffi-wb-root:not([data-kind="workbook"]):is([data-width="mobile"], [data-width="small"]) .wb-autosave {
+  display: none;
+}
+.doffi-wb-root:not([data-kind="workbook"]):is([data-width="mobile"], [data-width="small"]) .wb-titlebar {
+  gap: 3px;
+  padding-inline: 5px;
+}
+.doffi-wb-root:not([data-kind="workbook"]):is([data-width="mobile"], [data-width="small"]) .wb-header-actions {
+  gap: 2px;
+}
+.doffi-wb-root:not([data-kind="workbook"]):is([data-width="mobile"], [data-width="small"]) .wb-titlebar .wb-open {
+  width: 28px;
+  font-size: 0;
+  padding: 3px;
+}
+.doffi-wb-root:not([data-kind="workbook"])[data-width="small"] .wb-titlebar .wb-mode {
+  width: 28px;
+  font-size: 0;
+  gap: 0;
+}
+.doffi-wb-root:not([data-kind="workbook"])[data-width="small"] .wb-qat > button {
+  width: 21px;
+  min-width: 21px;
+}
+.doffi-wb-root:not([data-kind="workbook"])[data-width="small"] .wb-qat [data-command-id="undo"] {
+  margin-right: 0;
+}
+.doffi-wb-root .wb-ribbon-scroll {
+  position: absolute;
+  top: 74px;
+  right: 7px;
+  width: 18px;
+  height: 66px;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid #d9d9d9;
+  border-radius: 0 12px 12px 0;
+  background: #fafafa;
+}
+.doffi-wb-root .wb-ribbon-scroll[data-direction="-1"] {
+  right: auto;
+  left: 7px;
+  transform: rotate(180deg);
+}
+.doffi-wb-root:not([data-kind="workbook"]) .wb-status {
+  height: 28px;
+  min-height: 28px;
+}
+.doffi-wb-root[data-kind="document"] .clipboard-group {
+  width: 84px;
+}
+.doffi-wb-root[data-kind="document"][data-compact="true"] .font-group {
+  width: 373px;
+}
+.doffi-wb-root[data-kind="document"][data-compact="true"] .paragraph-group {
+  width: 335px;
+}
+.doffi-wb-root[data-kind="document"] .font-group > .ribbon-group-content,
+.doffi-wb-root[data-kind="document"] .paragraph-group > .ribbon-group-content {
+  gap: 10px;
+}
+.doffi-wb-root[data-kind="document"] .font-group .ribbon-font-selects {
+  justify-content: flex-start;
+  gap: 6px;
+}
+.doffi-wb-root:not([data-kind="workbook"]) :is(.font-group, .paragraph-group) .ribbon-icon-row:not(.ribbon-font-selects) {
+  padding-right: 8px;
+}
+.doffi-wb-root[data-kind="document"] .font-group .font-size-field {
+  margin-left: -5px;
 }
 
 .doffi-wb-root .wb-ribbon [role="tabpanel"] {
@@ -1768,10 +1908,10 @@ export const workbenchChromeStyles: string = /* css */ `
 }
 
 .doffi-wb-root[data-compact="true"] .styles-group {
-  width: 55px;
-  min-width: 55px;
-  flex: 0 0 55px;
-  padding-inline: 5px;
+  width: 43px;
+  min-width: 43px;
+  flex: 0 0 43px;
+  padding-inline: 0;
 }
 
 .doffi-wb-root[data-compact="true"] .styles-group > .ribbon-group-content {
@@ -1783,7 +1923,7 @@ export const workbenchChromeStyles: string = /* css */ `
 }
 
 .doffi-wb-root[data-compact="true"] .wb-style-gallery-menu > .ribbon-tool {
-  width: 44px;
+  width: 43px;
   height: 62px;
   border: 0;
   background: transparent;
@@ -1917,7 +2057,11 @@ export const workbenchChromeStyles: string = /* css */ `
 }
 
 .doffi-wb-root .wb-styles-pane-group {
-  padding: 0 9px;
+  padding: 0 2px;
+}
+
+.doffi-wb-root .styles-group {
+  border-right: 0;
 }
 
 .doffi-wb-root .wb-native-command-gallery {
@@ -2126,10 +2270,6 @@ export const workbenchChromeStyles: string = /* css */ `
 .doffi-wb-dialog .wb-combobox > input {
   width: 100%;
   min-width: 0;
-}
-
-.doffi-wb-root[data-compact="true"] .wb-styles-pane-group {
-  display: none;
 }
 
 .doffi-wb-root .wb-ribbon-menu-tool {

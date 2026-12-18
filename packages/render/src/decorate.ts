@@ -1,4 +1,5 @@
 import type { DeepReadonly, WordMetadata } from "@doffi/core";
+import { wordBoldProjection } from "./word-bold.js";
 import { composeWordAutoLineSpacing } from "./word-line-spacing.js";
 import { markViewNode } from "./view-nodes.js";
 
@@ -32,8 +33,16 @@ export function decorate(
     if (direction && direction !== "lrTb") cellDirections.push({ cell, direction });
   }
   const kerningWrites: { run: HTMLElement; kerning: "normal" | "none" }[] = [];
-  for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run]")) {
+  const bold = wordBoldProjection(document, !!word.balanceSingleByteDoubleByteWidth);
+  for (const run of scope.querySelectorAll<HTMLElement>("[data-word-run],.sdk-number-marker")) {
     const computed = view.getComputedStyle(run);
+    if (Number(computed.fontWeight) >= 600 || computed.getPropertyValue("--word-bold-cs").trim() === "1") {
+      // Each script may select a different face or override the run weight.
+      const spans = run.querySelectorAll<HTMLElement>("[data-sdk-word-script-view]");
+      if (spans.length) {
+        for (const node of spans) bold.measure(node, view.getComputedStyle(node));
+      } else bold.measure(run, computed);
+    }
     const threshold = parseFloat(computed.getPropertyValue("--word-kerning-threshold"));
     if (Number.isFinite(threshold))
       kerningWrites.push({
@@ -75,6 +84,7 @@ export function decorate(
     if (direction === "btLr") cell.style.transform = "rotate(180deg)";
   }
   for (const { run, kerning } of kerningWrites) run.style.fontKerning = kerning;
+  bold.apply();
   for (const { node, lineHeight } of lineHeightWrites) node.style.lineHeight = lineHeight;
   for (const { paragraph, distributed, hyphens } of paragraphWrites) {
     if (distributed) {

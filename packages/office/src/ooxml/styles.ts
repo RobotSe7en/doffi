@@ -1302,13 +1302,13 @@ export class DocxStyles {
       css[passiveWordParagraphCss("divId")] = String(id);
     }
     const pBdr = getW("pBdr");
-    if (pBdr) Object.assign(css, this.borders(pBdr));
+    if (pBdr) Object.assign(css, this.borders(pBdr, true));
     const shade = getW("shd");
     if (shade && attr(shade, "fill") !== "auto")
       css["background-color"] = this.color(shade, "fill") ?? "transparent";
     return css;
   }
-  borders(properties: XmlNode | undefined): Css {
+  borders(properties: XmlNode | undefined, paragraph = false): Css {
     if (!properties) return {};
     const result: Css = {};
     for (const border of elements(properties)) {
@@ -1324,8 +1324,9 @@ export class DocxStyles {
         return unsupported(border, "Between-paragraph borders are not yet supported.");
       if (!sides[border.name] && !["insideH", "insideV", "tl2br", "tr2bl"].includes(border.name))
         unsupported(border);
+      const distance = number(attr(border, "space"), border, 0);
       if (
-        number(attr(border, "space"), border, 0) !== 0 ||
+        (distance !== 0 && (!paragraph || !sides[border.name] || !Number.isInteger(distance) || distance < 0 || distance > 31)) ||
         ["shadow", "frame"].some((name) => ["true", "1", "on"].includes(attr(border, name) ?? ""))
       )
         unsupported(border, "Border spacing and border effects are not supported.");
@@ -1341,6 +1342,9 @@ export class DocxStyles {
         thick: "solid",
       };
       if (!styles[style]) unsupported(border, "A border style is not supported.");
+      if (paragraph && sides[border.name] && distance && styles[style] !== "none") {
+        result["padding-" + sides[border.name]] = pt(distance);
+      }
       const width = number(attr(border, "sz"), border, 4) / 8,
         hasColor = attr(border, "color") !== undefined || attr(border, "themeColor") !== undefined,
         color =

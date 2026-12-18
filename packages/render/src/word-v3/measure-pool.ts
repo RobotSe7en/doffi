@@ -5,6 +5,8 @@ import { projectWordRevisionView, type WordRevisionDisplay, DocumentError, isDoc
 import type { WordChunkDescriptor, WordKernelSession, WordNodeView, WordChunkView, WordMetadata, WordSourceNode, WordStyles } from "@doffi/core";
 import { abortableWordRead, wordMeasureCancelled } from "./cancel.js";
 import { pageFlow } from "../flow.js";
+import { continuationHeader } from "../repeated-header.js";
+import { wordTableRepeatHeader } from "../word-table-layout.js";
 import { columnFlow } from "../column-flow.js";
 import { wordFloatingPlacement } from "../word-floating-placement.js";
 import { renderLimits } from "../contracts.js";
@@ -54,7 +56,7 @@ interface FloatingTableContext {
   readonly ownerChunkId: string; readonly node: WordNodeView; readonly record?: WordChunkView["records"][number];
   readonly leftPx: number; readonly topPx: number; readonly widthPx: number; readonly heightPx: number; readonly bottomDistancePx: number; readonly remainingChunks: number;
 }
-interface Progress { reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { precedingMargin: number; previousMargin: number; reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -113,8 +115,35 @@ export function fragmentData(element: HTMLElement, top: number, bottom: number, 
       const slice = visit(child.node); if (!slice) continue;
       children.push(slice.data); first = Math.min(first, child.offset + slice.from); last = Math.max(last, child.offset + slice.to);
     }
-    if (item.childNodes.length && !children.length && !["colgroup", "col"].includes(item.localName)) return undefined;
+    // A split row can have text in just one cell on the next page. Keep
+    // the other intersecting grid slots (including spans and borders)
+    // without projecting text or source ranges from the previous page.
+    if (item.childNodes.length && !children.length && !["colgroup", "col", "td", "th"].includes(item.localName)) return undefined;
     const attrs = Object.fromEntries([...item.attributes].filter(a => a.name !== "src").map(a => [a.name, a.value]));
+    if (!preserveColumnGaps && item.localName === "table" && item.querySelector(".sdk-page-gap")) {
+      // This path was computed in the unsliced table's coordinate system.
+      // After removing the page gaps the rows are contiguous again.
+      if (item.style.clipPath.startsWith("path(")) {
+        const style = document.createElement("div").style;
+        style.cssText = item.style.cssText;
+        style.removeProperty("clip-path");
+        attrs.style = style.cssText;
+      }
+      // pageFlow reserves space for the repeating rows. Project these only
+      // on continuations that no longer carry the original header.
+      if (rect.top < top - 0.1) {
+        const headers: WordDomData[] = [];
+        for (const row of (item as HTMLTableElement).rows) {
+          if (viewNodeRole(row) === "remove") continue;
+          if (!wordTableRepeatHeader(row)) break;
+          if (bounds(row).bottom > top + 0.1) { headers.length = 0; break; }
+          headers.push(wordDomData(continuationHeader(row)));
+        }
+        const body = children.findIndex(child => typeof child !== "string" && (child.tag === "tbody" || child.tag === "tr"));
+        if (headers.length && body >= 0)
+          children.splice(body, 0, { tag: "thead", attrs: { "data-word-repeated-header": "true" }, children: headers });
+      }
+    }
     if (attrs["data-word-from"] !== undefined && first !== Infinity) {
       const base = Number(attrs["data-word-from"]); attrs["data-word-from"] = String(base + first); attrs["data-word-to"] = String(base + last);
     }
@@ -164,6 +193,9 @@ function samePlainStyles(before: WordStyles, after: WordStyles, languageOnly = f
   // Tab positioning follows language composition. Keep seed checks stricter.
   const tokensMatch = before.tokens === after.tokens || languageOnly && same(before.tokens, after.tokens, "word");
   return tokensMatch && before.themeCss === after.themeCss && same(a, b, "word") && !!a.word && !!b.word && same(a.word, b.word, "fields", languageOnly);
+}
+function keepWithNext(block: WordNodeView | undefined): boolean {
+  return !!block && /(?:^|;)\s*(?:page-)?break-after\s*:\s*avoid/.test(block.attributes.style ?? "") && plainParagraph(block);
 }
 function batchableParagraph(node: WordNodeView): boolean {
   // The shared paginator already honors authored page breaks between blocks.
@@ -234,7 +266,7 @@ export class OffscreenMeasurePool {
   private active: Job | undefined;
   private scheduled = false;
   private readonly scheduler: WordTaskScheduler;
-  private readonly theme: HTMLStyleElement;
+  readonly theme: HTMLStyleElement;
   private readonly ownsTheme: boolean;
   private readonly fontState: WordChunkFontState = { loadedFontFamilies: new Set(), requests: new Map() };
   private readonly languageCache = new WordLanguageProjectionCache();
@@ -577,7 +609,7 @@ export class OffscreenMeasurePool {
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
       const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
-      const context = view !== sourceView || tableContexts.length || this.index.sectionBoundaries(job.id)?.size ? undefined : this.reuseContext(view);
+      const context = view !== sourceView || tableContexts.length || this.index.sectionBoundaries(job.id)?.size || keepWithNext(view.blocks.at(-1)) ? undefined : this.reuseContext(view);
       const prior = this.measuredSources.get(job.id);
       const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss &&
         prior.descriptor === context.descriptor && prior.versions.length === context.versions.length ? prior : undefined;
@@ -591,7 +623,10 @@ export class OffscreenMeasurePool {
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
         return drawing.layout.mode === "floating" && drawing.layout.wrap !== "none" ? [drawing.nodeId] : [];
       }));
-      progress = { reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
+      // Continue the same margin collapse across storage and measurement
+      // boundaries without loading another chunk or retaining live nodes.
+      const precedingMargin = this.index.precedingMargin(job.id);
+      progress = { precedingMargin, previousMargin: precedingMargin, reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
     if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
@@ -682,6 +717,10 @@ export class OffscreenMeasurePool {
         batch.push(next); cost += wordNodeCost(next);
       }
     }
+    // Avoid splitting a keep chain at an arbitrary measurement batch
+    // boundary. Leave the heading group for the next bounded unit.
+    if (keepWithNext(progress.nodes[progress.cursor + batch.length]))
+      while (batch.length > 1 && keepWithNext(batch.at(-1))) batch.pop();
     const columns = this.index.draft ? 1 : section.columns?.count ?? 1;
     const columnPhase = inset / area * columns, startColumn = Math.floor(columnPhase + 0.00001), columnInset = Math.max(0, columnPhase - startColumn) * area;
     const flowInset = columns === 1 ? inset : startColumn * area + columnInset;
@@ -701,12 +740,36 @@ export class OffscreenMeasurePool {
     };
     const blockIds = (n: WordNodeView): void => { ids.add(n.nodeId); for (const child of n.children) blockIds(child); for (const run of n.runs ?? []) { for (const path of run.path) sourceIds(path); if (run.embed) sourceIds(run.embed.source); } };
     for (const block of batch) blockIds(block);
-    const next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
+    let next = !rows ? progress.nodes[progress.cursor + batch.length] : undefined;
+    let adjacentTable: WordChunkView["records"][number] | undefined;
+    let crossChunk = false;
+    // A storage boundary does not terminate a keep-with-next chain.
+    // Probe just the adjacent paragraph or first table row. Never mount a
+    // second story or recursively follow another keep chain.
+    if (!next && !rows && !this.index.draft && keepWithNext(view.blocks.at(-1))) {
+      const following = this.index.followingInSection(job.id);
+      if (following && !this.index.sectionBoundaries(following.chunkId)?.has(following.topNodeIds[0]!)) {
+        const [source] = await abortableWordRead(this.session.ensureChunksLoaded([following.chunkId]), job.controller.signal);
+        if (job.cancelled || this.disposed || !source) return undefined;
+        const adjacent = projectWordRevisionView(source, mode), block = adjacent.blocks[0];
+        const probe = block?.tagName === "table" ? wordTableRowSlice(block, 0, 1, false) : block;
+        if (probe && (probe.tagName === "table" ? plainWordSource(probe) : plainParagraph(probe))) {
+          const owners = this.dependents.get(following.chunkId) ?? new Set<string>();
+          owners.add(job.id);
+          this.dependents.set(following.chunkId, owners);
+          next = probe;
+          crossChunk = true;
+          if (probe.tagName === "table")
+            adjacentTable = adjacent.records.find(record => record.field === "tables" &&
+              (record.value as unknown as { nodeId: string }).nodeId === probe.nodeId);
+        }
+      }
+    }
     let directoryProbe = false;
     const lookahead = (): WordNodeView | undefined => {
       const sample = next && this.directoryBatch(next, 0, 2);
       directoryProbe = !!sample;
-      const probe = next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
+      const probe = !crossChunk && next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
       if (probe && sourceNodes + wordNodeCost(probe) > this.limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "Word measurement unit exceeds its explicit node budget.");
       return probe;
     };
@@ -752,11 +815,12 @@ export class OffscreenMeasurePool {
     let dom: Awaited<ReturnType<typeof createWordChunkDom>> | ReturnType<typeof restoreWordReflowUnit>;
     try {
       const measurementView = { ...view, records: [...view.records.filter(r => r.field !== "noteReferences" || ids.has((r.value as unknown as { nodeId: string }).nodeId)), ...tableContexts.flatMap(item => item.record ? [item.record] : [])] };
+      if (adjacentTable) measurementView.records.push(adjacentTable);
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
       const sequenceChunk = hasWordSequenceFields(view);
       const latestDescriptor = sequenceChunk ? this.session.getStyles().word.chunks.find(item => item.chunkId === job.id) ?? descriptor : descriptor;
-      const eligible = !storyViews.length && !tableCarriers.length && !finalEndnotes.length && !this.index.draft &&
+      const eligible = !crossChunk && !storyViews.length && !tableCarriers.length && !finalEndnotes.length && !this.index.draft &&
         columns === 1 && !rows && !sequenceChunk && !node.properties.continuationNext && !node.properties.continuationOf;
       const entry = this.reflowEntry(view), cursor = progress.cursor;
       const existing = entry?.units.get(cursor);
@@ -830,6 +894,30 @@ export class OffscreenMeasurePool {
       const previous = directory && progress.row ? undefined : progress.nodes[progress.cursor - 1];
       if (currentElement && previous && (previous.attributes["data-word-style"] ?? previous.tagName) === (node.attributes["data-word-style"] ?? node.tagName)
         && dom.document.defaultView!.getComputedStyle(currentElement).getPropertyValue("--word-contextual-spacing").trim() === "1") { currentElement.style.marginTop = "0"; originalBlocks.delete(currentElement); }
+      // A bounded layout unit can end inside a list. Suppress its trailing
+      // contextual space against the next paragraph, even before it mounts.
+      const tail = batch[batch.length - 1];
+      if (tail && next && /^(p|h[1-6])$/.test(next.tagName) &&
+          !next.properties.continuationOf && !next.attributes["data-word-native-object"] &&
+          (tail.attributes["data-word-style"] ?? tail.tagName) === (next.attributes["data-word-style"] ?? next.tagName)) {
+        const end = batch.length === 1 ? currentElement : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(tail.nodeId) + '"]');
+        if (end && dom.document.defaultView!.getComputedStyle(end).getPropertyValue("--word-contextual-spacing").trim() === "1") {
+          end.style.marginBottom = "0";
+          originalBlocks.delete(end);
+        }
+      }
+      // Adjacent native paragraphs collapse positive margins. The leading
+      // spacer carries the previous batch's trailing margin, so only add
+      // the part of the new margin that extends beyond that spacer.
+      if (currentElement && progress.previousMargin && inset > 0 && columns === 1 &&
+          currentElement.matches("p,h1,h2,h3,h4,h5,h6")) {
+        const css = dom.document.defaultView!.getComputedStyle(currentElement);
+        const top = parseFloat(css.marginTop);
+        if (top > 0 && css.breakBefore === "auto") {
+          currentElement.style.marginTop = Math.max(0, top - progress.previousMargin) + "px";
+          originalBlocks.delete(currentElement);
+        }
+      }
       const constraints = { reserved: (i: number) => dom!.notes.reserved(i), minimumPage: (n: Node) => dom!.notes.minimumPage(n) };
       const paginator = columns === 1 ? pageFlow(dom.document, flow, area, pitch, this.limits, 1, constraints)
         : columnFlow(dom.document, flow, area, pitch, width, columns, wordPx(section.columns?.gap ?? 0), section.columns?.separator ?? false, this.limits, dom.source!, constraints, undefined, section.columns?.widths?.map(wordPx), section.columns?.spaces?.map(wordPx));
@@ -884,6 +972,9 @@ export class OffscreenMeasurePool {
       let bottom = paginator.bottom(measuredPageCount - 1);
       for (const element of flowBlocks) bottom = Math.max(bottom, element.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
       for (const note of dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")) bottom = Math.max(bottom, note.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
+      const trailing = flowBlocks[flowBlocks.length - 1];
+      progress.previousMargin = trailing?.matches("p,h1,h2,h3,h4,h5,h6")
+        ? Math.max(0, parseFloat(dom.document.defaultView!.getComputedStyle(trailing).marginBottom) || 0) : 0;
       const consumed = (measuredPageCount - 1) * pitch + (columns === 1 ? Math.min(area, Math.max(0, bottom)) / area : ((paginator.endColumn ?? 0) + Math.min(area, Math.max(0, columnBottom)) / area) / columns) * pitch - inset / area * pitch;
       for (const block of batch) {
         const item = flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(block.nodeId) + '"]');
@@ -945,7 +1036,12 @@ export class OffscreenMeasurePool {
               !child.getElementsByClassName("sdk-page-gap").length
             ? originalBlocks.get(child) : fragmentData(child, pageTop, pageTop + area, dom.document, columns > 1, geometry);
           if (data) {
-            const normalized = columns > 1 ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + ";left:0;top:0" } } : data;
+            // The continuation already begins at the wrap chosen by the
+            // paginator. Applying a second first-line indent can add a line
+            // and paint over the following paragraph.
+            const style = columns > 1 ? ";left:0;top:0" :
+              rect.top < pageTop - 0.1 && child.matches("p,h1,h2,h3,h4,h5,h6") ? ";text-indent:0" : "";
+            const normalized = style ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + style } } : data;
             const fragment: WordPageFragment = { page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, heightPx: Math.min(area, Math.max(0, rect.bottom - pageTop)) - Math.max(0, rect.top - pageTop), ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}), data: normalized, ...(rows && !directory ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) };
             if (directory && child === currentElement) {
               const block = progress.blocks[progress.blocks.length - 1]!;
@@ -987,7 +1083,9 @@ export class OffscreenMeasurePool {
   // A subpixel prefix change can move the origin of the continuation.
   private currentMeasurement(chunkId: string): WordMeasuredChunk | undefined {
     const cached = this.results.get(chunkId);
-    return cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001 ? cached : undefined;
+    return cached && !cached.metrics.estimated &&
+      (cached.metrics.precedingMarginPx ?? 0) === this.index.precedingMargin(chunkId) &&
+      Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001 ? cached : undefined;
   }
   /** Ordered measurement is the authoritative full-document pagination boundary. */
   async measureAll(): Promise<void> {
@@ -1026,6 +1124,7 @@ export class OffscreenMeasurePool {
   private reuseSuffix(progress: Progress): boolean {
     const old = progress.previous, cursor = progress.cursor;
     if (!old || progress.row || cursor < progress.reuseFrom || cursor >= progress.nodes.length) return false;
+    if (!cursor && (old.result.metrics.precedingMarginPx ?? 0) !== progress.precedingMargin) return false;
     const advance = old.advances.get(cursor); if (advance === undefined) return false;
     const pitch = this.index.pitchForChunk(old.result.chunkId), delta = progress.advance - advance;
     const absoluteDelta = progress.initialInset + delta - (old.result.metrics.startInsetPx ?? 0), pages = Math.round(absoluteDelta / pitch);
@@ -1039,11 +1138,13 @@ export class OffscreenMeasurePool {
       for (const font of sample.values) { const key = font.requestedFamily + "\u0000" + font.selectedFamily, current = progress.fonts.get(key); progress.fonts.set(key, current ? { ...font, glyphAuditComplete: current.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...current.missingCharacters, ...font.missingCharacters])] } : font); }
     }
     progress.hasHiddenText ||= old.result.hasHiddenText ?? false;
+    progress.previousMargin = old.result.metrics.trailingMarginPx ?? 0;
     progress.advance = old.result.metrics.heightPx + delta; progress.cursor = progress.nodes.length;
     return true;
   }
   private completed(chunkId: string, progress: Progress): WordMeasuredChunk {
-    return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset }, fragments: progress.fragments, fonts: [...progress.fonts.values()], hasHiddenText: progress.hasHiddenText };
+    return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset,
+      precedingMarginPx: progress.precedingMargin, trailingMarginPx: progress.previousMargin }, fragments: progress.fragments, fonts: [...progress.fonts.values()], hasHiddenText: progress.hasHiddenText };
   }
   dispose(): void {
     if (this.disposed) return; this.disposed = true;

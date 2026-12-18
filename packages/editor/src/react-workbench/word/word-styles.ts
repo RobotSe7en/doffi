@@ -31,8 +31,8 @@ export const wordWorkbenchStyles: string = `
 .doffi-wb-root .wb-word-page-preview canvas{background:white;box-shadow:0 0 0 1px #c4cbd3;}
 .doffi-wb-root .wb-word-page-preview[aria-current] canvas,.doffi-wb-root .wb-word-page-preview:hover canvas{box-shadow:0 0 0 2px #2562b7;}
 .doffi-wb-root[data-kind="document"] .wb-word-outline {
-  width: 210px;
-  flex: 0 0 210px;
+  width: 230px;
+  flex: 0 0 230px;
   overflow: auto;
   padding: 10px;
   background: #fff;
@@ -110,17 +110,6 @@ export const wordWorkbenchStyles: string = `
 .doffi-wb-root[data-kind="document"] .wb-word-font-size {
   width: 62px;
 }
-.doffi-wb-root[data-kind="document"] .wb-word-status-part {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.doffi-wb-root[data-kind="document"] .wb-word-status-part form {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
 .doffi-wb-root[data-kind="document"] .wb-word-menu-host {
   display: flex;
   gap: 0;
@@ -187,20 +176,63 @@ export const wordWorkbenchStyles: string = `
   background: #eceef1;
 }
 .doffi-wb-root[data-kind="document"] [data-word-v3-canvas] {
-  padding: 24px;
+  padding: 14px 24px;
   box-sizing: border-box;
   background: #eceef1 !important;
 }
-.doffi-wb-root[data-kind="document"] .wb-word-status-part.wb-status-summary{gap:18px}
-.doffi-wb-root[data-kind="document"] .wb-word-status-part.wb-status-controls{gap:2px;flex-wrap:nowrap}
-.doffi-wb-root[data-kind="document"] .wb-word-status-part form {
+.doffi-wb-root[data-kind="document"] .wb-word-status-part.wb-status-summary {
+  gap: 14px;
+  white-space: nowrap;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form,
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form label {
+  display: flex;
+  align-items: center;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form button {
+  padding-inline: 0;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form input {
+  appearance: textfield;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: center;
+  font: inherit;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part input[type="number"]::-webkit-inner-spin-button,
+.doffi-wb-root[data-kind="document"] .wb-word-status-part input[type="number"]::-webkit-outer-spin-button {
+  appearance: none;
+}
+.doffi-wb-root[data-kind="document"][data-compact="true"] .wb-styles-pane-group + .ribbon-group {
+  width: 64px;
+}
+.doffi-wb-root[data-kind="document"][data-compact="true"] .wb-styles-pane-group + .ribbon-group + .ribbon-group {
+  width: 61px;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form button[type="submit"] {
   display: none;
 }
-.doffi-wb-root[data-kind="document"]
-  .wb-word-status-part
-  form[data-open="true"],
-.doffi-wb-root[data-kind="document"] .wb-word-status-part form[data-multiple="true"],
-.doffi-wb-root[data-kind="document"] .wb-word-status-part form:focus-within {
-  display: flex;
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form label:focus-within ~ button[type="submit"],
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form button[type="submit"]:focus {
+  display: inline-flex;
+  margin-inline-start: 4px;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form input:focus {
+  min-width: 38px;
+  background: white;
+}
+.doffi-wb-root[data-kind="document"] .wb-word-status-part form :disabled {
+  opacity: 1;
+}
+.doffi-wb-root[data-kind="document"]:is([data-width="mobile"],[data-width="small"]) .wb-word-language,
+.doffi-wb-root[data-kind="document"]:is([data-width="mobile"],[data-width="small"]) .wb-word-compatibility,
+.doffi-wb-root[data-kind="document"][data-width="small"] .wb-word-count,
+.doffi-wb-root[data-kind="document"][data-width="small"] .wb-status-controls button span {
+  display: none;
+}
+.doffi-wb-root[data-kind="document"][data-width="small"] .wb-status-controls button {
+  padding-inline: 2px;
 }
 `;

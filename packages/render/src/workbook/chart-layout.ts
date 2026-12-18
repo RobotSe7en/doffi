@@ -72,44 +72,65 @@ export function layoutWorkbookChart(scope: HTMLElement, source: HTMLElement, cha
         return { width: text.width + (chart.kind === "line" ? Math.max(22, marker) : 7) + 11, height: Math.max(7, marker, text.height) };
       });
       return { ...(pie ? { categoryTop: false, valueRight: false } : chartAxisPlacement(chart, categoryStyle, valueStyle, scale.minimum, scale.maximum, Math.max(1, binding.data.categories.length))),
-        valueBand: Math.min(widthPt * .3, Math.max(28, ...valueLabels.map(label => label.width + 12))), categoryBand: Math.max(26, ...categoryLabels.map(label => label.height / 2 + 10 + 10 * Number(property(categoryStyle, "--office-axis-label-offset", "100")) / 100)), legendEntries };
+        valueBand: !valueLabels.length ? 0 : Math.min(widthPt * .3, Math.max(...valueLabels.map(label => label.width + 14))),
+        categoryBand: !categoryLabels.length ? 0 : Math.max(...categoryLabels.map(label => label.height / 2 + 10 + 10 * Number(property(categoryStyle, "--office-axis-label-offset", "100")) / 100)),
+        legendEntries };
 
     } finally { scope.remove(); }
   };
   const measured = placement(), axes = pie ? undefined : measured, categoryTop = axes?.categoryTop ?? false, valueRight = axes?.valueRight ?? false;
   const hasTitle = chart.titleVisible !== false && !!(chart.titleNodeId || chart.titleReference);
   const categoryTitle = !pie && chart.showCategoryAxis !== false && !!chart.categoryAxisTitle, valueTitle = !pie && chart.showValueAxis !== false && !!chart.valueAxisTitle;
-  const titleHeight = hasTitle ? Math.min(54, heightPt * .2) : 12, axisBand = 24;
-  const valueBand = measured.valueBand, categoryBand = measured.categoryBand;
-  const ordinaryLeft = pie || valueRight ? 12 : valueBand + (valueTitle ? axisBand : 0), ordinaryRight = pie ? 12 : valueRight ? valueBand + (valueTitle ? axisBand : 0) : 16;
-  let legendBand = 0;
-  if (chart.legend === "left" || chart.legend === "right") {
-    const height = heightPt - titleHeight - (pie ? 23 : 18 + (categoryTop ? categoryBand + (categoryTitle ? axisBand : 0) + 12 : categoryBand + (categoryTitle ? axisBand : 0)));
-    legendBand = Math.max(Math.min(widthPt * .25, 100), chartLegendPlan(measured.legendEntries, height, false).width + 8);
-  }
-  else if (chart.legend !== "none") {
-    legendBand = Math.max(28, chartLegendPlan(measured.legendEntries, widthPt - ordinaryLeft - ordinaryRight, true).height + 4);
-  }
+  const inset = 6, axisBand = 24;
+  if (widthPt <= inset * 2) throw new DocumentError("ResourceLimitExceeded", "This chart canvas has no space for its titles.");
+  if (hasTitle && chart.titleReference && binding.titles.title === undefined)
+    throw new DocumentError("InvalidOperation", "A chart reference title has no current scalar display.");
+  // Resolve the current title first. Its height determines both the plot and
+  // the wrap boundary for the rotated value-axis title.
+  const heading = hasTitle ? layoutWorkbookChartTitleContents(scope, [{
+    source, chart, role: "title", widthPt: widthPt - inset * 2, heightPt: heightPt * .4, fitHeight: true,
+    ...(chart.titleReference ? { value: binding.titles.title! } : {}),
+  }], { maxNodes, maxCodeUnits: maxUnits }, probes) : undefined;
+  const mainText = heading?.objects[0];
+  const title = mainText ? Object.freeze({ x: inset, y: inset, width: widthPt - inset * 2, height: mainText.heightPt }) : undefined;
+  const titleBottom = title ? title.y + title.height : inset;
+  const { valueBand, categoryBand, legendEntries } = measured;
+  const vertical = valueBand + (valueTitle ? axisBand : 0);
+  const horizontal = categoryBand + (categoryTitle ? axisBand : 0);
+  const ordinaryLeft = !valueRight && vertical ? vertical : inset * 2;
+  const ordinaryRight = valueRight && vertical ? vertical : inset * 2;
+  const topMargin = titleBottom + (pie ? 0 : inset) + (chart.legend === "top" || title ? 0 : inset) + (categoryTop ? horizontal : 0);
+  const bottomMargin = !categoryTop && horizontal ? horizontal : inset * 2;
+  const side = chart.legend === "left" || chart.legend === "right";
+  const available = side ? heightPt - topMargin - bottomMargin : widthPt - 2 * inset;
+  const plan = legendEntries.length ? chartLegendPlan(legendEntries, available, !side) : undefined;
+  const legendBand = !plan ? 0 : (side ? plan.width : plan.height) + inset * 2;
   const left = ordinaryLeft + (chart.legend === "left" ? legendBand : 0), right = widthPt - ordinaryRight - (chart.legend === "right" ? legendBand : 0);
-  const top = titleHeight + (pie ? 15 : 18) + (chart.legend === "top" ? legendBand : 0) + (categoryTop ? categoryBand + (categoryTitle ? axisBand : 0) : 0);
-  const bottom = heightPt - (pie ? 8 : categoryTop ? 12 : categoryBand + (categoryTitle ? axisBand : 0)) - (chart.legend === "bottom" ? legendBand : 0);
-  if (![left, right, top, bottom].every(Number.isFinite) || right <= left || bottom <= top || widthPt <= 12) throw new DocumentError("ResourceLimitExceeded", "This chart canvas has no space for its plot, titles and legend.");
+  const top = topMargin + (chart.legend === "top" ? legendBand : 0);
+  const bottom = heightPt - bottomMargin - (chart.legend === "bottom" ? legendBand : 0);
+  if (![left, right, top, bottom].every(Number.isFinite) || right <= left || bottom <= top) throw new DocumentError("ResourceLimitExceeded", "This chart canvas has no space for its plot, titles and legend.");
   const plot = Object.freeze({ x: left, y: top, width: right - left, height: bottom - top });
-  const title = hasTitle ? Object.freeze({ x: 6, y: 6, width: widthPt - 12, height: titleHeight }) : undefined;
-  const legend: BasicChartRect | undefined = chart.legend === "none" ? undefined
-    : chart.legend === "left" || chart.legend === "right" ? { x: chart.legend === "left" ? 0 : widthPt - legendBand, y: top, width: legendBand, height: plot.height }
-      : { x: left, y: chart.legend === "top" ? titleHeight + 12 : heightPt - legendBand, width: plot.width, height: legendBand };
+  const legend: BasicChartRect | undefined = !plan ? undefined
+    : side ? { x: chart.legend === "left" ? 0 : widthPt - legendBand, y: top, width: legendBand, height: plot.height }
+      : { x: inset, y: chart.legend === "top" ? titleBottom : heightPt - legendBand, width: available, height: legendBand };
   const layout: BasicChartLayout = Object.freeze({ plot, ...(title ? { title } : {}), ...(legend ? { legend: Object.freeze(legend) } : {}) });
   const boxes: { role: WorkbookChartTextRole; rect: BasicChartRect; rotation: number }[] = [];
   if (title) boxes.push({ role: "title", rect: title, rotation: 0 });
   if (categoryTitle) boxes.push({ role: "category-axis-title", rect: { x: left, y: categoryTop ? top - categoryBand - axisBand : bottom + categoryBand, width: plot.width, height: axisBand }, rotation: 0 });
   if (valueTitle) boxes.push({ role: "value-axis-title", rect: { x: valueRight ? right + valueBand : left - valueBand - axisBand, y: bottom, width: plot.height, height: axisBand }, rotation: -90 });
-  const inputs: WorkbookChartTitleContentInput[] = boxes.map(box => {
+  const inputs: WorkbookChartTitleContentInput[] = boxes.slice(title ? 1 : 0).map(box => {
     const definition = box.role === "title" ? { reference: chart.titleReference } : box.role === "category-axis-title" ? chart.categoryAxisTitle! : chart.valueAxisTitle!;
     if (definition.reference && binding.titles[box.role] === undefined) throw new DocumentError("InvalidOperation", "A chart reference title has no current scalar display.");
     return { source, chart, role: box.role, widthPt: box.rect.width, heightPt: box.rect.height, ...(definition.reference ? { value: binding.titles[box.role]! } : {}) };
   });
-  const texts = layoutWorkbookChartTitleContents(scope, inputs, { maxNodes, maxCodeUnits: maxUnits }, probes);
+  const remainingNodes = maxNodes - (mainText?.nodes ?? 0), remainingUnits = maxUnits - (heading?.codeUnits ?? 0);
+  if (inputs.length && (remainingNodes < 1 || remainingUnits < 1)) throw new DocumentError("ResourceLimitExceeded", "Chart titles exhaust the graphic budget.");
+  const axisText = inputs.length ? layoutWorkbookChartTitleContents(scope, inputs, { maxNodes: remainingNodes, maxCodeUnits: remainingUnits }, probes) : undefined;
+  const texts = {
+    objects: [...(heading?.objects ?? []), ...(axisText?.objects ?? [])],
+    fonts: [...(heading?.fonts ?? []), ...(axisText?.fonts ?? [])],
+    usedFallbackLineMetrics: !!heading?.usedFallbackLineMetrics || !!axisText?.usedFallbackLineMetrics,
+  };
   let axisNodes = 0, axisUnits = 0;
   for (const [index, object] of texts.objects.entries()) {
     if (object.widthPt > boxes[index]!.rect.width || object.heightPt > boxes[index]!.rect.height) throw new DocumentError("ResourceLimitExceeded", "Auto-sized chart titles exceed their reserved text bands.");
@@ -142,7 +163,7 @@ export function layoutWorkbookChart(scope: HTMLElement, source: HTMLElement, cha
     ...(main < 0 ? {} : { title: texts.objects[main]!.element }),
     formatNumber(value, code, context) {
       if (!context) return format(value, code === undefined ? undefined : { code });
-      if (context.kind === "value-axis") return format(value, linked(context.style, "axis") ? binding.valueAxisFormat : explicit(context.style, "axis", code), context.style, valueBand - 12);
+      if (context.kind === "value-axis") return format(value, linked(context.style, "axis") ? binding.valueAxisFormat : explicit(context.style, "axis", code), context.style, Math.max(1, valueBand - 14));
       const sourceFormat = context.content === "percent" ? { code: "0%" } : binding.valueFormats[seriesIndexes.get(context.seriesId)!]?.[context.index];
       return format(value, linked(context.style, "label") ? sourceFormat : explicit(context.style, "label", context.content === "percent" ? "0%" : "General"), context.style, Math.max(1, plot.width / Math.max(1, binding.data.categories.length)));
     },

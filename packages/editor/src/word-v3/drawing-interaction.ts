@@ -6,11 +6,19 @@ import { wordV3DomPoint } from "./selection.js";
 
 // The dragged corner moves in page coordinates. Keep its opposite corner
 // fixed as the rectangle changes size around its rotated centre.
-function wordResizeDelta(g: DeepReadonly<WordDrawing["geometry"]>, corner: string, dx: number, dy: number) {
+function wordResizeDelta(drawing: DeepReadonly<WordDrawing>, corner: string, dx: number, dy: number) {
+  const g = drawing.geometry;
   const angle = g.rotation * Math.PI / 180, cos = Math.cos(angle), sin = Math.sin(angle);
   const sx = corner.includes("w") ? -1 : 1, sy = corner.includes("n") ? -1 : 1;
-  const width = Math.max(1, g.width + sx * (dx * cos + dy * sin));
-  const height = Math.max(1, g.height + sy * (dy * cos - dx * sin));
+  const x = sx * (dx * cos + dy * sin), y = sy * (dy * cos - dx * sin);
+  let width = Math.max(1, g.width + x), height = Math.max(1, g.height + y);
+  if (drawing.layout.lockAspectRatio && g.width > 0 && g.height > 0) {
+    // Project the drag onto the original diagonal in the unrotated frame.
+    const scale = Math.max(1 / Math.min(g.width, g.height),
+      1 + (x * g.width + y * g.height) / (g.width ** 2 + g.height ** 2));
+    width = g.width * scale;
+    height = g.height * scale;
+  }
   const dw = width - g.width, dh = height - g.height;
   const cx = (sx * dw * cos - sy * dh * sin) / 2, cy = (sx * dw * sin + sy * dh * cos) / 2;
   return { width, height, cx, cy, x: cx - dw / 2, y: cy - dh / 2 };
@@ -163,7 +171,7 @@ export class WordV3DrawingInteraction {
       const layout:WordDrawingChanges["layout"]=axis==="x"?{mode:"floating",horizontal:"margin",alignH:mode==="start"?"left":mode==="end"?"right":"center"}:{mode:"floating",vertical:"margin",alignV:mode==="start"?"top":mode==="end"?"bottom":"center"};
       return this.editor.session.updateDrawing(drawings[0]!.nodeId,{layout});
     }
-    const ratio=.75/this.editor.canvas.zoom;
+    const ratio=.75/this.editor.canvas.displayScale;
     const boxes=drawings.map(drawing=>{
       const frame=this.frame(drawing.nodeId);
       if(!frame)throw new DocumentError("InvalidOperation","请先将所选对象滚动到可见区域。");
@@ -192,13 +200,13 @@ export class WordV3DrawingInteraction {
     const document=this.element.ownerDocument,originals=drawings.map(drawing=>{const frame=this.frame(drawing.nodeId);return {drawing,frame,transform:frame?.style.transform??""};}),origin={x:event.clientX,y:event.clientY};let dx=0,dy=0,ended=false;
     const move = (next: PointerEvent): void => {
       if (next.pointerId !== event.pointerId) return;
-      dx = (next.clientX - origin.x) * .75 / editor.canvas.zoom;
-      dy = (next.clientY - origin.y) * .75 / editor.canvas.zoom;
+      dx = (next.clientX - origin.x) * .75 / editor.canvas.displayScale;
+      dy = (next.clientY - origin.y) * .75 / editor.canvas.displayScale;
       for (const { frame, drawing, transform } of originals) {
         if (!frame) continue;
         if (action === "move") frame.style.transform = `translate(${dx}pt,${dy}pt) ${transform}`;
         else {
-          const g = drawing.geometry, delta = wordResizeDelta(g, corner, dx, dy);
+          const g = drawing.geometry, delta = wordResizeDelta(drawing, corner, dx, dy);
           this.resizing.set(drawing.nodeId, delta);
           const x = g.width ? delta.width / g.width : 1, y = g.height ? delta.height / g.height : 1;
           frame.style.transform = `translate(${delta.cx}pt,${delta.cy}pt) ${transform} scale(${x},${y})`;
@@ -211,7 +219,7 @@ export class WordV3DrawingInteraction {
     const up=(next:PointerEvent):void=>{if(next.pointerId!==event.pointerId)return;move(next);cleanup();if(Math.abs(dx)+Math.abs(dy)<.01)return;
       const edits = drawings.map(drawing => {
         if (action === "move") return { nodeId: drawing.nodeId, changes: this.moved(drawing, dx, dy) };
-        const g = drawing.geometry, { x, y, width, height } = wordResizeDelta(g, corner, dx, dy);
+        const g = drawing.geometry, { x, y, width, height } = wordResizeDelta(drawing, corner, dx, dy);
         const changes = this.moved(drawing, x, y, x !== 0 || width !== g.width, y !== 0 || height !== g.height);
         return { nodeId: drawing.nodeId, changes: { ...changes, geometry: { ...changes.geometry!, width, height } } };
       });
@@ -257,8 +265,8 @@ export class WordV3DrawingInteraction {
       const rect = frame.getBoundingClientRect(), box = previous?.box ?? this.element.ownerDocument.createElement("div");
       const angle = Number(/rotate\(([-.\d]+)deg\)/.exec(frame.style.transform)?.[1] ?? 0);
       const size = this.resizing.get(id);
-      const width = angle ? (size ? size.width / .75 : frame.offsetWidth) * canvas.zoom : rect.width;
-      const height = angle ? (size ? size.height / .75 : frame.offsetHeight) * canvas.zoom : rect.height;
+      const width = angle ? (size ? size.width / .75 : frame.offsetWidth) * canvas.displayScale : rect.width;
+      const height = angle ? (size ? size.height / .75 : frame.offsetHeight) * canvas.displayScale : rect.height;
       const left = rect.left + (rect.width - width) / 2 - bounds.left + canvas.element.scrollLeft;
       const top = rect.top + (rect.height - height) / 2 - bounds.top + canvas.element.scrollTop;
       box.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;transform:rotate(${angle}deg);border:1px solid #2f5496;box-sizing:border-box;pointer-events:none`;

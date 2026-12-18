@@ -31,8 +31,24 @@ export function checkCssCompatibility(source, file = "inline.css") {
     } else if (!parens && char === "}") { blocks.pop(); start = index + 1; }
     else if (!parens && char === ";") start = index + 1;
   }
+  // A JS template fragment can end in an unmatched delimiter. css-tree 3.2
+  // sometimes reuses a stale balance entry from the previous parse and
+  // recovers forever at the same empty token. Retry all of the input with
+  // a fresh parser in that case, keeping the same AST checks below.
+  const stalled = Symbol();
+  const parse = parser => {
+    let emptyAt = -1;
+    return parser.parse(clean, { positions: true, onParseError(_, raw) {
+      const { start, end } = raw.loc;
+      if (start.offset === end.offset && start.offset === emptyAt) throw stalled;
+      emptyAt = start.offset === end.offset ? start.offset : -1;
+    } });
+  };
   let tree;
-  try { tree = css.parse(clean, { positions: true }); } catch { return violations; }
+  try { tree = parse(css); } catch (error) {
+    if (error !== stalled) return violations;
+    tree = parse(css.fork({}));
+  }
   let ruleDepth = 0;
   css.walk(tree, { enter(node) { if (node.type === "Rule") { if (ruleDepth > 0) report("Native CSS nesting is forbidden"); ruleDepth++; } }, leave(node) { if (node.type === "Rule") ruleDepth--; } });
   return [...new Set(violations)];

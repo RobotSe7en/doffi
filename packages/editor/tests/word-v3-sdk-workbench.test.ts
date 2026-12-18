@@ -770,3 +770,66 @@ it("routes a Word proposal through the host while preserving inline and host rev
  await browserExpect(hunk).toContainText("宿主审阅");
  expect(await hunk.getByRole("button").count()).toBe(0);
 });
+
+it("reflects the caret script in the font box and detects mixed faces within one source run", async () => {
+  await harness.page.evaluate(async () => {
+    const w = window as any;
+    await w.openWordWorkbench({paragraphs:['<span data-node-id="multi" style="--word-font-ascii:Latin;--word-font-eastAsia:Han;--word-font-cs:Arabic">AB中文ع</span>']});
+  });
+  const select = (lo:number, hi=lo) => harness.page.evaluate(async ([a,b]) => {
+    const {e}=(window as any).currentWord;
+    const point=(offset:number)=>({chunkId:"s0.c0",nodeId:"p0",offset});
+    e.selection.set(point(a!),point(b!));e.changedSelection();await e.idle();
+  }, [lo,hi]);
+  const font = harness.page.getByRole("combobox",{name:"字体",exact:true});
+  for (const [offset,name] of [[0,"Latin"],[2,"Han"],[5,"Arabic"]] as const) {
+    await select(offset);
+    await browserExpect(font).toHaveValue(name,{timeout:2000});
+  }
+  await select(0,4);
+  await browserExpect(font).toHaveAttribute("placeholder","混合");
+  await select(4,2);
+  await browserExpect(font).toHaveValue("Han");
+});
+
+it("keeps Mac screen points separate from zoom, table handles and the unscaled page", async () => {
+  const results = await harness.page.evaluate(async () => {
+    const w = window as unknown as Record<string, any>, results = [];
+    for (const macPointScale of [false, true]) {
+      const {e, session, errors} = await w.openWordWorkbench({workbench:{canvas:{macPointScale}}});
+      e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0});
+      await e.commands.insertTableAtSelection(3, 4);
+      await e.idle();
+      const revision = session.previewRevision;
+      for (const zoom of [1, 1.25, .5, 1]) {
+        await e.setZoom(zoom);
+        const canvas = e.canvas, page = canvas.stage.querySelector("[data-word-page-index]");
+        const table = page.querySelector("table"), cell = table.querySelector("td,th");
+        const handle = canvas.stage.querySelector('[data-word-v3-resize-column="0"]').getBoundingClientRect();
+        results.push({macPointScale, zoom, actual:canvas.zoom, logical:canvas.layout.page(0).rect.width,
+          ratio:page.getBoundingClientRect().width / canvas.layout.page(0).rect.width,
+          delta: handle.left + handle.width / 2 - cell.getBoundingClientRect().right,
+          unchanged: session.previewRevision === revision, errors});
+      }
+      const handle=e.canvas.stage.querySelector('[data-word-v3-resize-column="0"]');
+      const rect=handle.getBoundingClientRect(), tableId=handle.dataset.wordV3ResizeTable;
+      const grid=()=>session.getChunk("s0.c0").nodes.get(tableId).properties.grid;
+      const before=grid().slice();
+      handle.dispatchEvent(new PointerEvent("pointerdown", {pointerId:42, clientX:rect.left, bubbles:true}));
+      window.dispatchEvent(new PointerEvent("pointerup", {pointerId:42, clientX:rect.left+16}));
+      await session.idle();
+      await e.idle();
+      if (grid()[0] !== before[0]+(macPointScale ? 16 : 12) || grid().slice(1).some((v:number,i:number)=>v!==before[i+1]))
+        throw new Error("Table drag must add the point delta only to the authored column");
+    }
+    return results;
+  });
+  for (const r of results) {
+    expect(r.errors).toEqual([]);
+    expect(r.unchanged).toBe(true);
+    expect(r.actual).toBe(r.zoom);
+    expect(r.logical).toEqual(results[0]!.logical);
+    expect(r.ratio).toBeCloseTo(r.zoom * (r.macPointScale ? .75 : 1), 3);
+    expect(Math.abs(r.delta)).toBeLessThan(2);
+  }
+});

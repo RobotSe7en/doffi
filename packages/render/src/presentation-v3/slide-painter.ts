@@ -1,3 +1,4 @@
+import { alignPresentationTableGrid, presentationTablePaint } from "./table-paint.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { detectUnitlessLineHeight } from "../typography-shared.js";
 import { SourceStyleResolver, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
@@ -17,7 +18,7 @@ import { viewNodeRole } from "../view-nodes.js";
 import { fitPresentationV3Text } from "./text-layout.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
 
-export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
+export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide [data-office-script]{-webkit-font-smoothing:antialiased}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
 
 export async function loadPresentationV3Fonts(document: Document, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">, fonts?: readonly WordWebFont[]): Promise<void> {
   if (!fonts?.length) return;
@@ -37,11 +38,16 @@ export interface PresentationV3SlidePaintOptions {
   readonly svgPrefix?: string;
 }
 /** The active stage and complete print output use this same inert slide painter. */
-export function paintPresentationV3Slide(page: HTMLElement, scene: PresentationV3Scene, options: PresentationV3SlidePaintOptions): void {
-  new SlidePainter(page, options).paint(scene);
+export function paintPresentationV3Slide(page: HTMLElement, scene: PresentationV3Scene, options: PresentationV3SlidePaintOptions): () => void {
+  const painter = new SlidePainter(page, options);
+  painter.paint(scene);
+  // The stage and print paths resolve hosted font aliases in one pass. Fit
+  // the boxes afterwards, just as the active text input does on reconciliation.
+  return () => painter.finishTextLayout();
 }
 class SlidePainter {
   private svgSerial = 0;
+  private readonly textLayouts: (() => void)[] = [];
   private readonly prefix: string;
   constructor(private readonly page: HTMLElement, private readonly options: PresentationV3SlidePaintOptions) { this.prefix = options.svgPrefix ?? "v3-"; }
   paint(scene: PresentationV3Scene): void {
@@ -64,7 +70,10 @@ class SlidePainter {
       const node = [...page.querySelectorAll<HTMLElement>("[data-presentation-object]")].find(node => node.dataset.nodeId === object.node.nodeId);
       if (node) resolveConnector(node, object.definition, objects);
     }
-    decorateLists(page, () => {});
+  }
+  finishTextLayout(): void {
+    for (const layout of this.textLayouts) layout();
+    decorateLists(this.page, () => {});
   }
   private applyStyle(element: HTMLElement, source: SourceStyleNode, scene: PresentationV3Scene): void { for (const [key, value] of Object.entries(scene.resolver.get(source))) element.style.setProperty(key, value); }
   private paintBackground(page: HTMLElement, scene: PresentationV3Scene, generation: number): void {
@@ -81,7 +90,7 @@ class SlidePainter {
     if (coordinateScale !== 1) object = { ...object, geometry: { ...object.geometry, x: object.geometry.x * coordinateScale, y: object.geometry.y * coordinateScale, width: object.geometry.width * coordinateScale, height: object.geometry.height * coordinateScale } };
     const document = parent.ownerDocument, node = document.createElement("div"), { geometry: g, definition } = object;
     this.applyStyle(node, object.source, scene);
-    const insets = [node.style.paddingTop || "0", node.style.paddingRight || "0", node.style.paddingBottom || "0", node.style.paddingLeft || "0"];
+    const insets = textInsets(node);
     for (const [name, value] of Object.entries(object.node.attributes)) if (name.startsWith("data-office-")) node.setAttribute(name, value);
     node.dataset.nodeId = object.node.nodeId; node.dataset.presentationObject = definition.kind; if (object.inherited) node.dataset.presentationInherited = "true";
     node.dataset.presentationCoordinateScale = String(coordinateScale);
@@ -128,30 +137,45 @@ class SlidePainter {
       return;
     }
     if (definition.kind === "table") {
-      const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed";
+      const table = document.createElement("table"); table.style.cssText = "width:100%;height:100%;border-collapse:collapse;table-layout:fixed;white-space:pre-wrap";
       const group = document.createElement("colgroup"); for (const width of definition.grid) { const col = document.createElement("col"); col.style.width = width + "pt"; group.append(col); } table.append(group);
       const source = object.node.children.find(n => n.tagName === "table");
       if (source && scene.sources.has(source.nodeId)) this.applyStyle(table, scene.sources.get(source.nodeId)!, scene);
+      if (table.style.whiteSpace === "normal") table.style.whiteSpace = "pre-wrap";
       for (const child of source?.children ?? object.node.children) table.append(this.sourceNode(child, scene));
-      const flag = (key: string) => object.node.attributes["data-office-table-" + key] === "true";
-      for (const row of table.rows) for (const cell of row.cells) {
-        const emphasis = flag("firstrow") && row.rowIndex === 0 || flag("lastrow") && row.rowIndex === table.rows.length - 1 ||
-          flag("firstcol") && cell.cellIndex === 0 || flag("lastcol") && cell.cellIndex === row.cells.length - 1;
-        if (emphasis) cell.style.fontWeight = "bold";
-        if (!cell.style.backgroundColor && (flag("bandrow") && row.rowIndex % 2 || flag("bandcol") && cell.cellIndex % 2)) cell.style.backgroundColor = "#e7effa";
-        const direction = cell.style.getPropertyValue("--office-text-direction").trim();
-        if (["eaVert", "vert", "vert270"].includes(direction)) cell.style.writingMode = direction === "vert270" ? "sideways-lr" : "vertical-rl";
-        const diagonals: string[] = [];
-        for (const side of ["up", "down"]) {
-          const prefix = "--office-cell-border-" + side;
-          if (cell.style.getPropertyValue(prefix + "-kind").trim() !== "solid") continue;
-          const width = cell.style.getPropertyValue(prefix + "-width") || "1pt", color = cell.style.getPropertyValue(prefix + "-color") || "#000000";
-          const line = "calc(" + width + " / 2)";
-          diagonals.push("linear-gradient(to " + (side === "up" ? "bottom" : "top") + " right,transparent calc(50% - " + line + ")," + color + " 50%,transparent calc(50% + " + line + "))");
+      const place = presentationTablePaint(document, object.node, table.rows.length, definition.grid.length);
+      const positions: { cell: HTMLTableCellElement; row: number; start: number }[] = [];
+      for (const row of table.rows) {
+        for (const cell of row.cells) {
+          const paint = place(row.rowIndex, cell.colSpan, cell.rowSpan, cell.style);
+          positions.push({ cell, row: row.rowIndex, start: paint.start });
+          if (!["top", "right", "bottom", "left"].some(side => cell.style.getPropertyValue("border-" + side + "-style")))
+            cell.style.border = "1px solid #888";
+          cell.dataset.presentationTableCell = "true";
+          if (paint.emphasis) cell.style.fontWeight = "bold";
+          cell.style.backgroundColor = paint.background;
+          // DrawingML cells use tcPr margins. The nested txBody also carries
+          // bodyPr insets for round-trip, but does not add a second text box.
+          const body = cell.firstElementChild;
+          if (body?.localName === "div") (body as HTMLElement).style.padding = "0";
+          const direction = cell.style.getPropertyValue("--office-text-direction").trim();
+          if (["eaVert", "vert", "vert270"].includes(direction)) cell.style.writingMode = direction === "vert270" ? "sideways-lr" : "vertical-rl";
+          const diagonals: string[] = [];
+          for (const side of ["up", "down"]) {
+            const prefix = "--office-cell-border-" + side;
+            if (cell.style.getPropertyValue(prefix + "-kind").trim() !== "solid") continue;
+            const width = cell.style.getPropertyValue(prefix + "-width") || "1pt", color = cell.style.getPropertyValue(prefix + "-color") || "#000000";
+            const line = "calc(" + width + " / 2)";
+            diagonals.push("linear-gradient(to " + (side === "up" ? "bottom" : "top") + " right,transparent calc(50% - " + line + ")," + color + " 50%,transparent calc(50% + " + line + "))");
+          }
+          if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
         }
-        if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
       }
-      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!["top","right","bottom","left"].some(side => cell.style.getPropertyValue("border-" + side + "-style"))) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
+      node.append(table);
+      alignPresentationTableGrid(table, positions);
+      this.decorateText(table);
+      new PresentationTypography().applySyntheticBold(table);
+      return;
     }
     const { preset, adjustments, geometry } = textGeometry(object);
     const computed = document.defaultView!.getComputedStyle(node);
@@ -159,8 +183,7 @@ class SlidePainter {
     if (definition.kind !== "connector") {
       const content = document.createElement("div"); content.className = "presentation-v3-text sdk-ppt-text"; content.dataset.presentationTextObject = object.node.nodeId;
       for (const child of object.node.children) content.append(this.sourceNode(child, scene)); node.append(content); this.decorateText(content);
-      layoutTextBox(node, content, object, preset, adjustments, geometry, insets, () => this.prefix + "shape-" + ++this.svgSerial);
-
+      this.textLayouts.push(() => layoutTextBox(node, content, object, preset, adjustments, geometry, insets, () => this.prefix + "shape-" + ++this.svgSerial));
     }
   }
   private decorateText(content: HTMLElement): void { decoratePresentationText(content); }
@@ -194,6 +217,9 @@ function presentationSourceNode(document: Document, node: SlideNodeView, scene: 
     const element = document.createElement(tag);
     for (const [name, value] of Object.entries(node.attributes)) if (!/^on/i.test(name) && !["src", "srcset", "href", "style", "id"].includes(name)) element.setAttribute(name, value);
     const source = scene.sources.get(node.nodeId); if (source) { for (const [key, value] of Object.entries(scene.resolver.get(source))) element.style.setProperty(key, value); }
+    // Materialized CSS defaults would collapse leading and repeated spaces
+    // inside a run and defeat the text body's own wrapping mode.
+    if (element.style.whiteSpace === "normal") element.style.whiteSpace = "inherit";
     element.dataset.nodeId = node.nodeId;
     if (node.attributes["data-office-field"] === "slidenum" && scene.slideNumber !== undefined) {
       fieldSourceText.set(element, node.text ?? "");
@@ -252,6 +278,10 @@ function decoratePresentationText(content: HTMLElement, typographyEnabled = true
     }
   }
 
+// DrawingML bodyPr defaults, in points. An explicit zero overrides them.
+function textInsets(node: HTMLElement): string[] {
+  return [node.style.paddingTop || "3.6pt", node.style.paddingRight || "7.2pt", node.style.paddingBottom || "3.6pt", node.style.paddingLeft || "7.2pt"];
+}
 function setObjectFrame(node: HTMLElement, g: PresentationGeometry): void {
   node.style.position = "absolute"; node.style.left = g.x + "pt"; node.style.top = g.y + "pt"; node.style.width = g.width + "pt"; node.style.height = g.height + "pt"; node.style.margin = "0"; node.style.padding = "0"; node.style.transform = `rotate(${g.rotation}deg) scale(${g.flipH ? -1 : 1},${g.flipV ? -1 : 1})`; node.style.transformOrigin = "50% 50%";
 }
@@ -268,7 +298,7 @@ function textGeometry(object: PresentationV3SceneObject): { preset: string; adju
   return { preset, adjustments, geometry };
 }
 function layoutTextBox(node: HTMLElement, content: HTMLElement, object: PresentationV3SceneObject, preset: string, adjustments: Record<string, number>, geometry: ReturnType<typeof evaluatePresentationPreset>, insets: readonly string[], nextSvgId: () => string, resetGeometry = false): void {
-  const { definition, geometry: g } = object, document = node.ownerDocument, computed = document.defaultView!.getComputedStyle(node), anchor = computed.getPropertyValue("--office-text-anchor").trim(), textProperties = "text" in definition ? definition.text ?? {} : {}, outline = content.style.outline;
+  const { definition, geometry: g } = object, document = node.ownerDocument, computed = document.defaultView!.getComputedStyle(node), anchor = computed.getPropertyValue("--office-text-anchor").trim() || "t", textProperties = "text" in definition ? definition.text ?? {} : {}, outline = content.style.outline;
   const place = (rect: { x: number; y: number; width: number; height: number }): void => {
     content.style.cssText = "position:absolute;" + textTransform(node, rect) + `;padding:${insets.join(" ")};justify-content:${anchor === "ctr" ? "center" : anchor === "b" ? "flex-end" : "flex-start"};white-space:${textProperties.wrap === false ? "pre" : "pre-wrap"}`;
     if (outline) content.style.outline = outline;
@@ -304,7 +334,7 @@ export function renderPresentationV3TextContent(content: HTMLElement, scene: Pre
   if (object && frame) {
     resetGeometry = parseFloat(frame.style.width) !== object.geometry.width || parseFloat(frame.style.height) !== object.geometry.height;
     frame.style.cssText = ""; for (const [key, value] of Object.entries(scene.resolver.get(object.source))) frame.style.setProperty(key, value);
-    insets = [frame.style.paddingTop || "0", frame.style.paddingRight || "0", frame.style.paddingBottom || "0", frame.style.paddingLeft || "0"]; setObjectFrame(frame, object.geometry);
+    insets = textInsets(frame); setObjectFrame(frame, object.geometry);
     if (object.node.attributes["data-office-hidden"] === "true") frame.style.visibility = "hidden";
   }
   content.replaceChildren(...node.children.map(child => presentationSourceNode(content.ownerDocument, child, scene))); decoratePresentationText(content);
