@@ -25,7 +25,7 @@ export class ColumnarWorkbookStore {
     // Unlike cell revision, this changes even when an eviction and load cancel
     // each other out in the size of the resident set.
     evictionVersion = 0;
-    constructor(public shared: WorkbookV3SharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0) {
+    constructor(public shared: WorkbookV3SharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0, public useNormalRowHeight = false) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);
         for (const sheet of shared.sheets) {
@@ -76,16 +76,21 @@ export class ColumnarWorkbookStore {
       const metadata = sheet.metadata as unknown as
         | { defaultRowHeightCustom?: boolean }
         | undefined;
+      // On Mac the current Normal face supplies the automatic grid height.
+      // Explicit sheet defaults, individual heights and hidden rows still win.
+      if (this.useNormalRowHeight && metadata && !metadata.defaultRowHeightCustom && this.minimumRowHeightPx > 0)
+        return this.minimumRowHeightPx;
       return Math.max(
         sheet.defaultRowHeight ?? 20,
         metadata?.defaultRowHeightCustom ? 0 : this.minimumRowHeightPx,
       );
     }
     /** Transient font measurements change projection axes, never persisted cells or history. */
-    setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx: number): void {
+    setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx: number, useNormalRowHeight = false): void {
         const columnMetricsChanged = this.maximumDigitWidthPx !== maximumDigitWidthPx;
         this.maximumDigitWidthPx = maximumDigitWidthPx;
         this.minimumRowHeightPx = minimumRowHeightPx;
+        this.useNormalRowHeight = useNormalRowHeight;
         for (const sheet of this.shared.sheets) {
             const id = sheet.sheetId, rows = this.rowHeights.get(id)!, bases = this.baseRowHeights.get(id)!, measured = this.measuredRows.get(id)!;
             const rowHeight = this.defaultRowHeight(sheet);
@@ -278,15 +283,22 @@ export class ColumnarWorkbookStore {
             const ids: number[] = [], offsets: number[] = [], sizes: number[] = [];
             const total = tree.prefix(tree.length), fixed = tree.prefix(frozen);
             const collect = (from: number, to: number, minimum: number): void => {
-                let position = from;
-                while (position < Math.min(total, to)) {
-                    const index = tree.indexAt(position), offset = tree.prefix(index), size = tree.get(index);
-                    if (size <= 0 || offset >= to) break;
-                    if (index >= minimum) { ids.push(index); offsets.push(offset); sizes.push(size); }
+                if (from >= Math.min(total, to)) return;
+                // A fractional offset + size can round below the Fenwick
+                // boundary and select the same cell twice. Walk visible
+                // indices directly and use a lower bound only for hidden runs.
+                let index = Math.max(minimum, tree.indexAt(from));
+                while (index < tree.length) {
+                    const offset = tree.prefix(index);
+                    if (offset >= to) break;
+                    const size = tree.get(index);
+                    if (size <= 0) {
+                        index = Math.max(index + 1, tree.indexAt(offset + Number.EPSILON * Math.max(1, total) * 8));
+                        continue;
+                    }
+                    ids.push(index); offsets.push(offset); sizes.push(size);
                     if (ids.length > 100000) throw new Error("Axis viewport exceeds its visible-index budget.");
-                    const next = offset + size;
-                    if (next <= position) break;
-                    position = next;
+                    index++;
                 }
             };
             if (extent > 0 && tree.length) {
@@ -298,7 +310,8 @@ export class ColumnarWorkbookStore {
         const rows = axis(this.rowHeights.get(sheetId)!, metrics.frozenRows, scrollTopPx, viewportHeightPx), cols = axis(this.columnWidths.get(sheetId)!, metrics.frozenColumns, scrollLeftPx, viewportWidthPx);
         return { rows: rows.ids, rowOffsets: rows.offsets, rowHeights: rows.sizes, cols: cols.ids, colOffsets: cols.offsets, colWidths: cols.sizes, totalHeight: metrics.totalHeight, totalWidth: metrics.totalWidth };
     }
-    projectViewport(query: WorkbookViewport): WorkbookViewportFrame {
+    projectViewport(query: WorkbookViewport, missingFormula?: (row: number, column: number) =>
+        { readonly value: import("./types.js").WorkbookCellValue; readonly error: boolean } | undefined): WorkbookViewportFrame {
         const sheet = this.sheet(query.sheetId), filtered = this.filteredRows.get(query.sheetId)!, hidden = this.hiddenRows.get(query.sheetId)!;
         checkWorkbookCoordinate(query.row, query.column);
         if (!Number.isInteger(query.rows) || !Number.isInteger(query.columns) || query.rows < 0 || query.columns < 0 || query.rows * query.columns > 100000 || query.row + query.rows > 1048576 || query.column + query.columns > 16384)
@@ -318,8 +331,13 @@ export class ColumnarWorkbookStore {
                 let value: number | string | boolean | null = null;
                 if (tile) {
                     value = type === CellValueType.Formula ? tile.cachedValues?.get(at) ?? null : type === CellValueType.Number ? tile.numbers[at]! : type === CellValueType.Boolean ? !!tile.numbers[at] : type === CellValueType.String || type === CellValueType.Error ? this.strings.get(tile.stringIds[at]!) : null;
-                    if (type === CellValueType.Formula)
-                        type = value === null ? CellValueType.Blank : typeof value === "number" ? CellValueType.Number : typeof value === "boolean" ? CellValueType.Boolean : tile?.cachedErrors?.has(at) ? CellValueType.Error : CellValueType.String;
+                    if (type === CellValueType.Formula) {
+                        const preview = value === null ? missingFormula?.(row, column) : undefined;
+                        if (preview) value = preview.value;
+                        type = value === null ? CellValueType.Blank : typeof value === "number" ? CellValueType.Number :
+                            typeof value === "boolean" ? CellValueType.Boolean :
+                            (preview?.error ?? tile.cachedErrors?.has(at)) ? CellValueType.Error : CellValueType.String;
+                    }
                     view.setUint32(pos + 4, tile.styleIds[at]!, true);
                 }
                 body[pos] = type;

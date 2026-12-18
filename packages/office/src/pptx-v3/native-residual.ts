@@ -208,6 +208,10 @@ export function replayPptxNativeResidualsInParts(files: Map<string, Uint8Array>,
             continue;
         const root = read(owner.part);
         if (fragment.feature === "animation" || fragment.feature === "transition") {
+            // A slide-level edit overrides only its original transition.
+            // The retained source remains available if the user undoes it.
+            if (fragment.feature === "transition" && model.getNode(owner.rootId)?.attributes["data-office-transition-edited"] === "true")
+                continue;
             const expected = fragment.feature === "animation" ? "timing" : "transition";
             if (detached.uri !== P || detached.name !== expected)
                 return unsupported("A slide residual has an invalid root.");

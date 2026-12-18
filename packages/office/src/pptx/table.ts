@@ -20,8 +20,10 @@ export function importTable(context: Context, source: XmlNode, frame: Html, part
       if (style.content.some(item => typeof item !== "string")) fail(style, "A table style ID must be text.");
       const id = text(style).trim().toUpperCase();
       if (id && !/^\{?00000000-0000-0000-0000-000000000000\}?$/.test(id)) {
+        // Explicit fills on every visible cell override optional row and
+        // column bands. The check below still rejects implicit theme fills.
         if (!context.compatiblePreview || id !== basicAccentStyle ||
-            ["bandRow", "bandCol", "firstCol", "lastCol", "lastRow", "rtl"].some(name => bool(properties, name)))
+            ["firstCol", "lastCol", "lastRow", "rtl"].some(name => bool(properties, name)))
           unsupported(style, "This presentation table style is not supported.");
         const main = context.related("", "officeDocument")!;
         const stylesPart = context.related(main, "tableStyles", false);
@@ -84,7 +86,10 @@ export function importTable(context: Context, source: XmlNode, frame: Html, part
         const header = rowIndex === 0 && bool(properties!, "firstRow");
         css.color = header ? "var(--office-theme-lt1,#ffffff)" : "var(--office-theme-dk1,#000000)";
         if (header) css["font-weight"] = "bold";
-        for (const [, side] of styledEdges) css["border-" + side] = "1pt solid var(--office-theme-lt1,#ffffff)";
+        for (const [, side] of styledEdges) {
+          const weight = header && side === "bottom" && rowSpan === 1 && rows.length > 1 ? 3 : 1;
+          css["border-" + side] = weight + "pt solid var(--office-theme-lt1,#ffffff)";
+        }
       }
       if (p) {
         check(p, ["lnL", "lnR", "lnT", "lnB", "lnTlToBr", "lnBlToTr", "cell3D", "noFill", "solidFill", "gradFill", "headers", "extLst"], A);

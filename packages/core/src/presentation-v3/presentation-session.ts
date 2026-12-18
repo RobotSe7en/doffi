@@ -1,3 +1,4 @@
+import { parseSlideTransition, type PresentationSlideTransition } from "./schema.js";
 import { objectCaptures, prepareObjectTransfer } from "./object-transfer.js";
 import type { PresentationTextRun } from "./clipboard.js";
 import * as paint from "./object-editing.js";
@@ -441,6 +442,21 @@ export class PresentationKernelSession {
             for (const [key, value] of Object.entries(changes.geometry ?? {})) {
                 if (!["x", "y", "width", "height"].includes(key) || !Number.isFinite(value) || (["width", "height"].includes(key) && value <= 0)) fail("Invalid notes placement.");
                 tx.set(chunkId, notes.bodyNodeId, key, value);
+            }
+        }, options);
+    }
+    setSlideTransition(target: string | readonly string[], transition: PresentationSlideTransition, options: KernelOpOptions = {}): Promise<void> {
+        return this.edit(async tx => {
+            const value = presentationValue(parseSlideTransition(transition));
+            const ids = typeof target === "string" ? [target] : target;
+            if (!Array.isArray(ids) || !ids.length || ids.length > 10000) fail("Invalid slide transition targets.");
+            // One transaction for Apply to All. Validate the full selection
+            // before allocating operations, including slides outside the viewport.
+            const views = await this.ensureChunksLoaded([...new Set(ids)]);
+            for (const { chunkId, descriptor } of views) {
+                if (descriptor.deleted) fail("Cannot change the transition of a deleted slide.");
+                // Keep direction, speed and click behavior in one register.
+                tx.set(chunkId, descriptor.rootNodeId, "slideTransition", value);
             }
         }, options);
     }

@@ -10,11 +10,11 @@ const strFromU8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 const strToU8 = (text: string): Uint8Array => new TextEncoder().encode(text);
 beforeAll(async () => { browser = await createPresentationV3Browser(); });
 afterAll(async () => { await browser?.close(); });
-async function fixture(name: string, change: (parts: Record<string, Uint8Array>) => void): Promise<void> {
+async function fixture(name: string, change: (parts: Record<string, Uint8Array>) => void, mode: "compatible" | "strict" = "strict"): Promise<void> {
   const parts = Object.fromEntries(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url)))));
   change(parts);
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt-browser", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importPptxToChunkedPackage(writeOpcZip(new Map(Object.entries(parts))), store, { documentId: "mac-ppt-browser" });
+  await importPptxToChunkedPackage(writeOpcZip(new Map(Object.entries(parts))), store, { documentId: "mac-ppt-browser", mode });
   await browser.install(store);
   await browser.page.evaluate(`(async()=>{
     window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
@@ -592,4 +592,158 @@ it("edits and removes a new bullet, then selects and resizes a tiny adjacent cir
     expect(await circle.boundingBox()).toEqual(before);
     expect(await page.evaluate("errors")).toEqual([]);
   } finally { await close(); }
+});
+
+it("paints solid fills through merged rows and respects transparent overrides of column banding", async () => {
+  await fixture("08-table-merges", parts => {
+    const slide = "ppt/slides/slide1.xml";
+    let index = 0;
+    parts[slide] = strToU8(strFromU8(parts[slide]!)
+      .replace('bandRow="0"', 'bandCol="1"')
+      .replace(/<a:solidFill><a:srgbClr val="FFFFFF"><\/a:srgbClr><\/a:solidFill>/g, () => {
+        const position = index++;
+        if (position === 7) return "";
+        if (position === 4) return "<a:noFill/>";
+        return '<a:solidFill><a:srgbClr val="' + (position === 3 ? "24685F" : "403253") + '"/></a:solidFill>';
+      }));
+  });
+  try {
+    for (const mode of ["readonly", "edit"]) {
+      await browser.page.evaluate(async mode => { await (window as any).e.setMode(mode); await (window as any).e.idle(); }, mode);
+      const fills = await browser.page.locator(".presentation-v3-slide tr").evaluateAll(rows =>
+        rows.map(row => [...row.querySelectorAll("td")].map(cell => getComputedStyle(cell).backgroundColor)));
+      expect(fills[0]).toEqual(["rgb(64, 50, 83)", "rgb(64, 50, 83)"]);
+      expect(fills[1]?.slice(0, 2)).toEqual(["rgb(36, 104, 95)", "rgba(0, 0, 0, 0)"]);
+      expect(fills[2]?.[0]).toBe("rgb(231, 239, 250)");
+    }
+    const colors = await browser.page.evaluate(() => {
+      const w = window as any, scene = w.e.stage.scene;
+      const canvas = document.createElement("canvas");
+      canvas.width = scene.width;
+      canvas.height = scene.height;
+      w.presentationV3.paintPresentationV3Thumbnail(canvas, scene);
+      const table = scene.objects.find((o: any) => o.definition.kind === "table").geometry;
+      const pixel = (col: number, row: number) => Array.from(canvas.getContext("2d")!.getImageData(
+        table.x + (col + .8) * table.width / 3, table.y + (row + .8) * table.height / 3, 1, 1,
+      ).data);
+      return [pixel(1, 0), pixel(0, 2), pixel(1, 2), pixel(2, 2)];
+    });
+    expect(colors).toEqual([[64, 50, 83, 255], [36, 104, 95, 255], [231, 239, 250, 255], [64, 50, 83, 255]]);
+  } finally { await close(); }
+});
+
+it.each([true, false])("uses the same automatic or authored line weight for the series and key (automatic=%s)", async automatic => {
+  await fixture("09-charts", parts => {
+    const chart = "ppt/charts/chart2.xml";
+    const first = parts["ppt/charts/chart1.xml"]!;
+    if (automatic) parts[chart] = strToU8(strFromU8(parts[chart]!).replace(/<c:spPr>.*?<\/c:spPr>/s, ""));
+    parts["ppt/charts/chart1.xml"] = parts[chart]!;
+    parts[chart] = first;
+  });
+  try {
+    const weights = await browser.page.locator(".presentation-v3-slide [data-sdk-chart-line]").evaluateAll(paths =>
+      paths.map(path => {
+        const legend = [...path.closest("svg")!.querySelectorAll("line")].find(line => line.getAttribute("stroke") === path.getAttribute("stroke"));
+        return [path.getAttribute("stroke-width"), legend?.getAttribute("stroke-width")];
+      }));
+    const value = automatic ? "2.25" : "2";
+    expect(weights).toEqual([[value, value]]);
+  } finally { await close(); }
+});
+
+it("isolates theme columns from slide paint and sizes axis gutters from the label font in preview and print", async () => {
+  const gutters: number[] = [];
+  for (const size of [12, 20]) {
+    await fixture("09-charts", parts => {
+      const slide = "ppt/slides/slide1.xml", chart = "ppt/charts/chart1.xml";
+      const background = '<p:bg><p:bgPr><a:solidFill><a:srgbClr val="F1EEDD"/></a:solidFill></p:bgPr></p:bg>';
+      parts[slide] = strToU8(strFromU8(parts[slide]!).replace(/<p:bg>.*?<\/p:bg>/s, "").replace("<p:spTree>", background + "<p:spTree>"));
+      const text = '<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="' + size * 100 + '"/></a:pPr></a:p></c:txPr>';
+      parts[chart] = strToU8(strFromU8(parts[chart]!).replace(/<c:spPr>.*?<\/c:spPr>/s, "")
+        .replace("<c:numFmt", "<c:majorGridlines/><c:numFmt").replace("<c:externalData", text + "<c:externalData"));
+    });
+    try {
+      const states = await browser.page.evaluate<{ fills: string[]; key: string; grid: string; gap: number }[]>(`(async()=>{
+        const read = root => {
+          const svg = root.querySelector('[data-sdk-chart="column"]');
+          const grid = svg.querySelector('[data-sdk-chart-grid="value"]');
+          return {fills: [...svg.querySelectorAll('[data-sdk-chart-point]')].map(bar=>bar.getAttribute('fill')),
+            key: svg.querySelector('[data-sdk-chart-legend-entry] rect').getAttribute('fill'), grid: grid.getAttribute('stroke'),
+            gap: Number(grid.getAttribute('x1')) - Number(svg.querySelector('[data-sdk-chart-label="value-axis"]').getAttribute('x'))};
+        };
+        const print = await presentationV3.renderPresentationV3Print(s);
+        try {return [read(e.stage.slide),read(print.pages[0])]} finally {print.dispose()}
+      })()`);
+      for (const state of states) {
+        expect(state.fills).toEqual(Array(3).fill("rgba(68,114,196,1)"));
+        expect(state.key).toBe(state.fills[0]);
+        expect(state.grid).toBe("rgba(0,0,0,1)");
+        expect(state.gap).toBeGreaterThan(size / 2);
+      }
+      expect(states[0]).toEqual(states[1]);
+      gutters.push(states[0]!.gap);
+    } finally { await close(); }
+  }
+  expect(gutters[1]!).toBeGreaterThan(gutters[0]!);
+});
+
+it("applies the accent table header separator while retaining authored border widths", async () => {
+  await fixture("08-table-merges", parts => {
+    const slide = "ppt/slides/slide1.xml";
+    parts[slide] = strToU8(strFromU8(parts[slide]!)
+      .replace(/<a:tblPr[^>]*\/>/, '<a:tblPr firstRow="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>')
+      .replace(/<a:lnB>.*?<\/a:lnB>/s, "").replace(/<a:lnB>/g, '<a:lnB w="25400">')
+      .replace('marL="0"', 'marL="76200"').replace('lIns="0"', 'lIns="114300"'));
+  }, "compatible");
+  try {
+    const widths = await browser.page.locator(".presentation-v3-slide tr").first()
+      .evaluate(row => [...row.querySelectorAll("td")].map(cell => cell.style.borderBottomWidth));
+    expect(widths).toEqual(["3pt", "2pt"]);
+    const padding = await browser.page.locator(".presentation-v3-slide td").first().evaluate(cell =>
+      [cell, cell.firstElementChild!].map(node => parseFloat(getComputedStyle(node).paddingLeft)));
+    expect(padding).toEqual([8, 0]);
+    const positions = await browser.page.evaluate(`(async()=>{
+      const read = root => {
+        const table = root.querySelector("table"), [title, last] = table.rows[0].cells;
+        const half = (cell, key) => parseFloat(getComputedStyle(cell)[key]) / 2;
+        const shifts = [...table.rows[1].cells].map(cell => parseFloat(getComputedStyle(cell.firstElementChild).marginTop));
+        const scale = table.rows[0].getBoundingClientRect().width / parseFloat(getComputedStyle(table.rows[0]).width);
+        const start = (title.firstElementChild.getBoundingClientRect().left - table.parentElement.getBoundingClientRect().left) / scale;
+        return {start, shifts, expected: [-half(title, "borderBottomWidth"), -half(title, "borderBottomWidth"), -half(last, "borderBottomWidth")]};
+      };
+      const print = await presentationV3.renderPresentationV3Print(s);
+      try { return [read(e.stage.slide), read(print.pages[0])] } finally { print.dispose() }
+    })()`) as { start: number; shifts: number[]; expected: number[] }[];
+    for (const state of positions) {
+      expect(state.start).toBeCloseTo(8, 1);
+      expect(state.shifts).toEqual(state.expected);
+    }
+  } finally { await close(); }
+});
+
+it("uses the slide theme for automatic thumbnail chart colors and honors explicit series fills", async () => {
+  for (const explicit of [false, true]) {
+    await fixture("09-charts", parts => {
+      const theme = "ppt/theme/theme1.xml", chart = "ppt/charts/chart1.xml";
+      parts[theme] = strToU8(strFromU8(parts[theme]!).replace("4472C4", "294E3A"));
+      const source = strFromU8(parts[chart]!);
+      parts[chart] = strToU8(explicit ? source.replace("4472C4", "B1306A") : source.replace(/<c:spPr>.*?<\/c:spPr>/s, ""));
+    });
+    try {
+      const colors = await browser.page.evaluate(() => {
+        const w = window as any, scene = w.e.stage.scene;
+        const canvas = document.createElement("canvas");
+        canvas.width = scene.width;
+        canvas.height = scene.height;
+        w.presentationV3.paintPresentationV3Thumbnail(canvas, scene);
+        const chart = scene.charts.find((c: any) => c.kind === "column");
+        const data = scene.dataSets.find((d: any) => d.dataSetId === chart.dataSetId);
+        const box = scene.objects.find((o: any) => o.definition.chartId === chart.chartId).geometry;
+        const bar = w.presentationV3.planPresentationV3ChartThumbnail(chart, data, box.width, box.height).bars[0];
+        const pixel = canvas.getContext("2d")!.getImageData(box.x + bar.x + bar.width / 2, box.y + bar.y + bar.height / 2, 1, 1);
+        return [Array.from(pixel.data), w.e.stage.slide.querySelector('[data-sdk-chart="column"] [data-sdk-chart-point]').getAttribute("fill")];
+      });
+      expect(colors).toEqual(explicit ? [[177, 48, 106, 255], "rgba(177,48,106,1)"] : [[41, 78, 58, 255], "rgba(41,78,58,1)"]);
+    } finally { await close(); }
+  }
 });

@@ -237,6 +237,19 @@ it("collapses adjacent margins across the measurement batch and suppresses the s
   expect(paper.flatMap(page => page.paragraphs).slice(10).map(line => line.text).join("")).toBe(text.repeat(16));
 });
 
+it("collapses unequal paragraph margins identically on either side of a storage boundary", async () => {
+  const body = [[0,120], [180,180], [60,0]].map(([before, after], i) =>
+    `<w:p><w:pPr><w:spacing w:before="${before}" w:after="${after}" w:line="300" w:lineRule="exact"/></w:pPr><w:r><w:t>段落 ${i}</w:t></w:r></w:p>`).join("");
+  for (const capacity of [3, 2, 1]) {
+    const { paper, modes } = await nativeFlow(body, 8000, capacity);
+    for (const pages of [paper, ...modes]) {
+      const paragraphs = pages[0]!.paragraphs;
+      expect(paragraphs).toHaveLength(3);
+      for (let i = 1; i < 3; i++) expect(paragraphs[i]!.y - paragraphs[i - 1]!.y).toBeCloseTo(32, 1);
+    }
+  }
+});
+
 it("honors the East Asian script even with English proofing and updates adjacent hanging marks after reflow", async () => {
   const fonts = '<w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:eastAsia="宋体"/><w:sz w:val="24"/><w:lang w:val="en-US"/></w:rPr>';
   const run = (value: string) => `<w:p><w:pPr><w:spacing w:line="348" w:lineRule="auto"/></w:pPr><w:r>${fonts}<w:t>${value}</w:t></w:r></w:p>`;

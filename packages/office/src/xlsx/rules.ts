@@ -1,3 +1,4 @@
+import { withoutRevisionUid } from "./excel-metadata.js";
 import { parseWorkbookFormula, WorkbookComparisonSchema } from "@doffi/core";
 import type { WorkbookColorThreshold, WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookRange, WorkbookSheet } from "@doffi/core";
 import { check, elements, fail, S, text, unsupported } from "../ooxml/xml.js";
@@ -86,7 +87,7 @@ export function readDataValidations(root: XmlNode, sheetId: string): Pick<Workbo
   for (const key of ["xWindow", "yWindow"]) if (value(container, key) !== undefined) integer(container, key);
   const result: WorkbookDataValidation[] = [];
   for (const node of elements(container, "dataValidation", S)) {
-    attributes(node, ["type", "errorStyle", "imeMode", "operator", "allowBlank", "showDropDown", "showInputMessage", "showErrorMessage", "errorTitle", "error", "promptTitle", "prompt", "sqref"]);
+    attributes(withoutRevisionUid(node), ["type", "errorStyle", "imeMode", "operator", "allowBlank", "showDropDown", "showInputMessage", "showErrorMessage", "errorTitle", "error", "promptTitle", "prompt", "sqref"]);
     check(node, ["formula1", "formula2"], S);
     if (value(node, "imeMode") !== undefined && value(node, "imeMode") !== "noControl") unsupported(node, "Forced IME modes in data validation are not implemented.");
     const ranges = regions(node), point = origin(ranges), kind = value(node, "type") ?? "none", errorStyle = value(node, "errorStyle") ?? "stop";

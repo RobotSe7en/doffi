@@ -433,4 +433,46 @@ export const presentationRibbonStyles: string = `
 .doffi-wb-root[data-kind="presentation"] .font-group .font-family-field {
   width: 100px;
 }
+
+.doffi-wb-root .wb-transition-strip {
+  display: flex;
+  align-items: center;
+  border: 1px solid #cfcfcf;
+  border-radius: 3px;
+  padding: 0 2px;
+  height: 58px;
+}
+.doffi-wb-root .wb-transition-strip .transition {
+  max-width: clamp(248px, calc(100vw - 650px), 920px);
+  overflow-x: auto;
+  gap: 0;
+  height: 54px;
+  scrollbar-width: none;
+}
+.doffi-wb-root .wb-transition-strip .transition > button {
+  flex: 0 0 clamp(68px, 5.75vw, 92px);
+  height: 54px;
+  gap: 0;
+  padding: 1px 3px;
+}
+.doffi-wb-root .wb-transition-strip .transition > button > span {
+  border: none;
+  height: 37px;
+  width: 54px;
+  background: transparent;
+}
+.doffi-wb-root .wb-transition-strip .transition > button[aria-pressed="true"] {
+  background: #fbe0d8;
+  border: 1px solid #cd7056;
+  border-radius: 3px;
+}
+.doffi-wb-root .wb-transition-strip > button { padding: 0 3px; min-width: 17px; height: 50px; }
+.doffi-wb-root .wb-transition-options,
+.doffi-wb-root .wb-transition-action {
+  display:flex; flex-direction: column; align-items:center; justify-content:center;
+  gap: 4px; font-size:11px; background:transparent; border:0;
+}
+.doffi-wb-root .wb-transition-time input[type="number"] { width: 72px; font-variant-numeric:tabular-nums; }
+.doffi-wb-root .wb-transition-time label { display:flex; align-items:center; gap:5px; }
+.doffi-wb-root .wb-transition-time .ribbon-icon-row > label:first-child { width:130px; justify-content:space-between; }
 `;

@@ -480,11 +480,11 @@ export class WorkbookKernelSession {
         await this.ensureChunksLoaded(this.viewportIds(query));
     }
     /** Host-measured local font axes; no source mutation, revision or undo entry. */
-    async setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx = 0): Promise<void> {
+    async setLayoutMetrics(maximumDigitWidthPx: number, minimumRowHeightPx = 0, useNormalRowHeight = false): Promise<void> {
         this.check();
-        if (!Number.isFinite(maximumDigitWidthPx) || maximumDigitWidthPx <= 0 || maximumDigitWidthPx > 100 || !Number.isFinite(minimumRowHeightPx) || minimumRowHeightPx < 0 || minimumRowHeightPx > 546) throw new DocumentError("InvalidOperation", "Invalid workbook font metrics.");
-        if (this.engine.maximumDigitWidthPx === maximumDigitWidthPx && this.engine.minimumRowHeightPx === minimumRowHeightPx) return;
-        this.engine.setLayoutMetrics(maximumDigitWidthPx, minimumRowHeightPx);
+        if (typeof useNormalRowHeight !== "boolean" || !Number.isFinite(maximumDigitWidthPx) || maximumDigitWidthPx <= 0 || maximumDigitWidthPx > 100 || !Number.isFinite(minimumRowHeightPx) || minimumRowHeightPx < 0 || minimumRowHeightPx > 546) throw new DocumentError("InvalidOperation", "Invalid workbook font metrics.");
+        if (this.engine.maximumDigitWidthPx === maximumDigitWidthPx && this.engine.minimumRowHeightPx === minimumRowHeightPx && this.engine.useNormalRowHeight === useNormalRowHeight) return;
+        this.engine.setLayoutMetrics(maximumDigitWidthPx, minimumRowHeightPx, useNormalRowHeight);
     }
     async querySheetAxisMetrics(sheetId: string): Promise<WorkbookSheetAxisMetrics> { this.check(); return this.engine.querySheetAxisMetrics(sheetId); }
     async queryAxisPosition(sheetId: string, row: number, column: number): Promise<WorkbookAxisPosition> { this.check(); return this.engine.queryAxisPosition(sheetId, row, column); }
@@ -547,13 +547,32 @@ export class WorkbookKernelSession {
             await this.ensureViewport(query);
         }
         if (signal?.aborted) throw new DocumentError("OperationCancelled", "Viewport superseded.");
-        // No await between installing these private frame inputs and removing
-        // them. An editor, formula or export can only see fully loaded tiles.
-        for (const [id, tile] of partial) if (!this.engine.tiles.has(id)) this.engine.tiles.set(id, tile);
-        try { return this.engine.projectViewport(query); }
-        finally {
-            for (const [id, tile] of partial) if (this.engine.tiles.get(id) === tile) this.engine.tiles.delete(id);
-        }
+        // Collect only visible cache misses during the ordinary frame pass.
+        // A preview must never publish a calculation or dirty an imported tile.
+        const project = (resolve: Parameters<ColumnarWorkbookStore["projectViewport"]>[1]) => {
+            // No await while private partial tiles are installed.
+            for (const [id, tile] of partial) if (!this.engine.tiles.has(id)) this.engine.tiles.set(id, tile);
+            try { return this.engine.projectViewport(query, resolve); }
+            finally {
+                for (const [id, tile] of partial) if (this.engine.tiles.get(id) === tile) this.engine.tiles.delete(id);
+            }
+        };
+        const missing: import("../workbook/reference.js").WorkbookReferenceLocation[] = [];
+        const frame = project((row, column) => {
+            missing.push({ sheetId: query.sheetId, row, column });
+            return undefined;
+        });
+        if (!missing.length) return frame;
+        const engine = this.engine, version = this.viewRevision;
+        const task = new RangeTask([], signal, () => {
+            this.check();
+            if (version !== this.viewRevision || engine !== this.engine)
+                throw new DocumentError("RevisionConflict", "Workbook changed during formula preview.");
+        });
+        const updates = await this.formulas.prepareRecalculation(missing, task, areas => this.loadAreas(areas));
+        task.guard();
+        const values = new Map(updates.map(({ at, result }) => [at.row * 16384 + at.column, result]));
+        return project((row, column) => values.get(row * 16384 + column));
     }
     /** Read columnar bases and formula results, including cells without an LWW edit. */
     async querySemanticSlice(query: Extract<SemanticSliceQuery, { targets: unknown }>): Promise<SemanticSliceResult> {
@@ -937,7 +956,7 @@ export class WorkbookKernelSession {
             this.axisSizes.clear(); for (const [key, size] of next) this.axisSizes.set(key, size);
             return;
         }
-        const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
+        const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx, old.useNormalRowHeight), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         for (const [id, tile] of old.tiles) if ([...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
         const formulas = new WorkbookFormulaBridge(engine, this.options.hostLocale);
         formulas.restoreResults(this.formulas.results());

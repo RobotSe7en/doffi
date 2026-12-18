@@ -275,18 +275,25 @@ export class WordV3Editor {
       if (!body || !page) continue;
       const rect = table.getBoundingClientRect(), clip = body.getBoundingClientRect(), pageIndex = Number(page.dataset.wordPageIndex);
       const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom); if (bottom <= top) continue; let x = rect.left;
+      // Auto-fit and percentage tables redistribute the authored grid.
+      // Use the rendered columns, including when the first row is merged.
+      const columns = table.querySelectorAll(":scope > colgroup > col");
+      const boxes = columns.length === grid.length ? Array.from(columns, col => col.getBoundingClientRect()) : [];
+      const measured = boxes.length > 0 && boxes.every(box => box.width > 0);
+      // Persist the drag delta against the source grid. Writing the resolved
+      // widths back here would also resize every untouched auto-fit column.
       for (let index = 0; index < grid.length; index++) {
-        x += grid[index]! * 4 / 3 * this.canvas.zoom;
+        x = measured ? boxes[index]!.right : x + grid[index]! * 4 / 3 * this.canvas.displayScale;
         const handle = this.canvas.stage.ownerDocument.createElement("span"); handle.dataset.wordV3ResizeColumn = String(index); handle.dataset.wordV3ResizeTable = nodeId; handle.dataset.wordV3ResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${x - bounds.left - 3}px;top:${top - bounds.top}px;width:6px;height:${Math.max(8, bottom - top)}px;cursor:col-resize;pointer-events:auto`;
         handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "column", index, widths: grid })); handles.append(handle);
       }
       for (const [index, row] of [...table.querySelectorAll<HTMLTableRowElement>("tr[data-node-id]")].entries()) {
-        const rowId = row.dataset.nodeId!, rowRect = row.getBoundingClientRect(), handle = this.canvas.stage.ownerDocument.createElement("button"), height = rowRect.height * 3 / 4 / this.canvas.zoom - getWordExactRowHeightInset(row);
+        const rowId = row.dataset.nodeId!, rowRect = row.getBoundingClientRect(), handle = this.canvas.stage.ownerDocument.createElement("button"), height = rowRect.height * 3 / 4 / this.canvas.displayScale - getWordExactRowHeightInset(row);
         handle.type = "button"; handle.setAttribute("aria-label", `调整第 ${index + 1} 行高度`); handle.dataset.wordV3ResizeRow = rowId; handle.dataset.wordV3ResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${rowRect.left - bounds.left}px;top:${Math.min(rowRect.bottom, clip.bottom) - bounds.top - 3}px;width:${rowRect.width}px;height:6px;min-height:0;border:0;padding:0;background:transparent;cursor:row-resize;pointer-events:auto`;
         handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId: rowId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "row", height }));
-        handle.addEventListener("keydown", event => { if (!["ArrowUp", "ArrowDown"].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); void this.run(() => { const current = [...this.canvas.stage.querySelectorAll<HTMLTableRowElement>("tr[data-node-id]")].find(row => row.dataset.nodeId === rowId && row.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === chunkId), base = current ? current.getBoundingClientRect().height * .75 / this.canvas.zoom - getWordExactRowHeightInset(current) : height; return this.session.setTableRowHeight({ chunkId, nodeId: rowId }, Math.max(1, base + (event.key === "ArrowDown" ? 1 : -1)), "exact"); }).catch(error => this.error(error)); }); handles.append(handle);
+        handle.addEventListener("keydown", event => { if (!["ArrowUp", "ArrowDown"].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); void this.run(() => { const current = [...this.canvas.stage.querySelectorAll<HTMLTableRowElement>("tr[data-node-id]")].find(row => row.dataset.nodeId === rowId && row.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === chunkId), base = current ? current.getBoundingClientRect().height * .75 / this.canvas.displayScale - getWordExactRowHeightInset(current) : height; return this.session.setTableRowHeight({ chunkId, nodeId: rowId }, Math.max(1, base + (event.key === "ArrowDown" ? 1 : -1)), "exact"); }).catch(error => this.error(error)); }); handles.append(handle);
       }
     }
     this.resizeLayer.replaceChildren(handles);

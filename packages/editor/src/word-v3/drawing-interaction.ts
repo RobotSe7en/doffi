@@ -171,7 +171,7 @@ export class WordV3DrawingInteraction {
       const layout:WordDrawingChanges["layout"]=axis==="x"?{mode:"floating",horizontal:"margin",alignH:mode==="start"?"left":mode==="end"?"right":"center"}:{mode:"floating",vertical:"margin",alignV:mode==="start"?"top":mode==="end"?"bottom":"center"};
       return this.editor.session.updateDrawing(drawings[0]!.nodeId,{layout});
     }
-    const ratio=.75/this.editor.canvas.zoom;
+    const ratio=.75/this.editor.canvas.displayScale;
     const boxes=drawings.map(drawing=>{
       const frame=this.frame(drawing.nodeId);
       if(!frame)throw new DocumentError("InvalidOperation","请先将所选对象滚动到可见区域。");
@@ -200,8 +200,8 @@ export class WordV3DrawingInteraction {
     const document=this.element.ownerDocument,originals=drawings.map(drawing=>{const frame=this.frame(drawing.nodeId);return {drawing,frame,transform:frame?.style.transform??""};}),origin={x:event.clientX,y:event.clientY};let dx=0,dy=0,ended=false;
     const move = (next: PointerEvent): void => {
       if (next.pointerId !== event.pointerId) return;
-      dx = (next.clientX - origin.x) * .75 / editor.canvas.zoom;
-      dy = (next.clientY - origin.y) * .75 / editor.canvas.zoom;
+      dx = (next.clientX - origin.x) * .75 / editor.canvas.displayScale;
+      dy = (next.clientY - origin.y) * .75 / editor.canvas.displayScale;
       for (const { frame, drawing, transform } of originals) {
         if (!frame) continue;
         if (action === "move") frame.style.transform = `translate(${dx}pt,${dy}pt) ${transform}`;
@@ -265,8 +265,8 @@ export class WordV3DrawingInteraction {
       const rect = frame.getBoundingClientRect(), box = previous?.box ?? this.element.ownerDocument.createElement("div");
       const angle = Number(/rotate\(([-.\d]+)deg\)/.exec(frame.style.transform)?.[1] ?? 0);
       const size = this.resizing.get(id);
-      const width = angle ? (size ? size.width / .75 : frame.offsetWidth) * canvas.zoom : rect.width;
-      const height = angle ? (size ? size.height / .75 : frame.offsetHeight) * canvas.zoom : rect.height;
+      const width = angle ? (size ? size.width / .75 : frame.offsetWidth) * canvas.displayScale : rect.width;
+      const height = angle ? (size ? size.height / .75 : frame.offsetHeight) * canvas.displayScale : rect.height;
       const left = rect.left + (rect.width - width) / 2 - bounds.left + canvas.element.scrollLeft;
       const top = rect.top + (rect.height - height) / 2 - bounds.top + canvas.element.scrollTop;
       box.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;transform:rotate(${angle}deg);border:1px solid #2f5496;box-sizing:border-box;pointer-events:none`;

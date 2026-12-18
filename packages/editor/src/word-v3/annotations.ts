@@ -235,7 +235,7 @@ export class WordV3Annotations {
       if(annotation.region?.layoutKey==="word-pages"&&annotation.status!=="needs_reanchor"){
         const page=this.canvas.stage.querySelector<HTMLElement>('[data-word-page-index="'+Number(annotation.region.pageId)+'"]')?.getBoundingClientRect();
         if(page){
-          const rect=annotation.region.rect,ratio=this.canvas.zoom/.75;
+          const rect=annotation.region.rect,ratio=this.canvas.displayScale/.75;
           first=new (element.ownerDocument.defaultView!.DOMRect)(page.left+rect.x*ratio,page.top+rect.y*ratio,rect.width*ratio,rect.height*ratio);
           context.fillStyle="rgba(255,205,30,.24)";
           context.fillRect(first.left-bounds.left,first.top-bounds.top,first.width,first.height);

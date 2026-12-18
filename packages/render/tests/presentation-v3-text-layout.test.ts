@@ -1,6 +1,16 @@
+import { presentationSystemOutline } from "../src/presentation/typography.js";
 import { describe, expect, it } from "vitest";
 import { nextPresentationV3FontScale, growPresentationV3TextBox, songAdvanceAdjustment } from "../src/presentation-v3/text-layout.js";
 describe("presentation v3 bounded native text fitting", () => {
+  it("reserves synthetic outlines for single-weight Mac CJK faces without a registered replacement", () => {
+    for (const face of ["仿宋", "simhei", "kaiti", "新宋体"]) {
+      expect(presentationSystemOutline(face, false, true)).toBe(true);
+      expect(presentationSystemOutline(face, true, true)).toBe(false);
+      expect(presentationSystemOutline(face, false, false)).toBe(false);
+    }
+    for (const face of ["microsoft yahei", "dengxian", "等线", "arial"])
+      expect(presentationSystemOutline(face, false, true)).toBe(false);
+  });
   it("shrinks overflowing text by both width and height and retains native fontScale as the ceiling", () => {
     expect(nextPresentationV3FontScale(.8, { contentWidth: 200, availableWidth: 100, contentHeight: 400, availableHeight: 100 })).toBe(.4);
     expect(nextPresentationV3FontScale(.01, { contentWidth: 10000, availableWidth: 1, contentHeight: 1, availableHeight: 1 })).toBe(.01);

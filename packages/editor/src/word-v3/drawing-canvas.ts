@@ -41,7 +41,7 @@ export class WordDrawingCanvas {
     if (!region) return;
     const page = this.page(region.pageIndex)?.getBoundingClientRect();
     if (!page) return;
-    const ratio = this.editor.canvas.zoom / 0.75;
+    const ratio = this.editor.canvas.displayScale / 0.75;
     return {
       x: page.left + region.x * ratio,
       y: page.top + region.y * ratio,
@@ -79,7 +79,7 @@ export class WordDrawingCanvas {
       const drawing = this.editor.session.getDrawings().find((d) => d.nodeId === id);
       if (frame && drawing && drawing.kind !== "connector" && !frame.querySelector('[contenteditable="true"]')) {
         const rect = frame.getBoundingClientRect(),
-          zoom = this.editor.canvas.zoom;
+          zoom = this.editor.canvas.displayScale;
         const hw = (frame.offsetWidth * zoom) / 2,
           hh = (frame.offsetHeight * zoom) / 2,
           cx = rect.left + rect.width / 2,
@@ -149,7 +149,7 @@ export class WordDrawingCanvas {
       const pageIndex = Number(page.dataset.wordPageIndex);
       const point = (next: PointerEvent) => {
         const rect = page.getBoundingClientRect(),
-          ratio = 0.75 / this.editor.canvas.zoom;
+          ratio = 0.75 / this.editor.canvas.displayScale;
         return {
           x: clamp(next.clientX - rect.left, 0, rect.width) * ratio,
           y: clamp(next.clientY - rect.top, 0, rect.height) * ratio,
@@ -268,7 +268,7 @@ export class WordDrawingCanvas {
             other = side === a ? b : a;
           const delta =
             ((grip === a ? 1 : -1) * (h ? p.x : p.y)) /
-            Math.max(1, (h ? frame.offsetWidth : frame.offsetHeight) * this.editor.canvas.zoom);
+            Math.max(1, (h ? frame.offsetWidth : frame.offsetHeight) * this.editor.canvas.displayScale);
           const remaining = 1 - crop[a] - crop[b],
             old = crop[side];
           crop[side] = clamp(old + delta * remaining, 0, 1 - crop[other] - 0.001);

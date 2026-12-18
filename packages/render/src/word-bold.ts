@@ -1,4 +1,5 @@
 import { ownedViewStyle, ownViewStyle } from "./view-nodes.js";
+import { parseFastCssColor } from "./drawing/color.js";
 
 // Word simulates bold on single-weight faces by stroking the existing outline
 // and reserving about 2% of an em per glyph. Measure in the face's units so
@@ -64,6 +65,15 @@ const fallbackSizes = { arabic: "1.12em", latin: "0.78em", symbols: "1.08em" };
 const familyKey = (stack: string): string =>
   stack.split(",", 1)[0]!.trim().replace(/^["']|["']$/g, "").toLowerCase();
 
+// Mac's optical edge boost fills the counters of light CJK glyphs. Use
+// relative luminance of the resolved ink, including inherited/theme colors.
+function lightInk(color: string): boolean {
+  const rgb = parseFastCssColor(color);
+  if (!rgb) return false;
+  const linear = (c: number) => c <= 10 ? c / 3294.6 : ((c / 255 + 0.055) / 1.055) ** 2.4;
+  return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b) > 0.5;
+}
+
 // Use the host's actual font registrations ahead of the system family table.
 // In particular a real bold or variable face must never get a second outline.
 function registeredWeights(document: Document): Map<string, number> {
@@ -84,6 +94,7 @@ export function wordBoldProjection(document: Document, balance: boolean) {
     node: HTMLElement;
     stroke: string | undefined;
     screenStroke: string;
+    lightCjk: boolean;
     spacing: string | undefined;
     baseWeight: string | undefined;
     adjust: "bitmap" | keyof typeof fallbackSizes | undefined;
@@ -126,10 +137,11 @@ export function wordBoldProjection(document: Document, balance: boolean) {
         screenStroke = "--sdk-word-mac-cjk-stroke";
       else if (system && (family === "academy engraved let" || family === "zapfino"))
         screenStroke = "--sdk-word-mac-display-stroke";
-      pending.push({ node, stroke, spacing, baseWeight, adjust, screenStroke });
+      const lightCjk = !!mac && node.dataset.wordScript === "eastAsia" && lightInk(css.color);
+      pending.push({ node, stroke, spacing, baseWeight, adjust, screenStroke, lightCjk });
     },
     apply(): void {
-      for (const { node, stroke, spacing, baseWeight, adjust, screenStroke } of pending) {
+      for (const { node, stroke, spacing, baseWeight, adjust, screenStroke, lightCjk } of pending) {
         if (adjust === "bitmap") {
           // Apple bitmap strikes otherwise grow to 1.25 em at small sizes.
           ownViewStyle(node, "font-size-adjust");
@@ -144,17 +156,19 @@ export function wordBoldProjection(document: Document, balance: boolean) {
         }
         if (stroke) {
           ownViewStyle(node, "font-synthesis-weight", "-webkit-text-stroke-width", "-webkit-font-smoothing");
-          node.style.setProperty("-webkit-font-smoothing", "auto");
+          node.style.setProperty("-webkit-font-smoothing", lightCjk ? "var(--sdk-word-light-smoothing, auto)" : "auto");
           node.style.setProperty("font-synthesis-weight", "none");
-          node.style.webkitTextStrokeWidth = adjust === "symbols"
+          node.style.webkitTextStrokeWidth = lightCjk
+            ? `var(--sdk-word-light-stroke, var(--sdk-word-hidpi-stroke, ${stroke}))`
+            : adjust === "symbols"
             ? `var(--sdk-word-mac-symbol-stroke, ${stroke})`
             : `calc(var(--sdk-word-hidpi-stroke, ${stroke}) + var(${screenStroke}, 0px))`;
         } else {
           // Keep true bold in the chosen font. Only Mac's live low-density
           // screen needs the optical edge adjustment. Print uses the face alone.
           ownViewStyle(node, "-webkit-font-smoothing", "-webkit-text-stroke-width");
-          node.style.setProperty("-webkit-font-smoothing", "var(--sdk-word-mac-smoothing, antialiased)");
-          node.style.webkitTextStrokeWidth = adjust === "latin"
+          node.style.setProperty("-webkit-font-smoothing", lightCjk ? "antialiased" : "var(--sdk-word-mac-smoothing, antialiased)");
+          node.style.webkitTextStrokeWidth = lightCjk ? "0px" : adjust === "latin"
             ? "calc(0.2px + var(--sdk-word-mac-stroke, 0px))" : "var(--sdk-word-mac-edge, 0px)";
         }
         if (spacing !== undefined) {

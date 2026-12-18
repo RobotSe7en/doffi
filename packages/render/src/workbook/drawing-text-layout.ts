@@ -36,11 +36,13 @@ export interface WorkbookChartTextLayoutInput {
 export interface WorkbookChartTitleContentInput {
   readonly source: HTMLElement; readonly chart: DeepReadonly<WorkbookChart>; readonly role: WorkbookChartTextRole;
   readonly widthPt: number; readonly heightPt: number;
+  readonly fitHeight?: boolean;
   /** Current formatted scalar for a reference title; absent for rich text.
    * Imported chart cache text is never a fallback. */
   readonly value?: string;
 }
 interface TextBodyLayoutInput {
+  readonly fitHeight?: boolean;
   readonly source: HTMLElement; readonly text: WorkbookDrawingTextView; readonly widthPt: number; readonly heightPt: number;
   readonly properties: DeepReadonly<DrawingTextProperties> | undefined;
   readonly geometry: (width: number, height: number) => PresentationPresetGeometry;
@@ -78,7 +80,7 @@ export function layoutWorkbookChartTexts(scope: HTMLElement, inputs: readonly Wo
  * A reference display owns no source UTF-16 offsets, even if its characters
  * happen to equal an imported title cache. */
 export function layoutWorkbookChartTitleContents(scope: HTMLElement, inputs: readonly WorkbookChartTitleContentInput[],
-  limits: WorkbookDrawingTextLimits & { readonly maxCodeUnits?: number } = {}, fontProbes?: FontProbeCache): WorkbookDrawingTextBatch {
+  limits: WorkbookDrawingTextLimits & { readonly maxCodeUnits?: number } = {}, fontProbes?: FontProbeCache): WorkbookDrawingTextBatch & { readonly codeUnits: number } {
   const document = scope.ownerDocument, view = document.defaultView, maxNodes = limits.maxNodes ?? 50_000, maxUnits = limits.maxCodeUnits ?? 8 * 1024 * 1024;
   if (!scope.isConnected || !view || !Number.isSafeInteger(maxNodes) || maxNodes < 1 || !Number.isSafeInteger(maxUnits) || maxUnits < 1)
     throw new DocumentError("InvalidOperation", "Chart title contents require a connected surface and positive budgets.");
@@ -130,12 +132,12 @@ export function layoutWorkbookChartTitleContents(scope: HTMLElement, inputs: rea
       units += text.element.textContent?.length ?? 0;
       if (units > maxUnits) throw new DocumentError("ResourceLimitExceeded", "Chart title contents exceed their source and display text budget.");
       text.element.dataset.officeChartTextRole = role;
-      bodies.push({ source: bodySource, text, properties, widthPt: input.widthPt, heightPt: input.heightPt,
+      bodies.push({ source: bodySource, text, properties, fitHeight: !!input.fitHeight, widthPt: input.widthPt, heightPt: input.heightPt,
         geometry: (width, height) => evaluatePresentationPreset("rect", width, height), flipH: false, flipV: false });
     }
     // The measurement pass's own accounting includes all display nodes and its
     // root; keep simultaneous source probes inside the same peak budget.
-    return layoutTextBodies(scope, bodies, { ...limits, maxNodes: Math.max(1, maxNodes - transientNodes) }, input => input, fontProbes);
+    return { ...layoutTextBodies(scope, bodies, { ...limits, maxNodes: Math.max(1, maxNodes - transientNodes) }, input => input, fontProbes), codeUnits: units };
   } finally {
     for (const probe of probes) probe.remove();
   }
@@ -230,6 +232,13 @@ function layoutTextBodies<T>(scope: HTMLElement, inputs: readonly T[], limits: W
       // declared text rectangle so that oversized insets do not appear to fit.
       const overflow = (): boolean => { const size = measured(); return !!item.geometry.textRect && (size.height > size.availableHeight + 1 || size.width > size.availableWidth + 1); };
       apply(scale);
+      if (item.input.fitHeight && item.geometry.textRect) {
+        // Preserve the title width and actual fonts while measuring wrapped
+        // lines and insets. A fixed flex height would include all free space.
+        text.style.height = "auto";
+        const natural = Math.max(1, text.scrollHeight) * .75;
+        item.resize(item.width, Math.min(item.height, natural));
+      }
       if (properties?.autoFit === "normal") for (let pass = 0; pass < maxPasses && overflow(); pass++) {
         const size = measured(), next = Math.max(.01, scale * Math.min(.95, Math.sqrt(size.availableHeight / Math.max(1, size.height)), size.availableWidth / Math.max(1, size.width)));
         if (next >= scale) break; scale = next; apply(scale);
@@ -240,7 +249,9 @@ function layoutTextBodies<T>(scope: HTMLElement, inputs: readonly T[], limits: W
       const exceeded = overflow();
       text.style.justifyContent = item.anchor === "ctr" ? "center" : item.anchor === "b" ? "flex-end" : item.anchor === "just" ? "space-between" : item.anchor === "dist" ? "space-around" : "flex-start";
       if (item.centered && item.geometry.textRect) {
-        const rect = item.geometry.textRect, width = text.getBoundingClientRect().width * .75;
+        // Use local border-box dimensions. Client rects already include the
+        // host zoom and would offset a centered title a second time.
+        const rect = item.geometry.textRect, width = parseFloat(view.getComputedStyle(text).width) * .75;
         text.style.left = rect.x + (rect.width - width) / 2 + "pt";
       }
       if (item.geometry.textRect && (item.horizontal !== "overflow" || item.vertical !== "overflow")) {

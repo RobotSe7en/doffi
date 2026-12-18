@@ -56,7 +56,7 @@ interface FloatingTableContext {
   readonly ownerChunkId: string; readonly node: WordNodeView; readonly record?: WordChunkView["records"][number];
   readonly leftPx: number; readonly topPx: number; readonly widthPx: number; readonly heightPx: number; readonly bottomDistancePx: number; readonly remainingChunks: number;
 }
-interface Progress { previousMargin?: number; reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { precedingMargin: number; previousMargin: number; reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -266,7 +266,7 @@ export class OffscreenMeasurePool {
   private active: Job | undefined;
   private scheduled = false;
   private readonly scheduler: WordTaskScheduler;
-  private readonly theme: HTMLStyleElement;
+  readonly theme: HTMLStyleElement;
   private readonly ownsTheme: boolean;
   private readonly fontState: WordChunkFontState = { loadedFontFamilies: new Set(), requests: new Map() };
   private readonly languageCache = new WordLanguageProjectionCache();
@@ -623,7 +623,10 @@ export class OffscreenMeasurePool {
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
         return drawing.layout.mode === "floating" && drawing.layout.wrap !== "none" ? [drawing.nodeId] : [];
       }));
-      progress = { reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
+      // Continue the same margin collapse across storage and measurement
+      // boundaries without loading another chunk or retaining live nodes.
+      const precedingMargin = this.index.precedingMargin(job.id);
+      progress = { precedingMargin, previousMargin: precedingMargin, reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
     if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
@@ -894,7 +897,8 @@ export class OffscreenMeasurePool {
       // A bounded layout unit can end inside a list. Suppress its trailing
       // contextual space against the next paragraph, even before it mounts.
       const tail = batch[batch.length - 1];
-      if (tail && next && batchableParagraph(next) &&
+      if (tail && next && /^(p|h[1-6])$/.test(next.tagName) &&
+          !next.properties.continuationOf && !next.attributes["data-word-native-object"] &&
           (tail.attributes["data-word-style"] ?? tail.tagName) === (next.attributes["data-word-style"] ?? next.tagName)) {
         const end = batch.length === 1 ? currentElement : flow.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(tail.nodeId) + '"]');
         if (end && dom.document.defaultView!.getComputedStyle(end).getPropertyValue("--word-contextual-spacing").trim() === "1") {
@@ -969,7 +973,7 @@ export class OffscreenMeasurePool {
       for (const element of flowBlocks) bottom = Math.max(bottom, element.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
       for (const note of dom.scope.querySelectorAll<HTMLElement>(".sdk-word-notes > *")) bottom = Math.max(bottom, note.getBoundingClientRect().bottom - origin.top - (measuredPageCount - 1) * pitch);
       const trailing = flowBlocks[flowBlocks.length - 1];
-      progress.previousMargin = trailing?.matches("p,h1,h2,h3,h4,h5,h6") && next
+      progress.previousMargin = trailing?.matches("p,h1,h2,h3,h4,h5,h6")
         ? Math.max(0, parseFloat(dom.document.defaultView!.getComputedStyle(trailing).marginBottom) || 0) : 0;
       const consumed = (measuredPageCount - 1) * pitch + (columns === 1 ? Math.min(area, Math.max(0, bottom)) / area : ((paginator.endColumn ?? 0) + Math.min(area, Math.max(0, columnBottom)) / area) / columns) * pitch - inset / area * pitch;
       for (const block of batch) {
@@ -1079,7 +1083,9 @@ export class OffscreenMeasurePool {
   // A subpixel prefix change can move the origin of the continuation.
   private currentMeasurement(chunkId: string): WordMeasuredChunk | undefined {
     const cached = this.results.get(chunkId);
-    return cached && !cached.metrics.estimated && Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001 ? cached : undefined;
+    return cached && !cached.metrics.estimated &&
+      (cached.metrics.precedingMarginPx ?? 0) === this.index.precedingMargin(chunkId) &&
+      Math.abs((cached.metrics.startInsetPx ?? 0) - this.index.chunkStartInset(chunkId)) < 0.000001 ? cached : undefined;
   }
   /** Ordered measurement is the authoritative full-document pagination boundary. */
   async measureAll(): Promise<void> {
@@ -1118,6 +1124,7 @@ export class OffscreenMeasurePool {
   private reuseSuffix(progress: Progress): boolean {
     const old = progress.previous, cursor = progress.cursor;
     if (!old || progress.row || cursor < progress.reuseFrom || cursor >= progress.nodes.length) return false;
+    if (!cursor && (old.result.metrics.precedingMarginPx ?? 0) !== progress.precedingMargin) return false;
     const advance = old.advances.get(cursor); if (advance === undefined) return false;
     const pitch = this.index.pitchForChunk(old.result.chunkId), delta = progress.advance - advance;
     const absoluteDelta = progress.initialInset + delta - (old.result.metrics.startInsetPx ?? 0), pages = Math.round(absoluteDelta / pitch);
@@ -1131,11 +1138,13 @@ export class OffscreenMeasurePool {
       for (const font of sample.values) { const key = font.requestedFamily + "\u0000" + font.selectedFamily, current = progress.fonts.get(key); progress.fonts.set(key, current ? { ...font, glyphAuditComplete: current.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...current.missingCharacters, ...font.missingCharacters])] } : font); }
     }
     progress.hasHiddenText ||= old.result.hasHiddenText ?? false;
+    progress.previousMargin = old.result.metrics.trailingMarginPx ?? 0;
     progress.advance = old.result.metrics.heightPx + delta; progress.cursor = progress.nodes.length;
     return true;
   }
   private completed(chunkId: string, progress: Progress): WordMeasuredChunk {
-    return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset }, fragments: progress.fragments, fonts: [...progress.fonts.values()], hasHiddenText: progress.hasHiddenText };
+    return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset,
+      precedingMarginPx: progress.precedingMargin, trailingMarginPx: progress.previousMargin }, fragments: progress.fragments, fonts: [...progress.fonts.values()], hasHiddenText: progress.hasHiddenText };
   }
   dispose(): void {
     if (this.disposed) return; this.disposed = true;

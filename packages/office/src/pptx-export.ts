@@ -1,4 +1,4 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel } from "@doffi/core";
+import { readSlideTransition, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import { writeOpcZip } from "./document-zip.js";
 import { attributes, declaration, empty, escapeXml } from "./export/xml.js";
@@ -132,6 +132,23 @@ export function exportPptxParts(document: ContentDocumentModel, options: PptxExp
             ctx.opc.relate(surface.part, "slide", relativePart(surface.part, owner.part));
             const master = story.notesMasterId ? notesMasterSurfaceById.get(story.notesMasterId)!.part : notesMasterParts[0]!;
             ctx.opc.relate(surface.part, "notesMaster", relativePart(surface.part, master));
+        }
+        const wipe = surface.node.attrs["data-office-wipe"];
+        if ((slide || layout || surface.kind === "master") && wipe !== undefined) {
+            const { effect, speed, advanceOnClick, advanceAfterMs, durationMs } = readSlideTransition(surface.node.attrs);
+            const timing = attributes({ spd: speed, advClick: advanceOnClick ? 1 : 0,
+                ...(advanceAfterMs === undefined ? {} : { advTm: advanceAfterMs }),
+                ...(durationMs === undefined ? {} : {
+                    "xmlns:p14": "http://schemas.microsoft.com/office/powerpoint/2010/main",
+                    "xmlns:mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+                    "mc:Ignorable": "p14", "p14:dur": durationMs,
+                }) });
+            let content = wipe === "none" ? "" : empty("p:wipe", { dir: wipe });
+            if (effect) {
+                const { kind, ...params } = effect;
+                content = empty("p:" + kind, "thruBlk" in params ? { thruBlk: params.thruBlk ? 1 : 0 } : params);
+            }
+            part.add("<p:transition" + timing + ">" + content + "</p:transition>");
         }
         if (surface.kind === "master" || surface.kind === "layout" || surface.kind === "notes-master") {
             const hf: Record<string, number> = {};

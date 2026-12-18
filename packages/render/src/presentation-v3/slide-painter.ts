@@ -1,3 +1,4 @@
+import { alignPresentationTableGrid, presentationTablePaint } from "./table-paint.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { detectUnitlessLineHeight } from "../typography-shared.js";
 import { SourceStyleResolver, DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset, slideMarksStyle } from "@doffi/core";
@@ -17,7 +18,7 @@ import { viewNodeRole } from "../view-nodes.js";
 import { fitPresentationV3Text } from "./text-layout.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
 
-export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
+export const PRESENTATION_V3_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide [data-office-script]{-webkit-font-smoothing:antialiased}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
 
 export async function loadPresentationV3Fonts(document: Document, scene: Pick<PresentationV3Scene, "view" | "sources" | "resolver">, fonts?: readonly WordWebFont[]): Promise<void> {
   if (!fonts?.length) return;
@@ -142,25 +143,39 @@ class SlidePainter {
       if (source && scene.sources.has(source.nodeId)) this.applyStyle(table, scene.sources.get(source.nodeId)!, scene);
       if (table.style.whiteSpace === "normal") table.style.whiteSpace = "pre-wrap";
       for (const child of source?.children ?? object.node.children) table.append(this.sourceNode(child, scene));
-      const flag = (key: string) => object.node.attributes["data-office-table-" + key] === "true";
-      for (const row of table.rows) for (const cell of row.cells) {
-        const emphasis = flag("firstrow") && row.rowIndex === 0 || flag("lastrow") && row.rowIndex === table.rows.length - 1 ||
-          flag("firstcol") && cell.cellIndex === 0 || flag("lastcol") && cell.cellIndex === row.cells.length - 1;
-        if (emphasis) cell.style.fontWeight = "bold";
-        if (!cell.style.backgroundColor && (flag("bandrow") && row.rowIndex % 2 || flag("bandcol") && cell.cellIndex % 2)) cell.style.backgroundColor = "#e7effa";
-        const direction = cell.style.getPropertyValue("--office-text-direction").trim();
-        if (["eaVert", "vert", "vert270"].includes(direction)) cell.style.writingMode = direction === "vert270" ? "sideways-lr" : "vertical-rl";
-        const diagonals: string[] = [];
-        for (const side of ["up", "down"]) {
-          const prefix = "--office-cell-border-" + side;
-          if (cell.style.getPropertyValue(prefix + "-kind").trim() !== "solid") continue;
-          const width = cell.style.getPropertyValue(prefix + "-width") || "1pt", color = cell.style.getPropertyValue(prefix + "-color") || "#000000";
-          const line = "calc(" + width + " / 2)";
-          diagonals.push("linear-gradient(to " + (side === "up" ? "bottom" : "top") + " right,transparent calc(50% - " + line + ")," + color + " 50%,transparent calc(50% + " + line + "))");
+      const place = presentationTablePaint(document, object.node, table.rows.length, definition.grid.length);
+      const positions: { cell: HTMLTableCellElement; row: number; start: number }[] = [];
+      for (const row of table.rows) {
+        for (const cell of row.cells) {
+          const paint = place(row.rowIndex, cell.colSpan, cell.rowSpan, cell.style);
+          positions.push({ cell, row: row.rowIndex, start: paint.start });
+          if (!["top", "right", "bottom", "left"].some(side => cell.style.getPropertyValue("border-" + side + "-style")))
+            cell.style.border = "1px solid #888";
+          cell.dataset.presentationTableCell = "true";
+          if (paint.emphasis) cell.style.fontWeight = "bold";
+          cell.style.backgroundColor = paint.background;
+          // DrawingML cells use tcPr margins. The nested txBody also carries
+          // bodyPr insets for round-trip, but does not add a second text box.
+          const body = cell.firstElementChild;
+          if (body?.localName === "div") (body as HTMLElement).style.padding = "0";
+          const direction = cell.style.getPropertyValue("--office-text-direction").trim();
+          if (["eaVert", "vert", "vert270"].includes(direction)) cell.style.writingMode = direction === "vert270" ? "sideways-lr" : "vertical-rl";
+          const diagonals: string[] = [];
+          for (const side of ["up", "down"]) {
+            const prefix = "--office-cell-border-" + side;
+            if (cell.style.getPropertyValue(prefix + "-kind").trim() !== "solid") continue;
+            const width = cell.style.getPropertyValue(prefix + "-width") || "1pt", color = cell.style.getPropertyValue(prefix + "-color") || "#000000";
+            const line = "calc(" + width + " / 2)";
+            diagonals.push("linear-gradient(to " + (side === "up" ? "bottom" : "top") + " right,transparent calc(50% - " + line + ")," + color + " 50%,transparent calc(50% + " + line + "))");
+          }
+          if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
         }
-        if (diagonals.length) cell.style.backgroundImage = diagonals.join(",");
       }
-      node.append(table); for (const cell of table.querySelectorAll<HTMLElement>("td,th")) { if (!["top","right","bottom","left"].some(side => cell.style.getPropertyValue("border-" + side + "-style"))) cell.style.border = "1px solid #888"; cell.dataset.presentationTableCell = "true"; } this.decorateText(table); return;
+      node.append(table);
+      alignPresentationTableGrid(table, positions);
+      this.decorateText(table);
+      new PresentationTypography().applySyntheticBold(table);
+      return;
     }
     const { preset, adjustments, geometry } = textGeometry(object);
     const computed = document.defaultView!.getComputedStyle(node);

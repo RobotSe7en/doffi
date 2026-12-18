@@ -457,9 +457,41 @@ export class PresentationV3Editor {
     if (mode === "readonly") { this.cropTarget = undefined; this.stage.holdRendering(false); this.cancelDrag(); }
     this.updateChromeVisibility(); this.decorate(); this.renderCollaboration(); this.emit();
   }
-  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.cropTarget = undefined; this.selected.clear(); this.activeTableCell = null; this.tableEnd = undefined; await this.stage.showSlide(indexOrId); }
+  async showSlide(indexOrId: number | string): Promise<void> { if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); await this.finishTextEdit(); if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition before switching slides."); this.cancelDrag(); this.cropTarget = undefined; this.selected.clear(); this.activeTableCell = null; this.tableEnd = undefined; this.cancelAdvance(); await this.stage.showSlide(indexOrId); }
   select(nodeIds: readonly string[]): void { this.previewTextFormat(null); this.cropTarget = undefined; this.tableEnd = undefined; const available = new Set((this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.objects : [])?.map(object => object.nodeId) ?? []); this.selected.clear(); nodeIds.forEach(id => { if (available.has(id)) this.selected.add(id); }); if (!this.activeTableCell || !this.selected.has(this.activeTableCell.tableNodeId)) this.activeTableCell = null; this.options.onSelectionChange?.(this.selectedNodeIds); this.decorate(); this.emit(); const id = this.selectedNodeIds[0]; if (id) this.session.sendPresence({ chunkId: this.stage.activeChunkId!, anchor: { kind: "node-item", nodeId: id }, status: "idle" }); }
+  private pendingAdvance?: AbortController | undefined;
+  private cancelAdvance(): void {
+    this.pendingAdvance?.abort();
+    this.pendingAdvance = undefined;
+  }
+  private scheduleAdvance(): void {
+    this.cancelAdvance();
+    if (!this.presentationMode || this.disposed) return;
+    const delay = this.stage.transition.advanceAfterMs, id = this.stage.activeChunkId;
+    if (delay === undefined || !id) return;
+    const controller = this.pendingAdvance = new AbortController();
+    const win = this.element.ownerDocument.defaultView!;
+    let timer: number | undefined;
+    controller.signal.addEventListener("abort", () => win.clearTimeout(timer), { once: true });
+    const start = (remaining: number): void => {
+      if (controller.signal.aborted) return;
+      const interval = Math.min(remaining, 2147483647);
+      timer = win.setTimeout(() => {
+        if (controller.signal.aborted || id !== this.stage.activeChunkId || !this.presentationMode) return;
+        if (remaining > interval) return start(remaining - interval);
+        const slides = this.playableSlides(), at = slides.findIndex(slide => slide.chunkId === id);
+        if (at < 0) return;
+        if (at + 1 < slides.length) this.navigateSlides("pagedown");
+        else this.run(() => this.setPresentationMode(false));
+      }, interval);
+    };
+    // The dwell time starts once the incoming slide is fully visible.
+    const animation = this.stage.transitionFinished;
+    if (animation) void animation.then(() => start(delay), () => {});
+    else start(delay);
+  }
   private onSlide(view: SlideChunkView): void {
+    this.scheduleAdvance();
     this.highlightComment(view);
     if (this.stage.scene?.view === view) this.fontAuditSource = {chunkId:view.chunkId,styles:this.session.getStyles(),formatRevision:this.session.loadedChunk(view.chunkId).formatRevision};
     else this.auditSourceFonts(view);
@@ -923,6 +955,7 @@ export class PresentationV3Editor {
     host.style.margin = this.presentationMode ? `calc(${inset} + 50px) ${inset}` : "";
     host.style.minHeight = this.presentationMode ? "0" : "240px";
     this.stage.setPresenting(this.presentationMode);
+    this.scheduleAdvance();
     if (!this.presentationMode) { this.showControls?.element.remove(); this.showControls = undefined; }
     if (this.toolbar) this.toolbar.style.display = this.presentationMode || !this.chrome.toolbar ? "none" : "flex";
     if (this.collaboration) this.collaboration.style.display = this.presentationMode || !this.chrome.collaboration ? "none" : "block";
@@ -1040,6 +1073,6 @@ export class PresentationV3Editor {
     const runs = this.session.getStyles().presentation.collaboration?.agentRunChunks ?? {}; for (const [run, ids] of Object.entries(runs)) if (ids.includes(view.chunkId)) { const item = document.createElement("div"); item.textContent = "Agent " + run; button(item, "撤回本次直写", "revert-agent-run", () => this.revertAgentRun(run)); collaboration.append(item); }
     for (const annotation of view.annotations) { const item = document.createElement("div"); item.dataset.annotationId = annotation.annotationId; item.style.cssText = "white-space:pre-wrap;padding:6px 0;border-top:1px solid #ddd"; item.textContent = annotation.body + " · " + annotation.status; button(item, "解决", "resolve-comment", () => this.session.updateAnnotation(view.chunkId, annotation.annotationId, { status: "resolved" })); collaboration.append(item); }
   }
-  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
+  dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.cancelAdvance(); this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
 }
 export function mountPresentationV3Editor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationV3Editor { return new PresentationV3Editor(container, session, options); }

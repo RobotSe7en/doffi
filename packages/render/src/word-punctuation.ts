@@ -3,7 +3,7 @@ import type { DeepReadonly, WordMetadata } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { HANGING_CLOSING_PUNCTUATION } from "./typography-shared.js";
 import { stripCssCommentsAndStrings } from "./css-selectors.js";
-import { isMeasuredViewContent, markViewNode, viewNodeRole } from "./view-nodes.js";
+import { isMeasuredViewContent, markViewNode, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 
 const paragraphSelector = "p,h1,h2,h3,h4,h5,h6";
 const atomSelector =
@@ -470,7 +470,11 @@ export function wordPunctuationLayout(
     beforeSet = new Set(before?.characters),
     afterSet = new Set(after?.characters);
   const spacing = options?.characterSpacingControl;
+  const lastAlignments = new Map<HTMLElement, [string, string]>();
   function reset(): void {
+    for (const [paragraph, [value, priority]] of lastAlignments)
+      paragraph.style.setProperty("text-align-last", value, priority);
+    lastAlignments.clear();
     for (const element of overlays.splice(0)) {
       if (viewNodeRole(element) === "unwrap") element.replaceWith(...element.childNodes);
       else element.remove();
@@ -1078,6 +1082,21 @@ export function wordPunctuationLayout(
       for (const _phase of fitPunctuation(punctuation, glyphs, paragraph, css, range, step, false, filteredHanging)) {
         /* Preserve layout order around floats and tables. */
       }
+    }
+    // A closing mark pulled back from a soft wrap hangs outside the measure.
+    // Word still distributes the remaining advance on that line, even when
+    // the mark ends the paragraph. Ordinary short last lines stay ragged.
+    const justify = toFit.filter(({ css, glyphs, punctuation }) => {
+      const last = glyphs.at(-1);
+      return last && fullWidth.test(last.text) && /\p{Terminal_Punctuation}/u.test(last.text) &&
+        punctuation.some(item => item.glyph === last && item.span.style.inlineSize === "0px") &&
+        css.textAlignLast === "auto" && css.direction === "ltr" &&
+        ["left", "start", "justify"].includes(css.textAlign);
+    });
+    for (const { paragraph } of justify) {
+      lastAlignments.set(paragraph, [paragraph.style.textAlignLast, paragraph.style.getPropertyPriority("text-align-last")]);
+      ownViewStyle(paragraph, "text-align-last");
+      paragraph.style.textAlignLast = "justify";
     }
   }
   return { reset, measure };

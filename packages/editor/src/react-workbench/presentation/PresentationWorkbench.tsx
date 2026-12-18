@@ -4,6 +4,7 @@ import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { completeRibbonTabs } from "../ribbon-tabs.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
+import { SlideTransitions } from "./SlideTransitions.js";
 import { DrawingPresetSchema } from "@doffi/core";
 import type {
   PresentationWorkbenchProps,
@@ -333,6 +334,11 @@ export function PresentationWorkbench(
           }
         />
       ),
+    },
+    {
+      id: "transitions",
+      label: "切换",
+      render: () => <SlideTransitions runtime={runtime} disabled={busy || composing || mode !== "edit"} />,
     },
     {
       id: "slideshow",

@@ -30,7 +30,7 @@ export function WorkbookComments({controller:c}:{controller:WorkbookController})
     const move=(e:PointerEvent)=>{
       if (e.buttons || c.state.editing) {clear();return;}
       const box=el.getBoundingClientRect(), x=e.clientX-box.left,y=e.clientY-box.top;
-      const hit=surface.hitTest(x/surface.zoom,y/surface.zoom);
+      const hit=surface.hitTest(x/surface.screenScale,y/surface.screenScale);
       const thread=hit?.region==="cell" && c.commentAt(hit.row,hit.column);
       if (!thread) clear();
       else setTip(old=>old?.thread===thread ? old : {thread,x:Math.max(0,Math.min(x+12,box.width-264)),y:Math.max(0,Math.min(y+16,box.height-150))});

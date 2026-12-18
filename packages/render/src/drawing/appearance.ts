@@ -217,6 +217,7 @@ export function strokeAttributes(
   style: DrawingPaintStyle,
   prefix = "--office-line",
   fallback = "none",
+  defaultWidth = 0.75,
 ): Record<string, string | number> {
   const kind = property(style, prefix + "-kind"),
     color =
@@ -227,7 +228,7 @@ export function strokeAttributes(
           : fallback === "none"
             ? "none"
             : resolvedColor(document, style, prefix, fallback);
-  const width = numeric(style, prefix + "-width", 0.75),
+  const width = numeric(style, prefix + "-width", defaultWidth),
     dash = property(style, prefix + "-dash", "solid");
   const patterns: Record<string, readonly number[]> = {
     dash: [4, 3],

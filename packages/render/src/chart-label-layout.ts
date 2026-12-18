@@ -16,6 +16,15 @@ export function chartLegendPlan(sizes: readonly { readonly width: number; readon
     if (horizontal) { x += size.width + 8; band = Math.max(band, size.height); } else { y += size.height + 4; band = Math.max(band, size.width); }
   }
   if (![width, height].every(Number.isFinite)) throw new DocumentError("ResourceLimitExceeded", "Chart legend placement exceeds finite coordinates.");
+  // Center each wrapped row independently within the widest row.
+  if (horizontal) for (let start = 0; start < entries.length;) {
+    let end = start + 1;
+    while (end < entries.length && entries[end]!.y === entries[start]!.y) end++;
+    const offset = (width - entries[end - 1]!.x - sizes[end - 1]!.width) / 2;
+    if (offset > 0) for (let i = start; i < end; i++)
+      entries[i] = Object.freeze({ x: entries[i]!.x + offset, y: entries[i]!.y });
+    start = end;
+  }
   return Object.freeze({ width, height, entries: Object.freeze(entries) });
 }
 

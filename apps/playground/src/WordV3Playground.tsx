@@ -93,7 +93,7 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     <V3HostFileInput fileInputRef={fileInputRef} kind="Word" extension="docx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
-    {opened && <WordWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
+    {opened && <WordWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} canvas={{ fonts: wordWebFonts, macPointScale: /^Mac/.test(navigator.platform) }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       onReadComparisonDocument={(file, signal) => readWordV3ComparisonDocument(file, signal, DEFAULT_OFFICE_FILE_BYTES)} hostActions={hostActions} />}
     {!opened && <div role="status">正在准备文档…<button onClick={onBack}>返回首页</button><button onClick={() => void open()}>新建文档</button></div>}

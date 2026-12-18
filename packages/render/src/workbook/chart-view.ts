@@ -82,7 +82,7 @@ export function createWorkbookChartView(source: HTMLElement, chart: DeepReadonly
       do { account(1); if (walker.currentNode.nodeType === 3) accountText(walker.currentNode.textContent!.length); } while (walker.nextNode());
       element.append(title);
     }
-    const scene = renderBasicChart(element, chart, data, widthPt, heightPt, id, account, { formatNumber: options.formatNumber, ...(options.formatCategory ? { formatCategory: options.formatCategory } : {}), pieValues: "magnitude", negativeColumns: "white", showLabelsOverMaximum: chart.showLabelsOverMaximum ?? false, orientation: workbookDrawingOrientation(source),
+    const scene = renderBasicChart(element, chart, data, widthPt, heightPt, id, account, { defaultAxisColor: "#000000", defaultGridColor: "#000000", formatNumber: options.formatNumber, ...(options.formatCategory ? { formatCategory: options.formatCategory } : {}), pieValues: "magnitude", negativeColumns: "white", showLabelsOverMaximum: chart.showLabelsOverMaximum ?? false, orientation: workbookDrawingOrientation(source),
       // MS-OI29500 §2.1.1571: specified multiple series disable by-point
       // variation, even when visibility later leaves only one rendered series.
       varyColors: (chart.varyColors ?? chart.kind === "pie") && chart.series.length === 1, accountText, onTextRun: run => { textRuns.push(run); }, ...(options.layout ? { layout: options.layout } : {}), ...(title ? { title } : {}), style: styleProbe });

@@ -4,7 +4,7 @@ export function workbookScrollbarThumb(total: number, viewport: number, track: n
   const size = Math.min(track, Math.max(22, track * Math.min(1, viewport / Math.max(1, total))));
   return { size, offset: total > viewport ? Math.min(1, position / (total - viewport)) * (track - size) : 0 };
 }
-export interface LogicalWorkbookScrollerOptions { readonly onScroll: (position: WorkbookScrollPosition) => void; readonly inertia?: boolean; readonly zoom?: () => number }
+export interface LogicalWorkbookScrollerOptions { readonly onScroll: (position: WorkbookScrollPosition) => void; readonly inertia?: boolean; readonly headerWidth?: number; readonly zoom?: () => number }
 /** Scroll positions are JS doubles. DOM tracks remain viewport sized, so neither
  * CSS height limits nor device-pixel rounding can truncate the worksheet. */
 export class LogicalWorkbookScroller {
@@ -19,7 +19,7 @@ export class LogicalWorkbookScroller {
     const track = (vertical: boolean): [HTMLDivElement, HTMLDivElement] => {
       const bar = doc.createElement("div"), thumb = doc.createElement("div");
       bar.dataset.workbookScrollbar = vertical ? "vertical" : "horizontal"; bar.setAttribute("role", "scrollbar"); bar.setAttribute("aria-orientation", vertical ? "vertical" : "horizontal");
-      bar.style.cssText = `position:absolute;background:#eef0f3;touch-action:none;${vertical ? "right:0;top:24px;bottom:14px;width:14px" : "left:48px;right:14px;bottom:0;height:14px"}`;
+      bar.style.cssText = `position:absolute;background:#eef0f3;touch-action:none;${vertical ? "right:0;top:24px;bottom:14px;width:14px" : "left:" + (options.headerWidth ?? 48) + "px;right:14px;bottom:0;height:14px"}`;
       thumb.style.cssText = `position:absolute;background:#a5acb8;border-radius:5px;${vertical ? "width:10px;left:2px" : "height:10px;top:2px"}`;
       bar.append(thumb); host.append(bar);
       let dragging: { pointer: number; start: number; value: number } | undefined;
@@ -55,8 +55,9 @@ export class LogicalWorkbookScroller {
     this.stopInertia();
     this.vertical.style.left=rtl?"0":"";
     this.vertical.style.right=rtl?"":"0";
-    this.horizontal.style.left=rtl?"14px":"48px";
-    this.horizontal.style.right=rtl?"48px":"14px";
+    const inset = (this.options.headerWidth ?? 48) + "px";
+    this.horizontal.style.left=rtl?"14px":inset;
+    this.horizontal.style.right=rtl?inset:"14px";
     this.paint();
   }
   get position(): WorkbookScrollPosition { return { top: this.top, left: this.left }; }

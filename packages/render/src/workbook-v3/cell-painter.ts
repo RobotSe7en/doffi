@@ -1,3 +1,4 @@
+import { singleWeightCjkFamily } from "../font-scripts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontFamily } from "../fonts.js";
@@ -17,7 +18,7 @@ interface CanvasTextEntry {
 }
 interface CanvasTextStyle {
   readonly size: number; readonly base: string; readonly ascii: string; readonly eastAsia: string;
-  readonly rotation: number; readonly wrap: boolean;
+  readonly rotation: number; readonly wrap: boolean; readonly outlineBase: boolean; readonly outlineAscii: boolean; readonly outlineEastAsia: boolean;
 }
 interface VisualRuleBase { readonly ruleId: string; readonly sheetId: string; readonly ranges: readonly WorkbookRange[]; readonly priority: number; readonly showValue?: boolean }
 export type WorkbookV3VisualRule = VisualRuleBase & (
@@ -68,15 +69,28 @@ export class WorkbookCanvasCellPainter {
         style["font-family"] ??
         '"Liberation Sans","Noto Sans CJK SC",sans-serif';
     const family = this.resolvedFamily(sourceFamily);
-    const prefix = `${style["font-style"] ?? "normal"} ${style["font-weight"] ?? "normal"} ${size}px `,
-      base = prefix + family;
+    const weight = style["font-weight"] ?? "normal";
+    const synthetic = this.macPointScale && (weight === "bold" || Number(weight) >= 600);
+    const outline = (stack: string): boolean => {
+      const primary = unquote(stack.split(",")[0]!.trim()).toLowerCase();
+      if (!singleWeightCjkFamily(primary)) return false;
+      for (const face of this.document.fonts) if (unquote(face.family).toLowerCase() === primary) return false;
+      return true;
+    };
     const firstFamily = unquote(sourceFamily.split(",")[0]!.trim());
-    const font = (role: string | undefined): string => role && unquote(role) !== firstFamily ? prefix + this.resolvedFamily(JSON.stringify(unquote(role))) : base;
+    const stack = (role: string | undefined): string => role && unquote(role) !== firstFamily ? this.resolvedFamily(JSON.stringify(unquote(role))) : family;
+    const ascii = stack(style["--office-font-ascii"]), eastAsia = stack(style["--office-font-east-asia"]);
+    const outlineBase = synthetic && outline(family);
+    const outlineAscii = ascii === family ? outlineBase : synthetic && outline(ascii);
+    const outlineEastAsia = eastAsia === family ? outlineBase : synthetic && outline(eastAsia);
+    const font = (name: string, stroke: boolean) =>
+      `${style["font-style"] ?? "normal"} ${stroke ? "normal" : weight} ${size}px ${name}`;
     const result = {
       size,
-      base,
-      ascii: font(style["--office-font-ascii"]),
-      eastAsia: font(style["--office-font-east-asia"]),
+      base: font(family, outlineBase),
+      ascii: font(ascii, outlineAscii),
+      eastAsia: font(eastAsia, outlineEastAsia),
+      outlineBase, outlineAscii, outlineEastAsia,
       rotation: Number(style["--office-cell-text-rotation"] ?? 0),
       wrap:
         (style["--office-cell-wrap"] ?? style["--office-cell-wrap-text"]) !==
@@ -129,7 +143,7 @@ export class WorkbookCanvasCellPainter {
     const widthStyle = native?.columnWidthFontCssClass ? this.resolver.get({ tag: "span", attrs: { class: native.columnWidthFontCssClass }, parent: root }) : style;
     return JSON.stringify([style, widthStyle].map(face => ["font-family", "font-size", "font-weight", "font-style", "--office-font-ascii", "--office-font-east-asia"].map(key => face[key])));
   }
-  constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, readonly themeCss: string, hostLocale?: string, private readonly fontProbes: FontProbeCache = new FontProbeCache()) {
+  constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, readonly themeCss: string, hostLocale?: string, private readonly fontProbes: FontProbeCache = new FontProbeCache(), private readonly macPointScale = false) {
     // Spreadsheet cells are single-line unless wrapping is authored. The
     // HTML resolver's normal white-space default otherwise measures every
     // character and wraps cells which have no native wrapText instruction.
@@ -236,14 +250,17 @@ export class WorkbookCanvasCellPainter {
     const alignment = horizontal === "right" ? "right" : horizontal === "center" || horizontal === "centerContinuous" ? "center" : "left";
     const indent = Number(style["--office-cell-indent"] ?? 0) * fontSize * .8, xx = alignment === "right" ? box.x + box.width - 3 - indent : alignment === "center" ? box.x + box.width / 2 : box.x + 3 + indent;
     const vertical = style["--office-cell-vertical"] ?? "bottom", lineHeight = fontSize * 1.2;
+    // Canvas top is the top of the em box. Center the leading around that
+    // box instead of putting the entire leading below a centered line.
+    const leading = this.macPointScale && vertical === "center" ? (lineHeight - fontSize) / 2 : 0;
     const hasUnderline = style["--office-font-underline"] !== undefined ? style["--office-font-underline"] !== "none" : /underline/.test(style["text-decoration-line"] ?? "");
     const hasStrike = style["--office-font-strike"] !== undefined ? style["--office-font-strike"] === "true" : /line-through/.test(style["text-decoration-line"] ?? "");
     const fillStyle = displayColor ?? this.color(style, "--office-cell-foreground", style.color ?? "#20252d");
     // Plain scalar glyphs whose measured ink fits the cell need no per-cell
     // Canvas save/clip stack. Other cells retain the complete clipping path.
     if (this.paintFont?.context === ctx && typeof cell.value !== "string" && !wrap && !rotation && !text.includes("\n")
-      && !hasUnderline && !hasStrike && !shrinkToFit && !["fill", "justify", "distributed"].includes(horizontal)) {
-      const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2) : box.y + Math.max(2, box.height - lineHeight - 2);
+      && !face.outlineAscii && !face.outlineEastAsia && !hasUnderline && !hasStrike && !shrinkToFit && !["fill", "justify", "distributed"].includes(horizontal)) {
+      const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lineHeight) / 2 + leading) : box.y + Math.max(2, box.height - lineHeight - 2);
       let bounds = cached?.bounds;
       if (!bounds || bounds.font !== this.paintFont.font) {
         ctx.textAlign = "left"; ctx.textBaseline = "top";
@@ -266,17 +283,30 @@ export class WorkbookCanvasCellPainter {
       let line = "";
       for (const char of Array.from(source)) { if (line && ctx.measureText(line + char).width > box.width - 6) { lines.push(line); line = ""; } line += char; } lines.push(line);
     }
-    const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
-    if (rotation && rotation !== 255) { ctx.translate(box.x + box.width / 2, box.y + box.height / 2); ctx.rotate(-(rotation <= 90 ? rotation : 90 - rotation) * Math.PI / 180); ctx.textAlign = "center"; lines.forEach((line, i) => ctx.fillText(line, 0, (i - lines.length / 2) * lineHeight)); }
+    const yy = vertical === "top" ? box.y + 2 : vertical === "center" ? box.y + Math.max(0, (box.height - lines.length * lineHeight) / 2 + leading) : box.y + Math.max(2, box.height - lines.length * lineHeight - 2);
+    // The native Mac renderer strokes single-weight CJK faces, including
+    // digits set in that face. Keep the original advances for wrapping.
+    const draw = (value: string, x: number, y: number, outline: boolean): void => {
+      ctx.fillText(value, x, y);
+      if (outline) {
+        ctx.strokeStyle = ctx.fillStyle;
+        ctx.lineJoin = "round";
+        ctx.lineWidth = fontSize * .04;
+        ctx.strokeText(value, x, y);
+      }
+    };
+    if (rotation && rotation !== 255) { ctx.translate(box.x + box.width / 2, box.y + box.height / 2); ctx.rotate(-(rotation <= 90 ? rotation : 90 - rotation) * Math.PI / 180); ctx.textAlign = "center"; lines.forEach((line, i) => draw(line, 0, (i - lines.length / 2) * lineHeight, face.outlineBase)); }
     else lines.forEach((line, i) => {
       const px = rotation === 255 ? box.x + box.width / 2 : xx; if (rotation === 255) ctx.textAlign = "center";
       // Choose the native east-Asian role for CJK runs while preserving source
       // font names. The shared formatter owns date/locale semantics.
-      this.useFont(ctx, /[\u2e80-\u9fff\uf900-\ufaff]/.test(line) ? face.eastAsia : face.ascii);
+      const eastAsian = /[\u2e80-\u9fff\uf900-\ufaff]/.test(line);
+      const outline = eastAsian ? face.outlineEastAsia : face.outlineAscii;
+      this.useFont(ctx, eastAsian ? face.eastAsia : face.ascii);
       const spacing = horizontal === "distributed" ? Array.from(line) : horizontal === "justify" && /\s/.test(line) ? line.split(/(?<=\s)/) : undefined;
       let paintedWidth = hasUnderline || hasStrike || spacing ? ctx.measureText(line).width : 0;
-      if (spacing && spacing.length > 1 && paintedWidth < box.width - 6) { const gap = (box.width - 6 - paintedWidth) / (spacing.length - 1); let position = box.x + 3; for (const part of spacing) { ctx.fillText(part, position, yy + i * lineHeight); position += ctx.measureText(part).width + gap; } paintedWidth = box.width - 6; }
-      else ctx.fillText(line, px, yy + i * lineHeight);
+      if (spacing && spacing.length > 1 && paintedWidth < box.width - 6) { const gap = (box.width - 6 - paintedWidth) / (spacing.length - 1); let position = box.x + 3; for (const part of spacing) { draw(part, position, yy + i * lineHeight, outline); position += ctx.measureText(part).width + gap; } paintedWidth = box.width - 6; }
+      else draw(line, px, yy + i * lineHeight, outline);
       if (hasStrike) { const start = ctx.textAlign === "right" ? px - paintedWidth : ctx.textAlign === "center" ? px - paintedWidth / 2 : px; ctx.strokeStyle = ctx.fillStyle; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(start, yy + i * lineHeight + fontSize * .5); ctx.lineTo(start + paintedWidth, yy + i * lineHeight + fontSize * .5); ctx.stroke(); }
       if (hasUnderline) {
         const accounting = /Accounting/.test(style["--office-font-underline"] ?? ""), width = accounting ? box.width - 6 : paintedWidth, start = accounting ? box.x + 3 : ctx.textAlign === "right" ? px - width : ctx.textAlign === "center" ? px - width / 2 : px;

@@ -152,8 +152,13 @@ export function wordTabLayout(document: Document, word: DeepReadonly<WordMetadat
           const width = widths[item]!;
           tab.style.inlineSize = width + "px";
           const leader = stop?.leader;
-          if (leader && leader !== "none")
+          if (leader && leader !== "none" && width > 0) {
+            // Hidden overflow makes the bottom edge of an inline block its
+            // baseline. Clip the repeated glyphs without losing the text baseline.
+            tab.style.overflow = "clip";
+            tab.style.verticalAlign = "baseline";
             tab.textContent = leaderText[leader].repeat(Math.min(2000, Math.ceil(width / pixelsPerPoint)));
+          }
         });
       }
     }

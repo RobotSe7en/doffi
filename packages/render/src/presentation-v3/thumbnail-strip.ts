@@ -1,6 +1,7 @@
+import { presentationTablePaint } from "./table-paint.js";
 import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
 import type { PresentationKernelSession, PresentationStyles, SlideNodeView } from "@doffi/core";
-import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail } from "./chart-thumbnail.js";
+import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail, thumbnailChartPalette } from "./chart-thumbnail.js";
 import { svgPath } from "../drawing/svg.js";
 import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
 import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
@@ -121,27 +122,37 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
       } else { context.fillStyle = "#dbe4ec"; context.fillRect(0, 0, g.width, g.height); context.strokeRect(0, 0, g.width, g.height); context.beginPath(); context.moveTo(0, g.height); context.lineTo(g.width * .4, g.height * .3); context.lineTo(g.width, g.height); context.stroke(); }
     } else if (definition.kind === "chart") {
       const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId);
-      if (chart && data) paintPresentationV3ChartThumbnail(context, planPresentationV3ChartThumbnail(chart, data, g.width, g.height), g.width, g.height);
+      if (chart && data) {
+        const palette = thumbnailChartPalette(canvas.ownerDocument, chart, data, scene.resolver, style);
+        paintPresentationV3ChartThumbnail(context, planPresentationV3ChartThumbnail(chart, data, g.width, g.height), g.width, g.height, palette);
+      }
     } else if (definition.kind === "table") {
       const table = node.children.find(child => child.tagName === "table") ?? node;
       const rows = table.children.flatMap(child => child.tagName === "tbody" || child.tagName === "thead" ? child.children : child.tagName === "tr" ? [child] : []);
-      const heights = rows.map(row => parseFloat(cssFor(row)?.height ?? "") || g.height / rows.length);
-      const total = heights.reduce((a, b) => a + b, 0);
-      let y = 0;
+      const offsets = (sizes: readonly number[], extent: number) => {
+        const scale = extent / sizes.reduce((a, b) => a + b, 0);
+        const result = [0];
+        for (const size of sizes) result.push(result[result.length - 1]! + size * scale);
+        return result;
+      };
+      const x = offsets(definition.grid, g.width);
+      const y = offsets(rows.map(row => parseFloat(cssFor(row)?.height ?? "") || g.height / rows.length), g.height);
+      const place = presentationTablePaint(canvas.ownerDocument, node, rows.length, definition.grid.length);
       for (const [r, row] of rows.entries()) {
-        const rowHeight = heights[r]! * g.height / total;
-        let x = 0;
-        row.children.forEach((cell, i) => {
-          const width = definition.grid[i] ?? g.width / definition.grid.length;
-          context.save(); context.translate(x, y);
-          context.fillStyle = cssFor(cell)?.["background-color"] ?? "transparent";
-          context.fillRect(0, 0, width, rowHeight);
-          context.strokeRect(0, 0, width, rowHeight);
-          paintText(cell, width, rowHeight);
+        for (const cell of row.children) {
+          if (cell.tagName !== "td" && cell.tagName !== "th") continue;
+          const css = cssFor(cell), rowSpan = Number(cell.attributes.rowspan) || 1;
+          const paint = place(r, Number(cell.attributes.colspan) || 1, rowSpan, {
+            color: css?.color ?? "#000", getPropertyValue: key => css?.[key] ?? "",
+          });
+          const width = x[paint.end]! - x[paint.start]!, height = y[r + rowSpan]! - y[r]!;
+          context.save(); context.translate(x[paint.start]!, y[r]!);
+          context.fillStyle = paint.background;
+          context.fillRect(0, 0, width, height);
+          context.strokeRect(0, 0, width, height);
+          paintText(cell, width, height);
           context.restore();
-          x += width;
-        });
-        y += rowHeight;
+        }
       }
     } else {
       const preset = definition.kind === "geometry" ? definition.preset : definition.kind === "connector" ? definition.routing === "straight" ? "straightConnector1" : "bentConnector3" : "rect", evaluated = definition.kind === "geometry" && definition.customGeometry ? evaluatePresentationCustomGeometry(definition.customGeometry, g.width, g.height) : evaluatePresentationPreset(preset, g.width, g.height);

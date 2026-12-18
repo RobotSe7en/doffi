@@ -459,7 +459,8 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   async fitPages(fit: "single" | "multiple" | "width"): Promise<void> {
     const canvas = this.editor.canvas, page = canvas.layout.page(this.state.pageIndex), width = Math.max(240, canvas.element.clientWidth - 48), height = Math.max(200, canvas.element.clientHeight - 36);
     const single = Math.min(width / page.rect.width, height / page.rect.height), value = fit === "width" ? width / page.rect.width : fit === "multiple" ? Math.min(single * .85, (width - 24) / (page.rect.width * 2), height / (page.rect.height * 2 + 24)) : single;
-    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(2, Math.floor(value*100)/100))); this.refresh();
+    const zoom = value * canvas.zoom / canvas.displayScale;
+    this.zoomFit = fit; await this.editor.setZoom(Math.max(.25, Math.min(2, Math.floor(zoom*100)/100))); this.refresh();
   }
   commands(): readonly WorkbenchCommandState[] {
     return this.registry.commands();

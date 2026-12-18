@@ -37,6 +37,8 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
     latest = useRef(props);
   latest.current = props;
   const [id] = useState(() => props.instanceId ?? createWorkbenchId()),
+    [folded, setFolded] = useState(false),
+    wasFolded = useRef(false),
     [active, setActive] = useState(props.activeTab ?? "home"),
     [compact, setCompact] = useState(false),
     [size, setSize] = useState(""),
@@ -61,10 +63,11 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
   const requested = props.activeTab ?? active,
     current = props.tabs.find((tab) => tab.id === requested),
     selected = current && allowed(current) ? requested : "home",
-    collapsed = mode === "readonly" && selected === "home";
+    collapsed = folded || (mode === "readonly" && selected === "home");
   const select = (value: string): void => {
     const tab = latest.current.tabs.find((item) => item.id === value);
     if (!tab || !allowed(tab)) return;
+    setFolded(false);
     setActive(value);
     latest.current.onTabChange?.(value);
     setTips(false);
@@ -459,8 +462,19 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
             hidden={!visible(tab)}
             disabled={!allowed(tab)}
             onPointerDown={(event) => event.preventDefault()}
-            onClick={() => select(tab.id)}
+            onClick={(event) => {
+              if (event.detail <= 1) wasFolded.current = folded;
+              select(tab.id);
+            }}
+            onDoubleClick={() => setFolded(!wasFolded.current)}
+            aria-expanded={selected === tab.id && !collapsed}
             onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                if (tab.id === selected) setFolded(!folded);
+                else select(tab.id);
+                return;
+              }
               if (
                 !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)
               )
@@ -516,7 +530,7 @@ export function OfficeChrome(props: OfficeChromeProps): ReactElement {
           </div>
         ))}
       </div>
-      {props.kind !== "workbook" && !collapsed && (
+      {!collapsed && (
         <RibbonScrollButtons ribbon={ribbon} selected={selected} />
       )}
       <div className="wb-content">

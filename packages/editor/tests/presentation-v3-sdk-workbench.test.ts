@@ -1123,3 +1123,63 @@ it("crops and replaces a picture without changing its identity or resetting the 
     await page.evaluate(`(async()=>{await photo.instance.dispose();await photo.session.dispose()})()`);
   }
 });
+
+it("edits a slide wipe in the ribbon and updates stage behavior through undo and redo", async () => {
+  const p = harness.page;
+  await p.evaluate(async () => {
+    const w = window as any;
+    w.effects = await w.createPresentationWorkbench();
+    w.effects.instance.setTab("transitions");
+  });
+  const read = () => p.evaluate(async () => {
+    const { instance, failures } = (window as any).effects;
+    await instance.settled();
+    const stage = instance.editor.stage;
+    return { ...stage.transition, click: stage.advancesOnClick, failures };
+  });
+  try {
+    await p.getByRole("button", { name: "擦除", exact: true }).click({ timeout: 2000 });
+    expect(await read()).toMatchObject({ wipe: "r", speed: "fast", click: true, failures: [] });
+    await p.getByLabel("擦除方向").selectOption("d", { timeout: 2000 });
+    expect((await read()).wipe).toBe("d");
+    await p.getByLabel("持续时间", { exact: true }).selectOption("med", { timeout: 2000 });
+    expect((await read()).speed).toBe("med");
+    expect(await p.getByLabel("持续时间", { exact: true }).locator("option:checked").innerText()).toBe("00.75");
+    const timings = await p.evaluate(() => {
+      const { stage } = (window as any).effects.instance.editor;
+      stage.previewTransition();
+      const clip = stage.root.querySelector(".presentation-v3-outgoing")?.getAnimations()[0]?.effect;
+      return [clip?.getTiming().duration, clip?.getKeyframes().at(-1).clipPath];
+    });
+    expect(timings).toEqual([750, "inset(100% 0px 0px)"]);
+    await p.getByRole("checkbox", { name: "单击鼠标时" }).uncheck({ timeout: 2000 });
+    expect((await read()).click).toBe(false);
+    await p.getByRole("button", { name: "无", exact: true }).click();
+    expect((await read()).wipe).toBe("none");
+    await p.evaluate(async () => (window as any).effects.session.undo());
+    expect(await read()).toMatchObject({ wipe: "d", speed: "med", click: false, failures: [] });
+    await p.evaluate(async () => (window as any).effects.session.redo());
+    expect((await read()).wipe).toBe("none");
+    await p.getByRole("button",{name:"推入",exact:true}).click();
+    await p.getByLabel("推入方向").selectOption("l");
+    expect((await read()).effect).toEqual({kind:"push",dir:"l"});
+    await p.getByRole("button",{name:"分割",exact:true}).click();
+    await p.getByLabel("分割方向").selectOption("horzin");
+    expect((await read()).effect).toEqual({kind:"split",orient:"horz",dir:"in"});
+    await p.getByRole("checkbox",{name:"自动换片间隔"}).check();
+    const delay = p.getByLabel("自动换片间隔（秒）",{exact:true});
+    await delay.fill("2.35"); await delay.press("Enter");
+    expect((await read()).advanceAfterMs).toBe(2350);
+    await p.getByLabel("持续时间",{exact:true}).selectOption("custom");
+    const duration = p.getByLabel("自定义持续时间（秒）",{exact:true});
+    await duration.fill("1.25"); await duration.press("Enter");
+    expect((await read()).durationMs).toBe(1250);
+    await p.getByRole("button",{name:"淡入/淡出",exact:true}).click();
+    await p.getByLabel("过渡方式").selectOption("black");
+    expect(await read()).toMatchObject({effect:{kind:"fade",thruBlk:true},durationMs:1250,advanceAfterMs:2350,click:false,failures:[]});
+    await p.getByRole("checkbox",{name:"自动换片间隔"}).uncheck();
+    expect((await read()).advanceAfterMs).toBeUndefined();
+  } finally {
+    await p.evaluate(async () => { const { instance, session } = (window as any).effects; await instance.dispose(); await session.dispose(); });
+  }
+});

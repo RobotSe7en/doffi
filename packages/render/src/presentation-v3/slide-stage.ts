@@ -1,6 +1,7 @@
 import { SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
-import { DocumentError } from "@doffi/core";
-import type { PresentationKernelSession, SlideChunkView } from "@doffi/core";
+import { transitionPlan } from "./transitions.js";
+import { DocumentError, readSlideTransition } from "@doffi/core";
+import type { PresentationKernelSession, PresentationSlideTransition, SlideChunkView } from "@doffi/core";
 import {
   resolvePreviewFontsInScope,
   loadWordWebFonts,
@@ -34,43 +35,65 @@ export interface PresentationV3StageOptions {
 }
 /** Single mounted slide; adjacent prewarming loads data only and never media. */
 export class PresentationV3Stage {
-  private outgoing?: { page: HTMLElement; animation: Animation } | undefined;
+  private outgoing?: { page: HTMLElement; animations: Animation[] } | undefined;
   private transitionSource() {
     const slide = this.currentScene?.source;
     return [slide, slide?.parent, slide?.parent?.parent].find(source => source?.attrs["data-office-wipe"] !== undefined)?.attrs;
   }
+  get transition(): PresentationSlideTransition {
+    return readSlideTransition(this.transitionSource());
+  }
+  get transitionFinished(): Promise<Animation> | undefined {
+    return this.outgoing?.animations[0]?.finished;
+  }
   get advancesOnClick(): boolean {
     return this.transitionSource()?.["data-office-advance-click"] !== "false";
   }
-  private clearWipe(): void {
+  previewTransition(): void {
+    this.clearTransition();
+    const page = this.activePage;
+    if (!page || this.presenting || (!this.transition.effect && this.transition.wipe === "none")) return;
+    const cover = page.ownerDocument.createElement("div");
+    Object.assign(cover.style, {
+      left: page.style.left, top: page.style.top, width: page.style.width,
+      height: page.style.height, transform: page.style.transform, background: "#fff",
+    });
+    this.animateTransition(cover, page, 0);
+  }
+  private clearTransition(): void {
     const outgoing = this.outgoing;
     if (!outgoing) return;
     this.outgoing = undefined;
     outgoing.page.remove();
-    outgoing.animation.cancel();
+    for (const animation of outgoing.animations) animation.cancel();
   }
-  private wipe(previous: HTMLElement, page: HTMLElement, count: number): void {
-    const source = this.transitionSource(), dir = source?.["data-office-wipe"];
-    if (!source || !dir || !["l", "r", "u", "d"].includes(dir) ||
-        typeof previous.animate !== "function" ||
+  private animateTransition(previous: HTMLElement, page: HTMLElement, count: number): void {
+    const transition = this.transition;
+    const duration = transition.durationMs ?? (transition.speed === "slow" ? 1000 : transition.speed === "med" ? 750 : 500);
+    if (!duration || typeof previous.animate !== "function" ||
         previous.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches ||
         count + previous.querySelectorAll("*").length + 1 > (this.options.maxNodes ?? 50000)) return;
-    // Only retain the already painted, inert outgoing surface while it is
-    // visible. Its interaction layer has moved to the incoming slide.
-    const speed = source["data-office-transition-speed"];
-    const duration = speed === "slow" ? 2000 : speed === "med" ? 1000 : 500;
-    const end = dir === "r" ? "0 0 0 100%" : dir === "l" ? "0 100% 0 0" : dir === "d" ? "100% 0 0 0" : "0 0 100% 0";
+    const plan = transitionPlan(transition, page);
+    if (!plan) return;
     previous.inert = true;
     previous.setAttribute("aria-hidden", "true");
     previous.className = "presentation-v3-outgoing";
     previous.removeAttribute("data-slide-chunk-id");
-    Object.assign(previous.style, { position:"absolute", pointerEvents:"none", transformOrigin:"0 0", overflow:"hidden", zIndex:"1" });
+    Object.assign(previous.style, {
+      position:"absolute", pointerEvents:"none", transformOrigin:"0 0", overflow:"hidden",
+      zIndex: plan.incomingOnTop ? "0" : "1",
+      ...(this.documentPlane ? { left: page.offsetLeft + "px", top: page.offsetTop + "px" } : {}),
+    });
     page.before(previous);
-    const animation = previous.animate([{ clipPath: "inset(0 0 0 0)" }, { clipPath: "inset(" + end + ")" }], { duration, easing: "linear" });
-    this.outgoing = { page: previous, animation };
-    animation.onfinish = animation.oncancel = () => {
-      if (this.outgoing?.animation === animation) this.clearWipe();
-    };
+    const timing: KeyframeAnimationOptions = { duration, easing: "linear", fill: "both" };
+    const animations = [previous.animate(plan.outgoing, timing)];
+    if (plan.incoming) animations.push(page.animate(plan.incoming, timing));
+    this.outgoing = { page: previous, animations };
+    for (const animation of animations) {
+      animation.onfinish = animation.oncancel = () => {
+        if (this.outgoing?.animations === animations) this.clearTransition();
+      };
+    }
   }
   readonly element: HTMLElement;
   readonly root: ShadowRoot;
@@ -307,7 +330,7 @@ export class PresentationV3Stage {
       this.dirty = true;
       return;
     }
-    this.clearWipe();
+    this.clearTransition();
     this.requestedId = id;
     const index = slides.findIndex(s => s.chunkId === id);
     this.neighbors = [slides[index - 1]?.chunkId, slides[index + 1]?.chunkId].filter((s): s is string => !!s);
@@ -484,7 +507,7 @@ export class PresentationV3Stage {
           "The active slide exceeds its DOM node budget.",
         );
       }
-      if (outgoing && this.presenting) this.wipe(outgoing, page, count);
+      if (outgoing && this.presenting) this.animateTransition(outgoing, page, count);
       this.listeners.forEach((listener) => listener(view));
       if (this.options.prewarm !== false) {
         const neighbors = this.neighbors;
@@ -576,7 +599,7 @@ export class PresentationV3Stage {
   }
   setPresenting(enabled: boolean): void {
     if (this.presenting === enabled) return;
-    this.clearWipe();
+    this.clearTransition();
     this.presenting = enabled;
     this.element.toggleAttribute("data-presenting", enabled);
     if (enabled) this.element.scrollTo(0, 0);
@@ -634,7 +657,7 @@ export class PresentationV3Stage {
   }
   dispose(): void {
     if (this.disposed) return;
-    this.clearWipe();
+    this.clearTransition();
     this.disposed = true;
     this.generation++;
     for (const off of this.observers.splice(0)) off();

@@ -236,3 +236,23 @@ it("sorts 5,500 × 20 native cells with a 1,000-formula chain and reopens every 
         }
     } finally { await reader.dispose(); }
 });
+
+it("previews missing formula caches across sheets without publishing edits or replacing native caches", async () => {
+    const engine = source([...chain, { ...at(0, "other"), expression: "=Source!A300+10" },
+        { ...at(1, "other"), expression: "=1/0" }, { ...at(2, "other"), expression: "=11+2" }]);
+    engine.setCell("other", 2, 0, { value: 0, formula: "=11+2" });
+    const session = await open(engine);
+    try {
+        const query = { sheetId: "other", row: 0, column: 0, rows: 3, columns: 1 };
+        const { frame } = await session.projectViewport(query);
+        const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+        expect(view.getFloat64(40, true)).toBe(310);
+        expect(frame[56]).toBe(4);
+        expect(JSON.parse(new TextDecoder().decode(frame.subarray(104)))).toEqual(["#DIV/0!"]);
+        expect(frame[80]).toBe(1);
+        expect(view.getFloat64(88, true)).toBe(0);
+        expect(await session.readCalculatedCells()).toEqual([]);
+        expect((await session.getCell("other", 0, 0)).value).toBeNull();
+        expect([...session.changedTileCells("other.t0.0")]).toEqual([]);
+    } finally { await session.dispose(); }
+});

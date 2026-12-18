@@ -56,17 +56,22 @@ function gradientDeclarations(node: XmlNode, colors: SpreadsheetColors): Css {
   }
   return css;
 }
-export function fillDeclarations(node: XmlNode, colors: SpreadsheetColors): Css {
+export function fillDeclarations(node: XmlNode, colors: SpreadsheetColors, differential = false): Css {
   attributes(node, []); check(node, ["patternFill", "gradientFill"], S);
   const pattern = one(node, "patternFill"), gradient = one(node, "gradientFill");
   if (pattern && gradient || !pattern && !gradient) fail(node, "A fill requires one definition.");
   if (gradient) return gradientDeclarations(gradient, colors);
   attributes(pattern!, ["patternType"]); check(pattern, ["fgColor", "bgColor"], S);
-  const kind = value(pattern, "patternType") ?? "none", foreground = one(pattern, "fgColor"), background = one(pattern, "bgColor"), css: Css = { "--office-cell-fill-kind": kind };
+  // Excel writes conditional solid fills as a lone bgColor, sometimes
+  // without patternType. Ordinary cell fills still require fgColor.
+  const background = one(pattern, "bgColor"), foreground = one(pattern, "fgColor");
+  const kind = value(pattern, "patternType") ?? (differential && background ? "solid" : "none");
+  const ink = foreground ?? (differential && kind === "solid" ? background : undefined);
+  const css: Css = { "--office-cell-fill-kind": kind };
   if (!cellFillPatterns.has(kind)) fail(pattern!, "A native cell fill pattern is invalid.");
-  if (foreground) Object.assign(css, colorDeclarations("--office-cell-fill", colors.read(foreground)));
-  if (background) Object.assign(css, colorDeclarations("--office-cell-fill-background", colors.read(background)));
-  if (kind === "solid" && !foreground) fail(pattern!, "A solid cell fill requires a foreground color.");
+  if (ink) Object.assign(css, colorDeclarations("--office-cell-fill", colors.read(ink)));
+  if (background && background !== ink) Object.assign(css, colorDeclarations("--office-cell-fill-background", colors.read(background)));
+  if (kind === "solid" && !ink) fail(pattern!, "A solid cell fill requires a foreground color.");
   return css;
 }
 export const cellBorderKinds: ReadonlySet<string> = new Set(["none", "thin", "medium", "dashed", "dotted", "thick", "double", "hair", "mediumDashed", "dashDot", "mediumDashDot", "dashDotDot", "mediumDashDotDot", "slantDashDot"]);

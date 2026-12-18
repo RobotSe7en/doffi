@@ -112,7 +112,11 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
   const files = unzipSync(drawingWrapFixture());
   const properties = '<w:rFonts w:ascii="LatinPair" w:hAnsi="LatinPair" w:eastAsia="SimHei"/>';
   const body = '<w:p><w:r><w:rPr>' + properties + '<w:b/><w:color w:val="DB1717"/><w:sz w:val="24"/>' +
-    '</w:rPr><w:t>山海AZ</w:t></w:r><w:r><w:rPr>' + properties + '</w:rPr><w:t>书</w:t></w:r></w:p>';
+    '</w:rPr><w:t>山海AZ</w:t></w:r><w:r><w:rPr>' + properties + '</w:rPr><w:t>书</w:t></w:r></w:p>' +
+    '<w:p><w:pPr><w:shd w:fill="1F3445"/></w:pPr>' +
+    ["SimHei", "LatinPair"].map(family => '<w:r><w:rPr><w:rFonts w:eastAsia="' + family +
+      '"/><w:b/><w:sz w:val="24"/><w:color w:val="E1F5F9"/></w:rPr><w:t>复核</w:t></w:r>').join("") + '</w:p>' +
+    '<w:p><w:r><w:rPr><w:rFonts w:eastAsia="LatinPair"/><w:b/></w:rPr><w:t>核准</w:t></w:r></w:p>';
   files["word/document.xml"] = strToU8(strFromU8(files["word/document.xml"]!).replace(/<w:p>[\s\S]*?(?=<w:sectPr>)/, body));
   const store = new InMemoryChunkStore({formatVersion:2,documentId:"faces",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
   await importDocxToChunkedPackage(zipSync(files),store,{documentId:"faces"});
@@ -134,6 +138,7 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
         [...root.querySelectorAll<HTMLElement>(".word-v3-body [data-sdk-word-script-view]")].map(node => {
           const css = getComputedStyle(node);
           return { text:node.textContent, color:css.webkitTextStrokeColor, weight:css.fontWeight,
+            smoothing:css.getPropertyValue("-webkit-font-smoothing"),
             stroke:parseFloat(css.webkitTextStrokeWidth), spacing:parseFloat(css.letterSpacing) || 0 };
         });
       const print = await w.wordV3.renderWordV3Print(session,{fonts});
@@ -153,13 +158,21 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
     }, await wordStoreData(store));
     for (const [index,view] of views.result.entries()) {
       const screen = views.lowDensityMac && index !== 1 && index !== 6;
-      expect(view).toHaveLength(3);
+      expect(view).toHaveLength(6);
       expect(view[0]).toMatchObject({text:"山海",weight:"700",color:"rgb(219, 23, 23)"});
       const delta = index === 3 ? .85 : index === 4 ? -.17 : 0;
       expect(view[0]!.stroke).toBeCloseTo(screen ? 1.046 + delta : .596, 2);
       expect(view[0]!.spacing).toBeCloseTo(16 * 5 / 256, 3);
       expect(view[1]).toMatchObject({text:"AZ",weight:"700",stroke:screen ? .18 : 0,spacing:0});
-      expect(view[2]).toMatchObject({text:"书",weight:"400",stroke:0,spacing:0});
+      expect(view[2]).toMatchObject({text:"书",weight:"400",stroke:0,spacing:0,
+        smoothing:screen ? "antialiased" : "auto"});
+      if (screen) expect(view[0]!.smoothing).toBe("auto");
+      expect(view[3]).toMatchObject({text:"复核",weight:"700",color:"rgb(225, 245, 249)"});
+      expect(view[3]!.stroke).toBeCloseTo(screen ? 16 * .03 : .596, 2);
+      expect(view[3]!.spacing).toBeCloseTo(view[0]!.spacing, 3);
+      expect(view[4]).toMatchObject({text:"复核",weight:"700",stroke:0,spacing:0});
+      expect(view[5]).toMatchObject({text:"核准",weight:"700",stroke:0,spacing:0});
+      if (screen) expect(view.slice(3).map(run => run.smoothing)).toEqual(["antialiased", "antialiased", "antialiased"]);
     }
   } finally { await h.close(); }
 }, 30000);

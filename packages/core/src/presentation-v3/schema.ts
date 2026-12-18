@@ -8,6 +8,70 @@ import { PERSISTED_DATA_LIMITS } from "../chunk-package/limits.js";
 import { validateKernelValue } from "../chunk-package/kernel-value.js";
 import { ChunkIdSchema } from "../chunk-package/schema.js";
 import type { PresentationSharedData } from "./types.js";
+const directions = ["l", "r", "u", "d"] as const;
+const effectSchema = z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.enum(["fade", "cut"]), thruBlk: z.boolean() }),
+    z.strictObject({ kind: z.literal("push"), dir: z.enum(directions) }),
+    z.strictObject({ kind: z.enum(["cover", "pull"]), dir: z.enum([...directions, "lu", "ru", "ld", "rd"]) }),
+    z.strictObject({ kind: z.literal("split"), orient: z.enum(["horz", "vert"]), dir: z.enum(["in", "out"]) }),
+    z.strictObject({ kind: z.enum(["blinds", "checker", "randomBar", "comb"]), dir: z.enum(["horz", "vert"]) }),
+    z.strictObject({ kind: z.literal("zoom"), dir: z.enum(["in", "out"]) }),
+    z.strictObject({ kind: z.enum(["circle", "diamond", "plus", "wedge"]) }),
+]);
+const transitionSchema = z.strictObject({
+    // Retain the existing wipe API. Only one native transition may be active.
+    wipe: z.enum(["none", ...directions]),
+    effect: effectSchema.optional(),
+    speed: z.enum(["fast", "med", "slow"]),
+    advanceOnClick: z.boolean(),
+    advanceAfterMs: z.number().int().min(0).max(4294967295).optional(),
+    durationMs: z.number().int().min(0).max(4294967295).optional(),
+}).refine(t => !t.effect || t.wipe === "none");
+export type PresentationSlideTransition = z.infer<typeof transitionSchema>;
+export function parseSlideTransition(value: unknown): PresentationSlideTransition {
+    const result = transitionSchema.safeParse(value);
+    if (!result.success) throw new DocumentError("InvalidOperation", "Invalid slide transition.");
+    const { effect, advanceAfterMs, durationMs, ...base } = result.data;
+    return { ...base, ...(effect ? { effect } : {}), ...(advanceAfterMs !== undefined ? { advanceAfterMs } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}) };
+}
+
+/** The absence of data-office-wipe inherits a layout. An explicit none suppresses it.
+ * Clear every previous optional attribute when replacing the atomic register. */
+export function projectSlideTransition(attrs: Record<string, string>, value: PresentationSlideTransition): void {
+    const { wipe, effect, speed, advanceOnClick, advanceAfterMs, durationMs } = value;
+    attrs["data-office-wipe"] = wipe;
+    attrs["data-office-transition-speed"] = speed;
+    attrs["data-office-advance-click"] = String(advanceOnClick);
+    const extra = {
+        effect: effect?.kind, dir: effect && "dir" in effect ? effect.dir : undefined,
+        orient: effect && "orient" in effect ? effect.orient : undefined,
+        black: effect && "thruBlk" in effect ? effect.thruBlk : undefined,
+        after: advanceAfterMs, duration: durationMs,
+    };
+    for (const [key, v] of Object.entries(extra)) {
+        const name = "data-office-transition-" + key;
+        if (v === undefined) delete attrs[name];
+        else attrs[name] = String(v);
+    }
+}
+
+export function readSlideTransition(attrs: Readonly<Record<string, string>> = {}): PresentationSlideTransition {
+    const extra = (key: string) => attrs["data-office-transition-" + key];
+    const kind = extra("effect"), dir = extra("dir"), orient = extra("orient"), black = extra("black");
+    const ms = (key: string) => {
+        const text = extra(key);
+        return text === undefined ? undefined : /^\d+$/.test(text) ? Number(text) : NaN;
+    };
+    return parseSlideTransition({
+        wipe: attrs["data-office-wipe"] ?? "none", speed: extra("speed") ?? "fast",
+        advanceOnClick: attrs["data-office-advance-click"] !== "false",
+        advanceAfterMs: ms("after"), durationMs: ms("duration"),
+        effect: kind === undefined ? undefined : { kind, ...(dir === undefined ? {} : { dir }),
+            ...(orient === undefined ? {} : { orient }),
+            ...(black === undefined ? {} : { thruBlk: black === "true" ? true : black === "false" ? false : black }) },
+    });
+}
 const own = (value: object, key: string): boolean => Object.prototype.hasOwnProperty.call(value, key);
 const plain = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value) && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const id = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 1024;

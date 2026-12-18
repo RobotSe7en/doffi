@@ -15,7 +15,7 @@ import { fontDeclarations } from "./font.js";
 import { alignmentDeclarations, borderDeclarations, fillDeclarations } from "./appearance.js";
 import type { CellStyleReference, SheetStyles } from "./sheet.js";
 import type { RichTextStyles } from "./strings.js";
-import { excelRootAttributes, readExcelStyleDefaults } from "./excel-metadata.js";
+import { excelRootAttributes, readExcelStyleDefaults, withoutRevisionUid } from "./excel-metadata.js";
 
 const groups = ["Font", "Fill", "Border", "Alignment", "NumberFormat", "Protection"] as const;
 type FormatGroup = typeof groups[number];
@@ -117,7 +117,7 @@ export class XlsxStyles implements SheetStyles, RichTextStyles {
     this.cellFormats = cells ? cells.map((node, index) => format(node, index, false, named.length)) : [format(this.fallbackNode, 0, false, named.length)];
     const names = new Set<string>();
     this.namedStyles = (root ? table(root, "cellStyles", "cellStyle") ?? [] : []).map(node => {
-      attributes(node, ["name", "xfId", "builtinId", "iLevel", "hidden", "customBuiltin"]); check(node, [], S);
+      attributes(withoutRevisionUid(node), ["name", "xfId", "builtinId", "iLevel", "hidden", "customBuiltin"]); check(node, [], S);
       const name = spreadsheetText(value(node, "name") ?? "", node, 255);
       if (!name || names.has(name.toUpperCase())) fail(node, "Named cell styles must have unique names."); names.add(name.toUpperCase());
       return { name, format: integer(node, "xfId", 0, named.length - 1), hidden: boolean(node, "hidden"), customBuiltin: boolean(node, "customBuiltin"),
@@ -126,7 +126,11 @@ export class XlsxStyles implements SheetStyles, RichTextStyles {
     });
     const normal = this.namedStyles.filter(style => style.builtinId === 0);
     if (normal.length > 1) fail(root!, "A workbook must not declare competing built-in Normal styles.");
-    this.normalFormat = normal[0] ? this.styleFormats[normal[0].format]! : root ? undefined : this.cellFormats[0]!;
+    // Some producers omit builtinId on the sole Normal style. A localized
+    // built-in always wins over a separate custom style named "Normal".
+    const base = normal[0] ?? this.namedStyles.find(item => item.builtinId === undefined &&
+      item.name.toUpperCase() === "NORMAL" && item.format === 0 && this.cellFormats[0]?.parent === 0);
+    this.normalFormat = base ? this.styleFormats[base.format]! : root ? undefined : this.cellFormats[0]!;
     this.differentials = root ? table(root, "dxfs", "dxf") ?? [] : [];
     this.tableStyles = one(root, "tableStyles");
   }
@@ -173,7 +177,7 @@ export class XlsxStyles implements SheetStyles, RichTextStyles {
     attributes(node, []); check(node, ["font", "numFmt", "fill", "alignment", "border", "protection"], S);
     const font = one(node, "font"), fill = one(node, "fill"), border = one(node, "border"), num = one(node, "numFmt");
     this.protection(one(node, "protection"));
-    const css = { ...(font ? fontDeclarations(font, this.colors, false) : {}), ...(fill ? fillDeclarations(fill, this.colors) : {}), ...(border ? borderDeclarations(border, this.colors, false) : {}), ...alignmentDeclarations(one(node, "alignment"), false) };
+    const css = { ...(font ? fontDeclarations(font, this.colors, false) : {}), ...(fill ? fillDeclarations(fill, this.colors, true) : {}), ...(border ? borderDeclarations(border, this.colors, false) : {}), ...alignmentDeclarations(one(node, "alignment"), false) };
     // A differential rule without a number format must not override its cell.
     let numberFormatId: string | undefined;
     if (num) {

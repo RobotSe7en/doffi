@@ -3,7 +3,7 @@ import type { WorkbookDefinedName, WorkbookFormulaExpression, WorkbookMetadata, 
 import { attr, check, elements, fail, R, S, text, unsupported } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import type { OpcPackage } from "../ooxml/package.js";
-import { attributes, boolean, integer, one, spreadsheetText, value } from "./values.js";
+import { attributes, boolean, integer, number, one, spreadsheetText, value } from "./values.js";
 import type { PrintNames } from "./print.js";
 import { excelRootAttributes, excelWorkbookContent, readExcelCalcFeatures } from "./excel-metadata.js";
 
@@ -20,6 +20,7 @@ export interface NativeWorkbook {
   /** Present only when validated desktop save metadata must be omitted from residuals. */
   readonly filteredRoot?: XmlNode;
   readonly part: string;
+  readonly iterationEnabled?: true;
   readonly dateSystem: WorkbookMetadata["dateSystem"];
   readonly calculationMode: WorkbookMetadata["calculationMode"];
   readonly activeSheetId: string;
@@ -90,9 +91,14 @@ export function readWorkbook(opc: OpcPackage): NativeWorkbook {
     if (value(props, "updateLinks") !== undefined && !["userSet", "never", "always"].includes(value(props, "updateLinks")!)) fail(props, "Invalid link update setting.");
   }
   let calculationMode: WorkbookMetadata["calculationMode"] = "auto";
+  let iterationEnabled = false;
   if (calculation) {
     check(calculation, [], S); attributes(calculation, ["calcId", "calcMode", "fullCalcOnLoad", "refMode", "iterate", "iterateCount", "iterateDelta", "fullPrecision", "calcCompleted", "calcOnSave", "concurrentCalc", "concurrentManualCount", "forceFullCalc"]);
-    if (boolean(calculation, "iterate") || !boolean(calculation, "fullPrecision", true)) unsupported(calculation, "Iterative or displayed-precision calculation is not supported.");
+    // Excel persists this preference even when no formula has a cycle.
+    // Keep it in the native part. The scalar engine detects actual cycles.
+    iterationEnabled = boolean(calculation, "iterate");
+    if (number(calculation, "iterateDelta", 0.001) < 0) fail(calculation, "Invalid iteration tolerance.");
+    if (!boolean(calculation, "fullPrecision", true)) unsupported(calculation, "Displayed-precision calculation is not supported.");
     const mode = value(calculation, "calcMode") ?? "auto";
     if (!["auto", "autoNoTable", "manual"].includes(mode)) fail(calculation, "Invalid workbook calculation mode.");
     calculationMode = mode === "manual" ? "manual" : "auto";
@@ -174,5 +180,5 @@ export function readWorkbook(opc: OpcPackage): NativeWorkbook {
         hidden: boolean(node, "hidden"), ...(value(node, "comment") === undefined ? {} : { description: spreadsheetText(value(node, "comment")!, node) }) });
     }
   }
-  return { part, ...(source !== root ? { filteredRoot: root } : {}), dateSystem: boolean(props, "date1904") ? "1904" : "1900", calculationMode, activeSheetId: sheets[activeIndex]!.sheetId, sheets, names };
+  return { part, ...(iterationEnabled ? { iterationEnabled: true } : {}), ...(source !== root ? { filteredRoot: root } : {}), dateSystem: boolean(props, "date1904") ? "1904" : "1900", calculationMode, activeSheetId: sheets[activeIndex]!.sheetId, sheets, names };
 }

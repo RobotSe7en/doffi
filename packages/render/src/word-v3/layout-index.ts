@@ -47,6 +47,9 @@ export interface WordChunkMetrics {
   readonly pageCount: number;
   readonly blocks: readonly WordBlockMetrics[];
   readonly startInsetPx?: number;
+  /** Adjacent paragraph margins already included in the preceding advance. */
+  readonly precedingMarginPx?: number;
+  readonly trailingMarginPx?: number;
 }
 export interface WordChunkLayout extends WordChunkMetrics {
   readonly chunkId: string;
@@ -170,6 +173,12 @@ export class WordLayoutIndex {
   followingInSection(id: string): WordChunkDescriptor | undefined {
     const entry = this.entry(id), next = this.groups[entry.group]!.entries[entry.local + 1];
     return next?.descriptor.sectionIndex === entry.descriptor.sectionIndex ? next?.descriptor : undefined;
+  }
+  precedingMargin(id: string): number {
+    const entry = this.entry(id), previous = this.groups[entry.group]!.entries[entry.local - 1];
+    if (!previous || previous.metrics.estimated || previous.descriptor.sectionIndex !== entry.descriptor.sectionIndex ||
+        this.boundaries.get(id)?.has(entry.descriptor.topNodeIds[0]!)) return 0;
+    return previous.metrics.trailingMarginPx ?? 0;
   }
   setupForChunk(id: string): DeepReadonly<PageSetup> { return this.groups[this.entry(id).group]!.setup; }
   pitchForChunk(id: string): number { return this.groups[this.entry(id).group]!.pitch; }

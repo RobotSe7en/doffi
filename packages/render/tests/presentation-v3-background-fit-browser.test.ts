@@ -82,3 +82,47 @@ describe("presentation v3 native background and textbox fit", () => {
     expect(result.normalScale).toBeLessThan(1); expect(result.shapeHeight).toBeGreaterThan(30); expect(result.sourceHeight).toBe("30"); expect(result.sha).toBe(0);
   });
 });
+
+it("animates incoming and outgoing layers, cancels a preview and advances after the effect on visible slides", async () => {
+  await harness.install((await presentationV3Fixture(4)).store);
+  const result = await harness.page.evaluate<{keyframes:[string,string];clipping:[string,string];paused:string;expected:string;split:string;cleaned:boolean;restored:boolean;none:boolean}>(`(async () => {
+    const p=window.presentationV3,s=p.createPresentationKernelSession({actorId:"timer",store:testStore,clientOptions:{inlineFallback:true}});
+    await s.open();
+    const base={wipe:"none",speed:"slow",advanceOnClick:false};
+    const slides=s.getSlides().map(x=>x.chunkId);
+    await s.setSlideTransition(slides[1],{...base,effect:{kind:"push",dir:"u"},durationMs:800,advanceAfterMs:60});
+    await s.setSlideTransition(slides[2],{...base,effect:{kind:"split",dir:"in",orient:"horz"},advanceAfterMs:90});
+    const e=p.mountPresentationV3Editor(document.getElementById("host"),s), stage=e.stage;
+    const old=()=>stage.root.querySelector(".presentation-v3-outgoing");
+    try {
+      await e.ready;
+      await e.showSlide(1);
+      stage.previewTransition();
+      const first=old(), incoming=stage.slide.getAnimations()[0], outgoing=first.getAnimations()[0];
+      const keyframes=[incoming.effect.getKeyframes()[0].transform,outgoing.effect.getKeyframes().at(-1).transform];
+      const clipping=[incoming.effect.getKeyframes()[0].clipPath,outgoing.effect.getKeyframes().at(-1).clipPath];
+      stage.previewTransition();
+      const cleaned=!first.isConnected && incoming.playState==="idle" && outgoing.playState==="idle";
+      await e.showSlide(0);
+      await e.setPresentationMode(true);
+      await e.showSlide(1);
+      const waiter=new Promise(resolve=>{const off=stage.onSlide(v=>{if(v.chunkId===slides[2]){off();resolve();}})});
+      stage.slide.click();
+      await new Promise(done=>setTimeout(done,125));
+      const paused=stage.activeChunkId;
+      old().getAnimations()[0].finish();
+      await waiter;
+      const split=old()?.getAnimations()[0].effect.getKeyframes().at(-1).clipPath;
+      await e.setPresentationMode(false);
+      await new Promise(done=>setTimeout(done,150));
+      return {keyframes,clipping,cleaned,paused,expected:slides[1],split,restored:stage.activeChunkId===slides[0],none:!old()};
+    } finally {e.dispose();await s.dispose();}
+  })()`);
+  expect(result.keyframes[0]).toContain("100%");
+  expect(result.keyframes[1]).toContain("-100%");
+  expect(result.clipping[0]).toMatch(/^inset\(0(?:%|px) 0(?:%|px) 100%/);
+  expect(result.clipping[1]).toMatch(/^inset\(100% 0(?:%|px)/);
+  expect(result.paused).toBe(result.expected);
+  expect(result.split).toContain("polygon");
+  expect(result).toMatchObject({cleaned:true,restored:true,none:true});
+});

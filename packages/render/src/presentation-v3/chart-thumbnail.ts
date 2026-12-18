@@ -1,4 +1,6 @@
-import type { DeepReadonly, PresentationChart, PresentationDataSet } from "@doffi/core";
+import type { DeepReadonly, PresentationChart, PresentationDataSet, SourceStyleResolver } from "@doffi/core";
+import { chartThemePalette } from "../chart.js";
+import { resolvedColor } from "../drawing/appearance.js";
 import { chartCategoryAxis, chartValueFraction, chartValueScale } from "../chart-axis.js";
 import { clipChartValueSegment } from "../chart-clipping.js";
 export interface PresentationV3ChartThumbnailPlan {
@@ -29,8 +31,27 @@ export function planPresentationV3ChartThumbnail(chart: DeepReadonly<Presentatio
   }
   return { kind: chart.kind, bars, lines, slices };
 }
-export function paintPresentationV3ChartThumbnail(context: CanvasRenderingContext2D, plan: PresentationV3ChartThumbnailPlan, width: number, height: number): void {
-  const palette = ["#4472c4", "#ed7d31", "#a5a5a5", "#ffc000", "#5b9bd5", "#70ad47"];
+/** Resolve automatic accents without building slide DOM or inheriting the
+ * frame's background as the fill of every series. */
+export function thumbnailChartPalette(document: Document, chart: DeepReadonly<PresentationChart>, data: DeepReadonly<PresentationDataSet>,
+  resolver: SourceStyleResolver, frame: ReturnType<SourceStyleResolver["get"]>): readonly string[] {
+  const paint = (css: typeof frame) => ({ color: css.color ?? "#000", getPropertyValue: (key: string) => css[key] ?? "" });
+  const accents = chartThemePalette(document, paint(frame));
+  if (!chart.seriesStyles?.length) return accents;
+  const classes = new Map(chart.seriesStyles.map(s => [s.seriesId, s.cssClass]));
+  const prefix = chart.kind === "line" ? "--office-line" : "--office-fill";
+  const colors = data.series.map(({ seriesId }) => {
+    const name = classes.get(seriesId);
+    if (!name) return undefined;
+    const own = resolver.specifiedClass(name);
+    if (own[prefix + "-kind"] === "none") return "transparent";
+    if (!own[prefix + "-color"]) return undefined;
+    return resolvedColor(document, paint(resolver.classStyle(name, frame)), prefix);
+  });
+  if (chart.kind === "pie") return colors[0] ? [colors[0]] : accents;
+  return colors.map((color, index) => color ?? accents[index % accents.length]!);
+}
+export function paintPresentationV3ChartThumbnail(context: CanvasRenderingContext2D, plan: PresentationV3ChartThumbnailPlan, width: number, height: number, palette: readonly string[]): void {
   if (plan.kind !== "pie") { context.strokeStyle = "#777"; context.lineWidth = 1; context.beginPath(); context.moveTo(10, 5); context.lineTo(10, height - 10); context.lineTo(width - 5, height - 10); context.stroke(); }
   for (const bar of plan.bars) { context.fillStyle = palette[bar.series % palette.length]!; context.fillRect(bar.x, bar.y, bar.width, bar.height); }
   for (const line of plan.lines) { context.strokeStyle = palette[line.series % palette.length]!; context.lineWidth = 2; context.beginPath(); context.moveTo(line.x1, line.y1); context.lineTo(line.x2, line.y2); context.stroke(); }

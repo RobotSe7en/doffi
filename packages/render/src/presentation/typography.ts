@@ -1,3 +1,4 @@
+import { singleWeightCjkFamily } from "../font-scripts.js";
 import { property } from "../drawing/appearance.js";
 import { ownViewStyle } from "../view-nodes.js";
 import { sharedMeasureContext } from "../measure-canvas.js";
@@ -8,6 +9,10 @@ interface NormalizedMetrics {
 }
 
 const FONT_PROBE_SIZE = 100;
+
+export function presentationSystemOutline(family: string, registered: boolean, mac: boolean): boolean {
+  return mac && !registered && singleWeightCjkFamily(family);
+}
 
 /**
  * View-only DrawingML typography refinements applied after font resolution and
@@ -141,6 +146,8 @@ export class PresentationTypography {
       if (bucket.regular && !bucket.bold) singleWeight.add(family);
     }
     // Phase 1 (READ): Inspect all script spans before mutating styles.
+    const mac = view.navigator.platform.startsWith("Mac");
+    const outlines: HTMLElement[] = [];
     const toEnable: HTMLElement[] = [];
     const toDisable: HTMLElement[] = [];
     for (const span of root.querySelectorAll<HTMLElement>("[data-office-script]")) {
@@ -149,10 +156,17 @@ export class PresentationTypography {
       const primary = style.fontFamily.split(",")[0]?.trim().replace(/^['"]|['"]$/g, "").toLowerCase() ?? "";
       const active = Number.isFinite(weight) && weight >= 600 && singleWeight.has(primary)
         && (style.textShadow === "none" || span.dataset.sdkSyntheticBold === "true");
-      if (active) toEnable.push(span);
+      if (weight >= 600 && span.dataset.officeScript === "east-asia" &&
+          presentationSystemOutline(primary, buckets.has(primary), mac) &&
+          style.textShadow === "none" && !(parseFloat(style.webkitTextStrokeWidth) > 0)) outlines.push(span);
+      else if (active) toEnable.push(span);
       else if (span.dataset.sdkSyntheticBold === "true") toDisable.push(span);
     }
     // Phase 2 (WRITE): Apply synthetic bold changes in one pass.
+    for (const span of outlines) {
+      span.style.setProperty("font-synthesis-weight", "none");
+      span.style.webkitTextStrokeWidth = "0.03em";
+    }
     for (const span of toEnable) {
       span.style.setProperty("font-synthesis-weight", "none");
       span.style.textShadow = "0.028em 0 0 currentColor";

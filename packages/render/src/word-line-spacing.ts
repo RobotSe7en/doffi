@@ -3,6 +3,8 @@ import { wordFontHasHan } from "./word-font-probe.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
 import { detectUnitlessLineHeight } from "./typography-shared.js";
 
+const legacyChineseFace = /^"?(?:SimSun|SimHei|FangSong|KaiTi|宋体|黑体|仿宋|楷体)"?(?:,|$)/i;
+
 /** Preserve the native multiplier for section grids after resolving it to pixels. */
 export const wordAutoLineMultipliers: WeakMap<HTMLElement, number> = new WeakMap();
 
@@ -88,7 +90,7 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
       const includesLeading = linux && measured > 0 && /^"?Noto Sans CJK SC"?(?:,|$)/i.test(fontFamily);
       // Traditional Chinese Office faces have a 256-unit em. Native Word
       // adds 30% leading in integral design units before line multiplication.
-      const legacyCjk = /^(?:"?(?:SimSun|SimHei|FangSong|KaiTi|宋体|黑体|仿宋|楷体)"?)(?:,|$)/i.test(fontFamily);
+      const legacyCjk = legacyChineseFace.test(fontFamily);
       const factor = includesLeading ? 1 : legacyCjk ? 1 + Math.floor(0.3 * 256) / 256 : 1.3;
       height = (measured > 0 ? measured / sampleSize : 1) * size * factor;
     } else {
@@ -124,13 +126,22 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
   const zeroLineHeightRuns: HTMLElement[] = [];
   for (const [paragraph, multiple] of multipliers) {
     wordAutoLineMultipliers.set(paragraph, multiple);
-    // A large default paragraph font must not inflate a cell whose
-    // complete text is explicitly formatted at a smaller size.
-    if (paragraph.closest("td,th") && paragraph.textContent?.trim()) {
+    // A paragraph default is not a visible run. Do not let the browser's
+    // implicit strut add descent when all authored runs are smaller. An
+    // explicit paragraph mark, raw text or a blank line retains its metrics.
+    const container = paragraph.closest('td,th,[data-office-story="header"],[data-office-story="footer"]');
+    const repeating = container?.hasAttribute("data-office-story");
+    if (paragraph.textContent?.trim()) {
       const size = parseFloat(view.getComputedStyle(paragraph).fontSize);
       if ([...paragraph.childNodes].every(child => child instanceof view.HTMLElement &&
-          child.hasAttribute("data-word-run") && parseFloat(view.getComputedStyle(child).fontSize) < size))
+          child.hasAttribute("data-word-run") && parseFloat(view.getComputedStyle(child).fontSize) < size) &&
+          (container || !paragraph.querySelector("br,img,svg,[data-word-drawing]"))) {
         zeroLineHeightRuns.push(paragraph);
+        if (repeating) {
+          ownViewStyle(paragraph, "min-height");
+          paragraph.style.minHeight = "0";
+        }
+      }
     }
     const nodes = [paragraph, ...paragraph.querySelectorAll<HTMLElement>("[data-word-run],[data-word-script]")];
     for (const node of nodes) {
@@ -145,7 +156,8 @@ export function composeWordAutoLineSpacing(document: Document, scope: ParentNode
         // A source run can wrap an East Asian script span while its own
         // inherited face remains Latin. Only measure the effective span as
         // CJK, otherwise the Latin wrapper contributes a second larger strut.
-        eastAsian: node.dataset.wordScript === "eastAsia" &&
+        eastAsian: (!!repeating && legacyChineseFace.test(css.fontFamily)) ||
+          node.dataset.wordScript === "eastAsia" &&
           (!node.hasAttribute("data-word-run") || !node.querySelector("[data-sdk-word-script-view]")),
       });
     }

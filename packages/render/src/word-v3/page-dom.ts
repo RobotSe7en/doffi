@@ -8,7 +8,7 @@ import { wordV3NodePage, wordV3PageLabel } from "./page-projection.js";
 import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction, paintWordV3FieldResult } from "./field-eval.js";
 import { tokenizeWordFieldArgs } from "../word-fields-eval.js";
 import { pageLabel } from "../page-label.js";
-import { instantiateWordDomData, instantiateWordNode, applyWordChunkAncestry } from "./chunk-dom.js";
+import { instantiateWordDomData, createWordChunkDom, wordDomData, applyWordChunkAncestry } from "./chunk-dom.js";
 import type { WordDomData } from "./chunk-dom.js";
 import type { WordPageBand } from "./layout-index.js";
 import { wordPx } from "./layout-index.js";
@@ -25,6 +25,14 @@ export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shado
 .word-v3-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
 .word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
 .word-v3-page{color:#000}
+.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"]{
+  --sdk-word-merge-base:var(--sdk-word-merge-fill)
+}
+.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"] > .sdk-word-continuation-segment{
+  background-color:var(--sdk-word-merge-fill)!important
+}
+.sdk-page-story [data-word-content-control]:not(:focus-within):not(:hover){outline:none!important}
+@media print{.sdk-page-story [data-word-content-control]{outline:none!important}}
 /* The Mac editing window rasterizes heavier edges than Word's PDF output.
    Limit optical compensation and pixel snapping to the live canvas. */
 @media screen and (max-resolution:1.499dppx){
@@ -33,10 +41,22 @@ export const WORD_V3_CSS = `.word-v3-stage [data-word-simple-revision]{box-shado
     --sdk-word-mac-stroke:calc(0.53px + max(0px,0.61px - 0.043em) + 0.96 * var(--sdk-word-edge-delta));
     --sdk-word-mac-cjk-stroke:calc(0.45px + max(0px,0.61px - 0.043em) + 0.85 * var(--sdk-word-edge-delta));
     --sdk-word-mac-edge:0.18px;
+    --sdk-word-light-stroke:0.03em;
+    --sdk-word-light-smoothing:antialiased;
     --sdk-word-mac-display-stroke:0.31px;
     --sdk-word-mac-symbol-stroke:0.6px;
     --sdk-word-mac-rule:1;
     --sdk-word-mac-smoothing:auto
+  }
+  /* Use grayscale coverage for CJK and repeated tab glyphs. A real CJK
+     bold face supplies its own edges. Synthetic weights keep their stroke. */
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-script="eastAsia"],
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-tab]{
+    -webkit-font-smoothing:antialiased
+  }
+  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-sdk-word-script-view][data-word-script="eastAsia"]{
+    --sdk-word-mac-edge:0px;
+    --sdk-word-mac-smoothing:antialiased
   }
   .word-v3-stage[data-word-mac-screen][data-word-scaled-down] [data-sdk-word-hairline]{
     stroke-width:calc(0.75px * var(--sdk-word-pixel));
@@ -354,17 +374,43 @@ export class WordPagePainter {
     }
     return { styles, section, stories, marks, signature: values };
   }
+  // Measure a repeating story with the body font, script and paragraph
+  // pipeline once. Page-specific fields are evaluated on the copies below.
+  private readonly storyLayouts = new WeakMap<WordNodeView, {
+    view: WordChunkView; styles: WordStyles; width: number; sectionIndex: number; blocks: WordDomData[];
+  }>();
+  private async storyLayout(view: WordChunkView, descriptor: WordChunkDescriptor, blocks: readonly WordNodeView[], styles: WordStyles, band: WordPageBand): Promise<WordDomData[]> {
+    const first = blocks[0];
+    if (!first) return [];
+    const width = wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right);
+    const cached = this.storyLayouts.get(first);
+    if (cached?.view === view && cached.styles === styles && cached.width === width && cached.sectionIndex === band.sectionIndex) return cached.blocks;
+    // The pool clears its children after each body slice. A sibling keeps
+    // this measurement connected while its own fonts are loading.
+    const host = this.pool.element.cloneNode(false) as HTMLElement;
+    host.removeAttribute("data-word-measure-pool");
+    this.pool.element.after(host);
+    try {
+      const dom = await createWordChunkDom(host.ownerDocument, host, view, styles, { ...descriptor, sectionIndex: band.sectionIndex }, {
+        blocks, flowWidthPx: width, sharedThemeStyle: this.pool.theme, limits: this.pool.limits, ...(this.fonts ? { fonts: this.fonts } : {}),
+      });
+      try {
+        const data = [...dom.flow.children].filter(node => !node.classList.contains("sdk-story-label")).map(wordDomData);
+        this.storyLayouts.set(first, { view, styles, width, sectionIndex: band.sectionIndex, blocks: data });
+        return data;
+      } finally { dom.dispose(); }
+    } finally { host.remove(); }
+  }
   private async stories(page: HTMLElement, band: WordPageBand, prepared?: Awaited<ReturnType<WordPagePainter["storySnapshot"]>>): Promise<void> {
     const { styles, section, stories, marks, signature } = prepared ?? await this.storySnapshot(band);
     if (!stories.length) { this.storySignatures.set(page, signature); return; }
-    const assets = new Map(Object.values(styles.word.assets).map(a => [a.path, a.sha256]));
     for (const { kind, id, parts } of stories) {
       const root = page.ownerDocument.createElement("div"); root.className = "sdk-page-story"; root.dataset.officeStory = kind;
       root.style.cssText = `left:${wordPx(band.setup.margins.left)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;${kind === "header" ? "top" : "bottom"}:${wordPx((kind === "header" ? section.headerDistance : section.footerDistance) ?? 36)}px`;
       for (const { view, descriptor, blocks } of parts) {
         const { chunk, flow } = createWordV3ChunkLayer(page.ownerDocument, view.chunkId, "body", view, descriptor, styles);
         chunk.dataset.wordStoryId = id;
-        for (const block of blocks) flow.append(instantiateWordNode(page.ownerDocument, block, assets));
+        for (const data of await this.storyLayout(view, descriptor, blocks, styles, band)) flow.append(instantiateWordDomData(page.ownerDocument, data));
         root.append(chunk);
       }
       if(marks.size && kind==="header") for(const node of root.querySelectorAll<HTMLElement>("[data-word-drawing]")) {

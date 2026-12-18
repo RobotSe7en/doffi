@@ -1,3 +1,4 @@
+import { DocumentError } from "../errors.js";
 import type { ColumnarTile, WorkbookV3Cell, WorkbookCellValue } from "./types.js";
 import type { RangeTask } from "./range-task.js";
 import { createWorkbookScalarKernel, type ScalarResolved } from "../workbook/scalar.js";
@@ -292,6 +293,11 @@ export class WorkbookFormulaBridge {
             const expression = this.formula(id, projection)?.expression;
             if (!expression) { updates.push({ at }); continue; }
             const value = calculated.get(id)!;
+            // Range plans and explicit recalculation are still reversible
+            // here. Never throw after publishing an ordinary edit: its
+            // unavailable cache is cleared for native Excel to recalculate.
+            if (!("type" in value) && value.reason === "circular-reference" && this.store.shared.iterationEnabled)
+                throw new DocumentError("UnsupportedFeature", "Iterative calculation of circular references is not supported.");
             if (!("type" in value)) { updates.push({ at, expression }); continue; }
             updates.push({ at, expression, result: { value: value.type === "blank" ? 0 : value.value, error: value.type === "error" } });
         }
