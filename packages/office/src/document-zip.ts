@@ -184,7 +184,7 @@ export async function readDocumentZipAsync(
   }
 }
 
-/** Read a bounded ZIP into independent package files. Use core.openDocument to validate the document. */
+/** Read a bounded ZIP into independent package files. Use format import APIs to validate and import Office documents. */
 export function readDocumentZip(input: Uint8Array, options: DocumentZipOptions = {}): DocumentPackage {
   const { limits, maxZipBytes } = zipOptions(options);
   if (!(input instanceof Uint8Array)) invalidZip();

@@ -89,4 +89,7 @@ test("follows relative declaration paths and indirect exported signatures", () =
   expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("Internal signature"));
   writeFileSync(contract, 'import type { Details } from "./nested/../internal.js"; export type Result = string;');
   expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("references"));
+  writeFileSync(join(directory, "dist/barrel.d.ts"), 'export * as api from "./internal.js";');
+  writeFileSync(join(directory, "dist/index.d.ts"), 'export { api } from "./barrel.js";');
+  expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("references"));
 });

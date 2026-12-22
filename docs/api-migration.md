@@ -14,7 +14,7 @@
 | 编辑器模块直接构造内部组件、调用 DOM 辅助 | [挂载控制器](workbench.md) | 编辑器根入口仅导出三种控制器及三个挂载函数的运行时值。类型用 `import type`，React 组件仍从 `@doffi/editor/react` 导入 |
 | 旧页面参数、私有事件与 CSS | `?word=1`、`?workbook=1`、`?presentation=1` | 宿主通过公开命令、回调和状态接入。不要依赖画布内部选择器 |
 
-`@doffi/core/workbook-worker` 子路径不变。无需迁移文档 ID、快照、剪贴板、模板或样式键。两个 `/internal` 入口仅供[包依赖白名单](architecture.md)使用。下表中“内部”表示取消外部导入，名称只供仓库维护者追踪。
+`@doffi/core/workbook-worker` 子路径不变。存量显式清单的文档 ID、快照、剪贴板、模板和样式键均无需迁移；仅 `InMemoryWorkbookChunkStore()` 无参构造的默认内存测试 ID 由 `"workbook-v3"` 改为 `"workbook"`，实际宿主应始终显式传入自己的 `documentId`。两个 `/internal` 入口仅供[包依赖白名单](architecture.md)使用。下表中“内部”表示取消外部导入，名称只供仓库维护者追踪。
 
 ## 逐项变更
 
@@ -121,7 +121,15 @@
 | `workbookV3ShiftIndex` | 值 | `workbookShiftIndex`（运行时值） |
 | `workbookV3StyleKey` | 值 | `workbookStyleKey`（运行时值） |
 
-### @doffi/render
+### @doffi/render 与 @doffi/render/contracts
+
+以下前三个 `Browser*` 类型同时在 `@doffi/render` 和 `@doffi/render/contracts` 导出；此外 `WordRenderReport`、`BrowserRenderBridge` 与输出报告页 ID 也有如下成员改名：
+
+| 公开成员或报告字段 | 旧名称 / 格式 | 迁移目标 |
+| --- | --- | --- |
+| `WordRenderReport` 字段 | `v3PageBoundaries` | `pageBoundaries` |
+| `BrowserRenderBridge` 方法 | `mountWordV3`、`mountPresentationV3`、`paintWorkbookV3Visuals` | `mountWord`、`mountPresentation`、`paintWorkbookVisuals` |
+| 输出报告页面 ID | `word-v3-${index}`、`presentation-v3-${index}` | `doffi-word-${index}`、`doffi-presentation-${index}` |
 
 | 原名称 | 原导出 | 迁移目标 |
 | --- | --- | --- |

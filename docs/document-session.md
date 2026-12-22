@@ -37,7 +37,10 @@ export function newSlides(store: ChunkPackageStore, documentId: string) {
 }
 
 export async function openXlsx(bytes: Uint8Array, documentId: string) {
-  const store = new InMemoryWorkbookChunkStore()
+  const store = new InMemoryWorkbookChunkStore({
+    formatVersion: 2, documentId, kind: "workbook",
+    outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {},
+  })
   const result = await importXlsxToChunkedPackage(bytes, store, { documentId })
   return { result, store }
 }

@@ -25,16 +25,31 @@ export function checkDeclarations(packages) {
     return checker.getExportsOfModule(symbol).map(canonical);
   }
 
-  // Follow even unused imports and import types. A relative spelling must not
-  // bypass the package subpath restriction.
+  // Walk the AST so namespace re-exports (`export * as ns from ...`) and
+  // import types are always collected; relative paths must not bypass ./internal.
   const visited = new Set();
   const cache = ts.createModuleResolutionCache(process.cwd(), s => s, options);
+  function moduleSpecifiers(file) {
+    const names = [];
+    function visit(node) {
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        names.push(node.moduleSpecifier.text);
+      } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteralLike(node.argument.literal)) {
+        names.push(node.argument.literal.text);
+      } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference) && ts.isStringLiteralLike(node.moduleReference.expression)) {
+        names.push(node.moduleReference.expression.text);
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(file);
+    return names;
+  }
   function inspectFile(path) {
     if (visited.has(path)) return;
     visited.add(path);
     const file = program.getSourceFile(path);
     if (!file) throw new Error("Missing declaration " + path);
-    for (const { fileName } of ts.preProcessFile(file.text, true, true).importedFiles) {
+    for (const fileName of moduleSpecifiers(file)) {
       if (!fileName.startsWith(".") && !fileName.startsWith("@doffi/")) continue;
       const resolved = ts.resolveModuleName(fileName, path, options, ts.sys, cache, undefined, ts.ModuleKind.ESNext).resolvedModule;
       const target = resolved && realpathSync(resolved.resolvedFileName);
@@ -45,8 +60,8 @@ export function checkDeclarations(packages) {
   }
   roots.forEach(inspectFile);
 
-  // Follow symbol identity through aliases, generics, overloads, indexed
-  // accesses and members. Walking just the text of the root misses these.
+  // Follow symbol identity through aliases, namespaces, generics, overloads,
+  // indexed accesses and members. Walking just the text of the root misses these.
   const forbidden = new Set([...internal].flatMap(exportsOf));
   const checked = new Set();
   function signature(symbol, chain) {
@@ -57,6 +72,9 @@ export function checkDeclarations(packages) {
     if (forbidden.has(target) || /^(?:LegacyWorkbook(?:Model|Cell|Snapshot|Window)|WorkbookModel|ContentDocumentModel)$/.test(name)) {
       errors.add("Internal signature " + [...chain, name].join(" -> "));
       return;
+    }
+    if (target.flags & ts.SymbolFlags.ValueModule) {
+      for (const member of checker.getExportsOfModule(target)) signature(member, [...chain, name]);
     }
     for (const declaration of target.declarations ?? []) {
       if (!visited.has(declaration.getSourceFile().fileName)) continue;
