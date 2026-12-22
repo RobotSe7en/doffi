@@ -35,22 +35,22 @@ export class WordAnnotations {
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordSelection,
     private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void, private readonly showNewAnnotationButton: boolean = true) {
     const document = canvas.element.ownerDocument;
-    this.element = document.createElement("div"); this.element.dataset.wordV3Annotations = "";
+    this.element = document.createElement("div"); this.element.dataset.doffiWordAnnotations = "";
     this.element.contentEditable = "false"; this.element.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:7";
-    this.highlights = document.createElement("canvas"); this.highlights.dataset.wordV3AnnotationHighlights = ""; this.highlights.setAttribute("aria-hidden", "true");
+    this.highlights = document.createElement("canvas"); this.highlights.dataset.doffiWordAnnotationHighlights = ""; this.highlights.setAttribute("aria-hidden", "true");
     this.highlights.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
     this.markers = document.createElement("div");
-    this.toolbar = document.createElement("button"); this.toolbar.type = "button"; this.toolbar.textContent = "新建批注"; this.toolbar.dataset.wordV3NewAnnotation = "";
+    this.toolbar = document.createElement("button"); this.toolbar.type = "button"; this.toolbar.textContent = "新建批注"; this.toolbar.dataset.doffiWordNewAnnotation = "";
     this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     this.toolbar.style.cssText = "position:absolute;right:16px;pointer-events:auto";
     this.toolbar.addEventListener("pointerdown", event => event.preventDefault()); this.toolbar.addEventListener("click", () => this.openComposer());
-    this.thread = document.createElement("aside"); this.thread.dataset.wordV3AnnotationThread = ""; this.thread.setAttribute("aria-label", "批注线程");
+    this.thread = document.createElement("aside"); this.thread.dataset.doffiWordAnnotationThread = ""; this.thread.setAttribute("aria-label", "批注线程");
     this.thread.style.cssText = "position:absolute;right:calc(16px + var(--doffi-word-thread-offset,0px));width:260px;max-height:360px;overflow:auto;padding:10px;background:white;border:1px solid #b6bac6;box-shadow:0 3px 12px #0002;pointer-events:auto;font:13px sans-serif";
     this.messages = document.createElement("div"); this.messages.style.cssText = "white-space:pre-wrap;overflow-wrap:break-word";
-    this.composer = document.createElement("textarea"); this.composer.dataset.wordV3AnnotationReply = ""; this.composer.setAttribute("aria-label", "批注内容或回复"); this.composer.style.cssText = "box-sizing:border-box;width:100%;min-height:60px";
+    this.composer = document.createElement("textarea"); this.composer.dataset.doffiWordAnnotationReply = ""; this.composer.setAttribute("aria-label", "批注内容或回复"); this.composer.style.cssText = "box-sizing:border-box;width:100%;min-height:60px";
     this.submit = document.createElement("button"); this.submit.type = "button"; this.submit.textContent = "发送";
     this.submit.addEventListener("click", () => { void this.submitBody().catch(this.error); });
-    this.resolve = document.createElement("button"); this.resolve.type = "button"; this.resolve.dataset.wordV3ResolveAnnotation = "";
+    this.resolve = document.createElement("button"); this.resolve.type = "button"; this.resolve.dataset.doffiWordResolveAnnotation = "";
     this.resolve.addEventListener("click", () => { const annotation = this.current(); if (annotation) void this.run(() => this.session.resolveAnnotation(annotation.annotationId, annotation.status !== "resolved")).catch(this.error); });
     const close = document.createElement("button"); close.type = "button"; close.textContent = "关闭"; close.addEventListener("click", () => this.close());
     this.thread.append(this.messages, this.composer, this.submit, this.resolve, close);
@@ -183,7 +183,7 @@ export class WordAnnotations {
     })){
       this.displayed=messages;this.messages.replaceChildren();
       if(this.creating)this.messages.textContent=this.region?"在所选区域上新建批注":this.objectId?"在所选对象上新建批注":"在所选文字上新建批注";
-      for(const value of messages){const message=this.element.ownerDocument.createElement("p");message.dataset.wordV3AnnotationMessage=value.id;message.textContent=(value.reply?"回复：":"")+value.body;this.messages.append(message);}
+      for(const value of messages){const message=this.element.ownerDocument.createElement("p");message.dataset.doffiWordAnnotationMessage=value.id;message.textContent=(value.reply?"回复：":"")+value.body;this.messages.append(message);}
     }
     this.composer.hidden = !this.editable(); this.submit.hidden = !this.editable(); this.resolve.hidden = !this.editable() || !selected;
     this.resolve.textContent = selected?.status === "resolved" ? "重新打开" : "解决";
@@ -200,7 +200,7 @@ export class WordAnnotations {
       const { annotationId } = annotation;
       let button = buttons.get(annotationId);
       if (!button) {
-        button = this.element.ownerDocument.createElement("button"); button.type = "button"; button.dataset.wordV3Annotation = annotationId;
+        button = this.element.ownerDocument.createElement("button"); button.type = "button"; button.dataset.doffiWordAnnotation = annotationId;
         button.style.cssText = "position:absolute;pointer-events:auto;background:#fff3b8;border:1px solid #b79e39;border-radius:3px;font:11px sans-serif";
         button.addEventListener("pointerdown", event => event.preventDefault());
         button.addEventListener("click", () => { void this.open(annotationId).catch(this.error); });

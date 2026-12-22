@@ -33,7 +33,7 @@ export function createPresentationChunkPlan(model: ContentDocumentModel, options
     const metadata = source.metadata as DeepReadonly<PresentationDocumentMetadata>, p = metadata.presentation;
     for (const fragment of p.nativePreview ?? [])
         if (fragment.feature !== "emf-image" && !options.nativeResiduals?.some(ref => ref.feature === fragment.feature && ref.ownerId === fragment.ownerId && ref.part === fragment.part))
-            throw new DocumentError("UnsupportedFeature", "Native XML must be externalized to CAS before slide planning; use the v3 native codec.");
+            throw new DocumentError("UnsupportedFeature", "Native XML must be externalized to CAS before slide planning; use the native codec.");
     const borrowed = stream ? contentSource(model)?.html.readTree?.() : undefined;
     const tree = borrowed ?? contentSource(model)?.html.cloneTree?.() ?? parse(source.html), nodes = new Map<string, Tree.Element>();
     const visit = (node: Tree.Node): void => { if (element(node) && nodeId(node))

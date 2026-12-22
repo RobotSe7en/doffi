@@ -248,7 +248,7 @@ export const presentationWorkbenchStyles: string = `
   .doffi-wb-root[data-kind="presentation"] .wb-ppt-notes-header span {
     display: none;
   }
-  .doffi-wb-root[data-kind="presentation"] .presentation-v3-editor {
+  .doffi-wb-root[data-kind="presentation"] .doffi-presentation-editor {
     min-height: 180px !important;
   }
 }
@@ -262,7 +262,7 @@ export const presentationWorkbenchStyles: string = `
 }
 .doffi-wb-root[data-kind="presentation"]
   .wb-ppt-thumbnails
-  .presentation-v3-thumbnails {
+  .doffi-presentation-thumbnails {
   background: #f5f5f5 !important;
   width: 100% !important;
 }

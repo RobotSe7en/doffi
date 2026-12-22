@@ -21,7 +21,7 @@ export class InMemoryWorkbookChunkStore implements WorkbookPackageStore {
     private readonly overlays = new Map<string, Uint8Array>();
     private tokens = encodeStyleTokens({ colors: {}, fonts: {}, styles: {}, numbering: {} });
     private themeCss = "";
-    constructor(manifest: ChunkManifest = { formatVersion: 2, documentId: "workbook-v3", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }) { this.manifest = decodeChunkManifest(encodeChunkManifest(manifest)); }
+    constructor(manifest: ChunkManifest = { formatVersion: 2, documentId: "workbook", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }) { this.manifest = decodeChunkManifest(encodeChunkManifest(manifest)); }
     async readManifest(): Promise<Uint8Array> { if (this.manifestDirty) { this.manifestBytes = serializeOwnedManifest(this.manifest); this.manifestDirty = false; } return this.manifestBytes.slice(); }
     async writeManifest(bytes: Uint8Array): Promise<void> {
         const next = decodeChunkManifest(bytes);

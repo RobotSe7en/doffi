@@ -72,7 +72,7 @@ export function reconcileWordFragments(canvas: VirtualizedWordCanvas, chunkIds: 
       const next = flow.cloneNode(false) as HTMLElement;
       for (const fragment of projected) {
         if ((fragment.layer ?? "body") !== layer) continue;
-        const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
+        const wrapper = flow.ownerDocument.createElement("div"); wrapper.className = "doffi-word-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
         wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
         wrapper.append(instantiateWordDomData(flow.ownerDocument, fragment.data)); next.append(wrapper);
       }
@@ -90,7 +90,7 @@ export function reconcileWordFragments(canvas: VirtualizedWordCanvas, chunkIds: 
     };
     update(flow, "body");
     for (const layer of ["behind", "front"] as const) {
-      const parent = page.querySelector<HTMLElement>(".word-v3-" + layer)!;
+      const parent = page.querySelector<HTMLElement>(".doffi-word-" + layer)!;
       let existingChunk = parent.querySelector<HTMLElement>('[data-word-chunk-id="' + CSS.escape(id) + '"][data-word-layer="' + layer + '"]');
       if (projected.some(fragment => fragment.layer === layer)) {
         if (!existingChunk) {

@@ -43,7 +43,7 @@ export class WordDrawingInteraction {
   constructor(readonly editor: WordEditorController, readonly changed: (ids: readonly string[]) => void) {
     const {canvas}=editor,document=canvas.stage.ownerDocument,view=document.defaultView!;
     this.tools=new WordDrawingCanvas(editor,()=>this.selected,id=>this.frame(id),ids=>this.select(ids));
-    this.element=document.createElement("div");this.element.dataset.wordV3DrawingSelection="";this.element.contentEditable="false";this.element.style.cssText="position:absolute;inset:0;pointer-events:none;z-index:8";canvas.element.shadowRoot!.append(this.element);
+    this.element=document.createElement("div");this.element.dataset.doffiWordDrawingSelection="";this.element.contentEditable="false";this.element.style.cssText="position:absolute;inset:0;pointer-events:none;z-index:8";canvas.element.shadowRoot!.append(this.element);
     canvas.stage.addEventListener("pointerdown",this.pointer,true);canvas.stage.addEventListener("dblclick",this.doubleClick,true);canvas.stage.addEventListener("keydown",this.key,true);
     canvas.element.addEventListener("scroll",this.schedule,{passive:true});
     this.offs.push(()=>{canvas.stage.removeEventListener("pointerdown",this.pointer,true);canvas.stage.removeEventListener("dblclick",this.doubleClick,true);canvas.stage.removeEventListener("keydown",this.key,true);canvas.element.removeEventListener("scroll",this.schedule);});

@@ -4,7 +4,7 @@ import {InMemoryWorkbookChunkStore,readWorkbookStyles,workbookCommentThreads} fr
 import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "../../../packages/office/dist/index.js";
 const [dest,input,expected]=process.argv.slice(2);
 const store=new InMemoryWorkbookChunkStore();
-await importXlsxToChunkedPackage(new Uint8Array(readFileSync(input ?? new URL("../../../examples/xlsx/10-modern-threads.xlsx",import.meta.url))),store,{documentId:"workbook-v3"});
+await importXlsxToChunkedPackage(new Uint8Array(readFileSync(input ?? new URL("../../../examples/xlsx/10-modern-threads.xlsx",import.meta.url))),store,{documentId:"workbook"});
 const workbook=readWorkbookStyles((await store.readStyles()).tokens);
 const list=workbookCommentThreads(workbook.sheets[0],workbook.axisEdits);
 const messages=list.flatMap(t=>[t.root,...t.replies]);

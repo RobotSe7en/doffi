@@ -24,7 +24,7 @@ import {importXlsxInWorker} from "@doffi/office";
 import {mountWorkbookEditor} from "@doffi/editor";
 window.api = {InMemoryWorkbookChunkStore, createWorkbookKernelSession, mountWorkbookEditor,
   decode: (bytes, store) => importXlsxInWorker(new Worker(new URL("./codec.js", import.meta.url), {type:"module"}),
-    bytes, store, {documentId:"workbook-v3"})};
+    bytes, store, {documentId:"workbook"})};
 `);
 await build({root, configFile:false, logLevel:"error", build:{target:"es2019"}});
 const server = await preview({root, configFile:false, preview:{host:"127.0.0.1",port:0,open:false}});

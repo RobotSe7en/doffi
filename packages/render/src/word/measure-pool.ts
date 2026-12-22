@@ -723,7 +723,7 @@ export class OffscreenMeasurePool {
       const projections = parts.map(part => { const from = offset; offset += part.text?.length ?? 0; return { nodeId: part.nodeId, from, to: offset }; });
       const runs = parts.flatMap((part, i) => (part.runs ?? []).map(run => ({ ...run, from: run.from + projections[i]!.from, to: run.to + projections[i]!.from })));
       const properties = { ...node.properties }; delete properties.continuationNext; delete properties.continuationOf;
-      node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "v3:continuations": projections } };
+      node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "doffi:continuations": projections } };
     }
     this.indexEndnotes(view);
     const descriptor = this.currentDescriptor(job.id), pitch = this.index.pitchForChunk(job.id);
@@ -992,7 +992,7 @@ export class OffscreenMeasurePool {
           .filter((element): element is HTMLElement => !!element && element.style.position !== "absolute" && element.closest<HTMLElement>(".sdk-word-floating-table")?.style.position !== "absolute");
         columnBottom = flowBlocks.length ? Math.max(...flowBlocks.map(element => element.getBoundingClientRect().bottom)) - unprojectedOrigin.top - ((paginator.count - 1) * columns + (paginator.endColumn ?? 0)) * area : 0;
         paginator.project?.();
-        pages = Array.from({ length: paginator.count }, (_, i) => ({ pageId: "word-v3-local-" + i, index: i, sectionId: dom!.metadata.sections[0]!.sectionId, number: basePage + i + 1, label: String(basePage + i + 1), rect: { x: -setup.margins.left, y: i * pitch * .75 - setup.margins.top, width: setup.width, height: setup.height }, setup, blank: paginator.blanks.has(i) }));
+        pages = Array.from({ length: paginator.count }, (_, i) => ({ pageId: "doffi-word-local-" + i, index: i, sectionId: dom!.metadata.sections[0]!.sectionId, number: basePage + i + 1, label: String(basePage + i + 1), rect: { x: -setup.margins.left, y: i * pitch * .75 - setup.margins.top, width: setup.width, height: setup.height }, setup, blank: paginator.blanks.has(i) }));
         if (rows && !directory && inset > 0.5 && paginator.count > 1) {
           // Finish a partial physical page before starting a batch with a
           // repeated header. A tall single row keeps the legacy split path.
@@ -1095,7 +1095,7 @@ export class OffscreenMeasurePool {
             const style = columns > 1 ? ";left:0;top:0" :
               rect.top < pageTop - 0.1 && child.matches("p,h1,h2,h3,h4,h5,h6") ? ";text-indent:0" : "";
             const normalized = style ? { ...data, attrs: { ...data.attrs, style: (data.attrs.style ?? "") + style } } : data;
-            const fragment: WordPageFragment = { page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "word-v3-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, heightPx: Math.min(area, Math.max(0, rect.bottom - pageTop)) - Math.max(0, rect.top - pageTop), ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}), data: normalized, ...(rows && !directory ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) };
+            const fragment: WordPageFragment = { page: basePage + page, blockId: child.parentElement === flow ? child.dataset.nodeId ?? "doffi-word-endnotes-" + descriptor.sectionIndex : node.nodeId, topPx: Math.max(0, rect.top - pageTop), leftPx: rect.left - origin.left, widthPx: rect.width, heightPx: Math.min(area, Math.max(0, rect.bottom - pageTop)) - Math.max(0, rect.top - pageTop), ...(section.lineNumbers ? { lineBands: lineNumberBands(child, pageTop, pageTop + area) } : {}), data: normalized, ...(rows && !directory ? { tableOffsetPx: progress.advance, tableEndPx: progress.advance + consumed } : {}) };
             if (directory && child === currentElement) {
               const block = progress.blocks[progress.blocks.length - 1]!;
               appendDirectoryFragment(progress.fragments, directory, fragment, block.startPage, rowEnd === rows && fragment.page === block.endPage, columns > 1 ? directoryStyle + ";left:0;top:0" : directoryStyle);
@@ -1104,7 +1104,7 @@ export class OffscreenMeasurePool {
         }
       }
       if (dom.drawings.active) for (let page = 0; page < measuredPageCount; page++) {
-        for (const container of flow.querySelectorAll<HTMLElement>('.sdk-word-floating-layer > .sdk-word-floating-page[data-page-id="word-v3-local-' + page + '"]')) {
+        for (const container of flow.querySelectorAll<HTMLElement>('.sdk-word-floating-layer > .sdk-word-floating-page[data-page-id="doffi-word-local-' + page + '"]')) {
           const layer = Number(container.style.zIndex) < 0 ? "behind" as const : "front" as const;
           for (const child of [...container.children] as HTMLElement[]) {
             const rect = child.getBoundingClientRect(), objectId = child.dataset.nodeId ?? child.querySelector<HTMLElement>("[data-node-id]")?.dataset.nodeId ?? String(progress.fragments.length);

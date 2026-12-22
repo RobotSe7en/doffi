@@ -77,7 +77,7 @@ export class PresentationStage {
     if (!plan) return;
     previous.inert = true;
     previous.setAttribute("aria-hidden", "true");
-    previous.className = "presentation-v3-outgoing";
+    previous.className = "doffi-presentation-outgoing";
     previous.removeAttribute("data-slide-chunk-id");
     Object.assign(previous.style, {
       position:"absolute", pointerEvents:"none", transformOrigin:"0 0", overflow:"hidden",
@@ -142,7 +142,7 @@ export class PresentationStage {
     const document = container.ownerDocument;
     this.configuredFonts = options.fonts;
     this.element = document.createElement("div");
-    this.element.className = "presentation-v3-stage";
+    this.element.className = "doffi-presentation-stage";
     this.element.style.cssText =
       "position:relative;width:100%;height:100%;min-height:240px";
     container.append(this.element);
@@ -154,22 +154,22 @@ export class PresentationStage {
     theme.textContent = session.getStyles().themeCss;
     this.themeStyle = theme;
     this.viewport = document.createElement("div");
-    this.viewport.className = "presentation-v3-viewport";
+    this.viewport.className = "doffi-presentation-viewport";
     this.interactionLayer = document.createElement("div");
-    this.interactionLayer.className = "presentation-v3-overlay";
+    this.interactionLayer.className = "doffi-presentation-overlay";
     if (options.layout === "document") {
       this.element.style.cssText =
         "position:relative;width:100%;height:100%;min-height:240px;display:flex;flex-direction:column;overflow:auto;background:#f5f5f5";
       style.textContent +=
-        ".presentation-v3-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.presentation-v3-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.presentation-v3-document>.presentation-v3-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.presentation-v3-document .presentation-v3-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
+        ".doffi-presentation-viewport{position:relative;inset:auto;flex:none;margin-block:auto;overflow:visible}.doffi-presentation-document{position:absolute;transform-origin:0 0;padding:24px;box-sizing:border-box}.doffi-presentation-document>.doffi-presentation-slide{position:relative;left:0;top:0;margin:0 0 24px!important}.doffi-presentation-document .doffi-presentation-comments{display:none}.sdk-ppt-notes,.sdk-ppt-comments{font:14px sans-serif;white-space:pre-wrap;background:#fff;padding:12px;margin:12px 0}.sdk-ppt-notes summary{font-weight:bold;cursor:pointer}.sdk-ppt-comments p{margin:0;line-height:1.2}.sdk-ppt-comments .comment-meta{font:11px sans-serif}";
     }
-    style.textContent += ".presentation-v3-document[data-paper-only]{padding:0}" +
-      ".presentation-v3-document[data-paper-only]>.presentation-v3-slide{margin:0!important;box-shadow:0 6px 20px #0001}" +
+    style.textContent += ".doffi-presentation-document[data-paper-only]{padding:0}" +
+      ".doffi-presentation-document[data-paper-only]>.doffi-presentation-slide{margin:0!important;box-shadow:0 6px 20px #0001}" +
       ":host([data-presenting]){overflow:hidden!important;background:#132033!important}" +
-      ":host([data-presenting]) .presentation-v3-document{padding:0}" +
-      ":host([data-presenting]) .presentation-v3-document>:not(.presentation-v3-slide):not(.presentation-v3-outgoing)," +
-      ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +
-      ":host([data-presenting]) .presentation-v3-slide{margin:0!important;box-shadow:none}";
+      ":host([data-presenting]) .doffi-presentation-document{padding:0}" +
+      ":host([data-presenting]) .doffi-presentation-document>:not(.doffi-presentation-slide):not(.doffi-presentation-outgoing)," +
+      ":host([data-presenting]) .doffi-presentation-overlay{display:none!important}" +
+      ":host([data-presenting]) .doffi-presentation-slide{margin:0!important;box-shadow:none}";
     this.root.append(style, theme, this.viewport);
     this.builder = new PresentationSceneBuilder(session.getStyles());
     this.ownMedia = !options.media;
@@ -192,7 +192,7 @@ export class PresentationStage {
     });
     if (options.layout === "document") {
       this.documentPlane = document.createElement("div");
-      this.documentPlane.className = "presentation-v3-document";
+      this.documentPlane.className = "doffi-presentation-document";
       this.viewport.append(this.documentPlane); planeObserver.observe(this.documentPlane);
     }
     this.observers.push(() => planeObserver.disconnect());
@@ -271,7 +271,7 @@ export class PresentationStage {
       : 1;
   }
   get mountedSlideCount(): number {
-    return this.viewport.querySelectorAll(".presentation-v3-slide").length;
+    return this.viewport.querySelectorAll(".doffi-presentation-slide").length;
   }
   onSlide(listener: (view: SlideChunkView) => void): () => void {
     this.listeners.add(listener);
@@ -355,7 +355,7 @@ export class PresentationStage {
       page.dataset.officeKind = "slide";
       page.dataset.slideChunkId = id;
       page.dataset.nodeId = view.descriptor.rootNodeId;
-      page.className = "presentation-v3-slide";
+      page.className = "doffi-presentation-slide";
       this.mediaWork = [];
       this.fontResults = [];
       const outgoing = this.presenting && this.activePage && index > slides.findIndex(s => s.chunkId === this.activeChunkId)

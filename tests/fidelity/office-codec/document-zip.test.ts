@@ -8,7 +8,7 @@ it("writes explicitly requested native OPC containers through the public bounded
   const original = new Uint8Array(await readFile(new URL("../../../examples/xlsx/02-styles-dates.xlsx", import.meta.url))), parts = readDocumentZip(original);
   expect(() => writeDocumentZip(parts)).toThrow();
   for (const bytes of [writeDocumentZip(parts, { container: "opc" }), await writeDocumentZipAsync(parts, { container: "opc" })]) {
-    const store = new InMemoryWorkbookChunkStore(); await importXlsxToChunkedPackage(bytes, store, { documentId: "workbook-v3" });
+    const store = new InMemoryWorkbookChunkStore(); await importXlsxToChunkedPackage(bytes, store, { documentId: "workbook" });
     const session = createWorkbookKernelSession({ store, actorId: "zip-reopen", clientOptions: { inlineFallback: true } }); await session.open();
     expect(session.getStyles().workbook.styles.length).toBeGreaterThan(1); expect(session.getStyles().workbook.sheets.length).toBeGreaterThan(0); await session.dispose();
   }

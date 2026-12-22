@@ -21,11 +21,11 @@ export function App() {
     { kind: PlaygroundKind; file?: File } | undefined
   >(() => {
     const q = new URLSearchParams(location.search);
-    const kind = q.has("word-v3")
+    const kind = q.has("word")
       ? "Word"
-      : q.has("workbook-v3")
+      : q.has("workbook")
         ? "Workbook"
-        : q.has("presentation-v3")
+        : q.has("presentation")
           ? "Presentation"
           : undefined;
     return kind ? { kind } : undefined;
@@ -92,7 +92,7 @@ export function App() {
         }}
       />
       <WelcomeScreen
-        navigation={<nav aria-label="v3 工作台" style={{ display: "flex", gap: 16, flexWrap: "wrap" }}><a href="?word-v3=1">试用 Word v3</a><a href="?workbook-v3=1">试用 Workbook v3</a><a href="?presentation-v3=1">试用 Presentation v3</a></nav>}
+        navigation={<nav aria-label="工作台" style={{ display: "flex", gap: 16, flexWrap: "wrap" }}><a href="?word=1">试用 Word</a><a href="?workbook=1">试用 Workbook</a><a href="?presentation=1">试用 Presentation</a></nav>}
         busy={busy}
         error={error}
         onNew={(kind) => setOpened({ kind })}

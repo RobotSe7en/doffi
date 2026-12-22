@@ -1,6 +1,6 @@
 import { expect,it } from "vitest";
 import { createWordKernelSession,encodeStyleTokens } from "../../../packages/core/src/index.js";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 
 it("MAC-THEME-PERSIST keeps absent optional metadata absent through theme fonts, table promotion, Undo and unflushed cold reopen",async()=>{
  const {session,store}=await dailyWord('<p data-node-id="p0">缺省标题的原生文档</p>',64,files=>{const metadata=JSON.parse(new TextDecoder().decode(files.get("metadata.json")!));delete metadata.title;files.set("metadata.json",new TextEncoder().encode(JSON.stringify(metadata)));});

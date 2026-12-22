@@ -14,13 +14,13 @@ import { renderWorkbookPrint } from "./workbook/print.js";
 import type { WorkbookPrintDocument } from "./workbook/print.js";
 
 declare global { interface Window { __doffiRender: BrowserRenderBridge } }
-let wordV3: WordPrintDocument | undefined;
+let wordPrint: WordPrintDocument | undefined;
 let wordSession: WordKernelSession | undefined;
 let wordReport: WordRenderReport | undefined;
 let wordPrintStyle: HTMLStyleElement | undefined;
 let clearWorkbookVisuals: (() => void) | undefined;
 let workbook: WorkbookPrintDocument | undefined;
-let presentationV3: PresentationPrintDocument | undefined;
+let presentationPrint: PresentationPrintDocument | undefined;
 let presentationSession: PresentationKernelSession | undefined;
 let presentationReport: PresentationRenderReport | undefined;
 let presentationPrintStyle: HTMLStyleElement | undefined;
@@ -91,33 +91,33 @@ function readOnlyPrintStore(input: BrowserWordPackage) {
 }
 
 window.__doffiRender = {
-  async mountPresentationV3(input, options) {
+  async mountPresentation(input, options) {
     try {
       window.__doffiRender.dispose();
       const { manifest, store } = readOnlyPrintStore(input);
-      if (manifest.kind !== "presentation") throw new DocumentError("InvalidDocument", "Presentation v3 print needs a presentation package.");
+      if (manifest.kind !== "presentation") throw new DocumentError("InvalidDocument", "Presentation print needs a presentation package.");
       document.body.style.margin = "0";
       const host = document.createElement("div"); document.body.replaceChildren(host);
       activeWebFonts = toWordWebFonts(options?.webFonts);
       presentationSession = createPresentationKernelSession({ actorId: "node-print", allowDirectCommit: true, store, clientOptions: { inlineFallback: true } });
       await presentationSession.open();
-      presentationV3 = await renderPresentationPrint(presentationSession, { container: host,
+      presentationPrint = await renderPresentationPrint(presentationSession, { container: host,
         ...(activeWebFonts ? { fonts: activeWebFonts } : {}), ...(options?.limits ? { limits: options.limits } : {}) });
       presentationPrintStyle = document.createElement("style"); let printCss = "";
-      const pages = presentationV3.slides.map((slide, index) => {
-        const pageId = "presentation-v3-" + index, { width, height } = slide.rect;
-        presentationV3!.pages[index]!.style.setProperty("page", pageId);
+      const pages = presentationPrint.slides.map((slide, index) => {
+        const pageId = "doffi-presentation-" + index, { width, height } = slide.rect;
+        presentationPrint!.pages[index]!.style.setProperty("page", pageId);
         printCss += `@page ${pageId}{size:${width}pt ${height}pt;margin:0}`;
         return { pageId, index, sectionId: slide.slideId, number: slide.number, label: String(slide.number), rect: slide.rect,
           setup: { unit: "pt" as const, width, height, margins: { top: 0, right: 0, bottom: 0, left: 0 } }, blank: false };
       });
       presentationPrintStyle.textContent = printCss; document.head.append(presentationPrintStyle);
       presentationReport = { kind: "presentation", documentId: manifest.documentId, revision: 0, layout: "pages", pages,
-        slides: presentationV3.slides, nodePages: presentationV3.nodePages, fields: presentationV3.fields, diagnostics: [], fonts: presentationV3.fonts };
+        slides: presentationPrint.slides, nodePages: presentationPrint.nodePages, fields: presentationPrint.fields, diagnostics: [], fonts: presentationPrint.fonts };
       return { ok: true, report: presentationReport };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
-  paintWorkbookV3Visuals(payload) {
+  paintWorkbookVisuals(payload) {
     try {
       if (!workbook) throw new DocumentError("InvalidOperation", "Workbook printing must be mounted first.");
       clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
@@ -126,23 +126,23 @@ window.__doffiRender = {
       return { ok: true, report: { ...workbook.report, diagnostics: [...workbook.report.diagnostics, ...diagnostics] } };
     } catch (reason) { return failure(reason); }
   },
-  async mountWordV3(input, options) {
+  async mountWord(input, options) {
     try {
       window.__doffiRender.dispose();
       const { manifest, store } = readOnlyPrintStore(input);
-      if (manifest.kind !== "document") throw new DocumentError("InvalidDocument", "Word v3 print needs a Word package.");
+      if (manifest.kind !== "document") throw new DocumentError("InvalidDocument", "Word print needs a Word package.");
       document.body.style.margin = "0";
       const host = document.createElement("div"); document.body.replaceChildren(host);
       activeWebFonts = toWordWebFonts(options?.webFonts);
       wordSession = createWordKernelSession({ actorId: "node-print", allowDirectCommit: true, store, clientOptions: { inlineFallback: true } });
       await wordSession.open();
-      wordV3 = await renderWordPrint(wordSession, { container: host, ...(activeWebFonts ? { fonts: activeWebFonts } : {}), maxPages: options?.limits?.maxPages ?? 10000, ...(options?.limits?.maxNodes === undefined ? {} : { maxNodes: options.limits.maxNodes }), ...(options?.limits?.maxPrintNodes === undefined ? {} : { maxPrintNodes: options.limits.maxPrintNodes }), ...(options?.limits?.maxLayoutPasses === undefined ? {} : { maxLayoutPasses: options.limits.maxLayoutPasses }) });
-      if (wordV3.pages.length > (options?.limits?.maxPages ?? 10000)) throw new DocumentError("ResourceLimitExceeded", "Word v3 exceeds its page budget.");
-      const layout = wordV3.layout, nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
+      wordPrint = await renderWordPrint(wordSession, { container: host, ...(activeWebFonts ? { fonts: activeWebFonts } : {}), maxPages: options?.limits?.maxPages ?? 10000, ...(options?.limits?.maxNodes === undefined ? {} : { maxNodes: options.limits.maxNodes }), ...(options?.limits?.maxPrintNodes === undefined ? {} : { maxPrintNodes: options.limits.maxPrintNodes }), ...(options?.limits?.maxLayoutPasses === undefined ? {} : { maxLayoutPasses: options.limits.maxLayoutPasses }) });
+      if (wordPrint.pages.length > (options?.limits?.maxPages ?? 10000)) throw new DocumentError("ResourceLimitExceeded", "Word exceeds its page budget.");
+      const layout = wordPrint.layout, nodePages: Record<string, string[]> = Object.create(null) as Record<string, string[]>;
       wordPrintStyle = document.createElement("style");
       let printCss = "";
-      const pages = wordV3.pages.map((page, index) => {
-        const band = layout.page(index), pageId = "word-v3-" + index;
+      const pages = wordPrint.pages.map((page, index) => {
+        const band = layout.page(index), pageId = "doffi-word-" + index;
         page.style.margin = "0"; page.style.setProperty("page", pageId);
         printCss += `@page ${pageId}{size:${band.setup.width}pt ${band.setup.height}pt;margin:0}`;
         for (const node of page.querySelectorAll<HTMLElement>("[data-node-id]")) {
@@ -154,7 +154,7 @@ window.__doffiRender = {
           rect: { x: 0, y: band.rect.y * .75, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false };
       });
       wordPrintStyle.textContent = printCss; document.head.append(wordPrintStyle);
-      wordReport = { documentId: manifest.documentId, revision: 0, layout: "pages", pages, nodePages, v3PageBoundaries: wordV3.pages.map(readWordPageBoundary), fields: [], diagnostics: [], fonts: wordV3.fonts };
+      wordReport = { documentId: manifest.documentId, revision: 0, layout: "pages", pages, nodePages, pageBoundaries: wordPrint.pages.map(readWordPageBoundary), fields: [], diagnostics: [], fonts: wordPrint.fonts };
       return { ok: true, report: wordReport };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
@@ -176,14 +176,14 @@ window.__doffiRender = {
     try {
       const report = wordReport ?? presentationReport ?? workbook?.report;
       if (!report) throw new DocumentError("InvalidOperation", "A document must be rendered before printing.");
-      for (const page of wordV3?.pages ?? presentationV3?.pages ?? []) page.style.removeProperty("display");
+      for (const page of wordPrint?.pages ?? presentationPrint?.pages ?? []) page.style.removeProperty("display");
       // Workbook paper resets all CSS. Removing display would collapse it to an inline box.
       for (const page of workbook?.pages ?? []) page.style.display = "block";
       return { ok: true, report };
     } catch (reason) { return failure(reason); }
   },
   pageClip(index) {
-    const pages = wordV3?.pages ?? presentationV3?.pages ?? workbook?.pages, selected = pages?.[index];
+    const pages = wordPrint?.pages ?? presentationPrint?.pages ?? workbook?.pages, selected = pages?.[index];
     if (!selected) throw new DocumentError("InvalidOperation", "The requested page does not exist.");
     for (const page of pages!) page.style.display = page === selected ? "block" : "none";
     const { x, y, width, height } = selected.getBoundingClientRect();
@@ -191,10 +191,10 @@ window.__doffiRender = {
   },
   dispose() {
     clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
-    wordV3?.dispose(); wordV3 = undefined;
+    wordPrint?.dispose(); wordPrint = undefined;
     if (wordSession) void wordSession.dispose().catch(() => {});
     wordSession = undefined; wordReport = undefined; wordPrintStyle?.remove(); wordPrintStyle = undefined;
-    presentationV3?.dispose(); presentationV3 = undefined;
+    presentationPrint?.dispose(); presentationPrint = undefined;
     if (presentationSession) void presentationSession.dispose().catch(() => {});
     presentationSession = undefined; presentationReport = undefined; presentationPrintStyle?.remove(); presentationPrintStyle = undefined;
     workbook?.dispose(); workbook = undefined; activeWebFonts = undefined;

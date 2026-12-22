@@ -349,7 +349,7 @@ export function instantiateWordNode(document: Document, node: WordNodeView, asse
         parents[parents.length - 1]!.append(child); parents.push(child);
       }
       const span = document.createElement("span");
-      const projections = node.properties["v3:continuations"] as unknown as { nodeId: string; from: number; to: number }[] | undefined;
+      const projections = node.properties["doffi:continuations"] as unknown as { nodeId: string; from: number; to: number }[] | undefined;
       const projection = projections?.find(p => run.from >= p.from && run.from < p.to);
       span.dataset.wordSourceNode = projection?.nodeId ?? node.nodeId;
       span.dataset.wordFrom = String(run.from - (projection?.from ?? 0)); span.dataset.wordTo = String(run.to - (projection?.from ?? 0));
@@ -513,10 +513,10 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
   // Inherited source styles belong to this unit, never to the reusable pool.
   const scope = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
   scope.dataset.wordChunkId = view.chunkId; scope.style.display = "flow-root";
-  article.dataset.officeKind = "document"; article.dataset.nodeId = "word-v3-article";
+  article.dataset.officeKind = "document"; article.dataset.nodeId = "doffi-word-article";
   let bridge = layoutModel(styles, view, descriptor, options.storyViews, options.blocks);
   const word = bridge.metadata.word;
-  main.dataset.officeStory = "main"; main.dataset.nodeId = word?.stories.find(s => s.kind === "main")?.rootNodeId ?? "word-v3-main";
+  main.dataset.officeStory = "main"; main.dataset.nodeId = word?.stories.find(s => s.kind === "main")?.rootNodeId ?? "doffi-word-main";
   flow.dataset.nodeId = bridge.metadata.sections[0]!.rootNodeId; flow.className = "sdk-section sdk-page-flow";
   flow.style.cssText = "display:flow-root;position:relative";
   if (options.flowWidthPx !== undefined) flow.style.width = options.flowWidthPx + "px";

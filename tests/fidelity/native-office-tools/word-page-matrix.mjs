@@ -32,7 +32,7 @@ try {
       async (data) => {
         const w = window,
           fonts = w.wordFonts;
-        const session = w.wordV3.createWordKernelSession({
+        const session = w.doffiWord.createWordKernelSession({
           store: await w.wordStore(data),
           actorId: "pages",
           clientOptions: { inlineFallback: true },
@@ -54,7 +54,7 @@ try {
           await editor.idle();
           const pageInfo = (page) => {
             const rect = page.getBoundingClientRect();
-            const body = page.querySelector(".word-v3-body");
+            const body = page.querySelector(".doffi-word-body");
             return {
               width: Math.round(rect.width),
               height: Math.round(rect.height),
@@ -80,7 +80,7 @@ try {
               pages.push(
                 pageInfo(
                   stage.querySelector(
-                    '.word-v3-page[data-word-page-index="' + i + '"]',
+                    '.doffi-word-page[data-word-page-index="' + i + '"]',
                   ),
                 ),
               );
@@ -91,7 +91,7 @@ try {
           editor.setMode("edit");
           await editor.idle();
           const edit = await capture();
-          const printed = await w.wordV3.renderWordPrint(session, { fonts });
+          const printed = await w.doffiWord.renderWordPrint(session, { fonts });
           try {
             const print = printed.pages.map(pageInfo);
             return {

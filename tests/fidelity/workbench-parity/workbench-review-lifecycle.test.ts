@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-harness.js";
 
 const entry: string = reactWorkbenchTestHelpers + `
 import {OfficeChrome} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeChrome.tsx")};

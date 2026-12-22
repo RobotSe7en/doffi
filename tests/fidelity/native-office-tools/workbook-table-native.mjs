@@ -9,7 +9,7 @@ const [output, resaved] = process.argv.slice(2);
 assert(output);
 async function open(bytes) {
   const store = new InMemoryWorkbookChunkStore();
-  await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+  await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook"});
   const s = createWorkbookKernelSession({store,actorId:"author",clientOptions:{inlineFallback:true}});
   await s.open();
   const sheet=()=>s.getStyles().workbook.sheets[0];

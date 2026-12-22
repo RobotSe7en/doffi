@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { readDocumentZip, writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importPptxToChunkedPackage } from "@doffi/office";
-import { createPresentationBrowser, presentationFixture } from "../shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser, presentationFixture } from "../shared/presentation-harness.mjs";
 
 let browser: Awaited<ReturnType<typeof createPresentationBrowser>>;
 const strFromU8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
@@ -17,8 +17,8 @@ async function fixture(name: string, change: (parts: Record<string, Uint8Array>)
   await importPptxToChunkedPackage(writeOpcZip(new Map(Object.entries(parts))), store, { documentId: "mac-ppt-browser", mode });
   await browser.install(store);
   await browser.page.evaluate(`(async()=>{
-    window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
-    window.e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{mode:'readonly',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+    window.errors=[];window.s=doffiPresentation.createPresentationKernelSession({actorId:'mac-ppt',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
+    window.e=doffiPresentation.mountPresentationEditor(document.getElementById('host'),s,{mode:'readonly',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
   })()`);
 }
 async function close(): Promise<void> { await browser.page.evaluate(`(async()=>{await e.dispose();await s.dispose()})()`); }
@@ -47,7 +47,7 @@ it("uses the deck's text-box level, native insets and literal run spacing throug
       const before = read(e.stage.slide);
       e.setMode("edit"); await e.idle(); await e.beginTextEdit(id);
       const editing = read(e.stage.slide); await e.finishTextEdit();
-      const print = await presentationV3.renderPresentationPrint(s), printed = read(print.pages[0]);
+      const print = await doffiPresentation.renderPresentationPrint(s), printed = read(print.pages[0]);
       print.dispose();
       return { before, editing, printed, errors, mutated: s.canUndo };
     })()`);
@@ -74,7 +74,7 @@ it("MAC-PPT-STRUT keeps 10pt runs below inherited 36pt paragraph struts in previ
       const preview=measure(),sameView=view===s.getSlide(view.chunkId)&&!s.canUndo;
       e.setMode('edit');await e.idle();await e.beginTextEdit(id);const editing=measure();await e.finishTextEdit();
       await s.insertText(target,0,'New ');await e.idle();const edited=s.getSlide(view.chunkId).nodes.get(id).text;await s.undo();await e.idle();
-      const undone=s.getSlide(view.chunkId).nodes.get(id).text,printed=await presentationV3.renderPresentationPrint(s),print=[...printed.pages[0].querySelectorAll('[data-presentation-text-object="'+id+'"] p')].map(p=>({size:parseFloat(getComputedStyle(p).fontSize),text:p.textContent}));printed.dispose();
+      const undone=s.getSlide(view.chunkId).nodes.get(id).text,printed=await doffiPresentation.renderPresentationPrint(s),print=[...printed.pages[0].querySelectorAll('[data-presentation-text-object="'+id+'"] p')].map(p=>({size:parseFloat(getComputedStyle(p).fontSize),text:p.textContent}));printed.dispose();
       return{preview,editing,sameView,edited,undone,before,print,errors};
     })()`);
     expect(result.sameView).toBe(true);
@@ -94,7 +94,7 @@ it.each([0, 7])("MAC-PPT-FIELD displays firstSlideNum=%i in preview, editing and
   try {
     const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
       const view=s.getSlide(s.loadedChunkIds[0]),field=()=>e.stage.slide.querySelector('[data-office-field="slidenum"]')?.textContent,preview=field();e.setMode('edit');await e.idle();const edit=field(),unchanged=view===s.getSlide(view.chunkId)&&!s.canUndo;
-      const printed=await presentationV3.renderPresentationPrint(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]')?.textContent;printed.dispose();
+      const printed=await doffiPresentation.renderPresentationPrint(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]')?.textContent;printed.dispose();
       const object=view.objects.find(o=>o.kind==='text'),before=view.nodes.get(object.nodeId).text;await e.beginTextEdit(object.nodeId);const surface=e.stage.objectElement(object.nodeId).querySelector('[contenteditable=true]'),last=[...surface.querySelectorAll('p')].at(-1),input=document.createTextNode('邻文');last.append(input);const caret=document.createRange();caret.setStart(input,input.length);caret.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(caret);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'邻文'}));await e.idle();const typed=s.getSlide(view.chunkId).nodes.get(object.nodeId).text;await s.undo();await e.idle();await e.finishTextEdit();
       return{preview,edit,print,unchanged,cached:[...s.getSlide(view.chunkId).nodes.values()].find(n=>n.attributes['data-office-field']==='slidenum')?.text,typedCorrect:typed===before+'邻文',undoCorrect:s.getSlide(view.chunkId).nodes.get(object.nodeId).text===before&&!s.canUndo,errors};
     })()`);
@@ -153,7 +153,7 @@ it("keeps the clicked table cell as the target for both double-click and Enter",
   const page = browser.page;
   try {
     await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
-    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
+    const cells = page.locator(".doffi-presentation-slide [data-presentation-table-cell]");
     const original = await cells.allTextContents();
     for (const [index, gesture] of [[1, "double-click"], [2, "enter"]] as const) {
       const cell = cells.nth(index);
@@ -184,7 +184,7 @@ it("starts a real caret after a generated bullet and keeps the first text edit u
   const page = browser.page;
   try {
     await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
-    const item = page.locator(".presentation-v3-slide p[data-office-bullet]").first();
+    const item = page.locator(".doffi-presentation-slide p[data-office-bullet]").first();
     await item.dblclick();
     await page.keyboard.insertText("新增");
     await page.evaluate("e.idle()");
@@ -205,7 +205,7 @@ it("selects the enclosing group before its member and fixes the opposite corner 
   const page = browser.page;
   try {
     await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
-    const group = page.locator('.presentation-v3-slide [data-presentation-object="group"]').first();
+    const group = page.locator('.doffi-presentation-slide [data-presentation-object="group"]').first();
     const member = group.locator('[data-presentation-object="text"]').first();
     await member.click();
     expect(await page.evaluate("e.selectedNodeIds")).toEqual([await group.getAttribute("data-node-id")]);
@@ -242,8 +242,8 @@ it("retains table dimensions through row insertion, divider drags, rectangular p
       window.tableId=await s.insertTable(e.stage.activeChunkId,3,3,{x:40,y:50,width:360,height:180});
       e.select([tableId]); await e.idle();
     })()`);
-    const cells = page.locator(".presentation-v3-slide [data-presentation-table-cell]");
-    const rows = page.locator(".presentation-v3-slide tr");
+    const cells = page.locator(".doffi-presentation-slide [data-presentation-table-cell]");
+    const rows = page.locator(".doffi-presentation-slide tr");
     const undo = () => page.evaluate(`(async()=>{await s.undo();await e.idle()})()`);
     const resize = async (row: boolean) => {
       const r = (await cells.first().boundingBox())!;
@@ -385,15 +385,15 @@ if(tight) {
 await importPptxToChunkedPackage(writeOpcZip(source),store, { documentId: "mac-ppt" });
 await browser.install(store);
 const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
- const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[];
- const e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const s=doffiPresentation.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[];
+ const e=doffiPresentation.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
  // Chromium serializes flex-end as flow-end in newer computed styles.
  const reference=document.createElement("div");
  reference.style.cssText="display:flex;flex-direction:column;justify-content:flex-end";
  document.body.append(reference);
  const end=getComputedStyle(reference).justifyContent;reference.remove();
- const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.presentation-v3-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:p.parentElement.style.justifyContent,aligned:getComputedStyle(p.parentElement).justifyContent===end}};
- const before=read(e.stage.slide),print=await presentationV3.renderPresentationPrint(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
+ const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.doffi-presentation-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:p.parentElement.style.justifyContent,aligned:getComputedStyle(p.parentElement).justifyContent===end}};
+ const before=read(e.stage.slide),print=await doffiPresentation.renderPresentationPrint(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
  await s.dispose();return {errors,before,printed};
 
   })()`);
@@ -429,14 +429,14 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
   const result = await browser.page.evaluate<Record<string, any>>(`(async () => {
     const serif = ${JSON.stringify(await font("serif"))}, sans = ${JSON.stringify(await font("sans"))};
  const fonts=[["SimSun",['宋体'],'400',serif],["Microsoft YaHei",['微软雅黑'],'400',sans],["Microsoft YaHei",['微软雅黑'],'700',sans],["Calibri",[],'400',sans],["Calibri",[],'700',sans]].map(([family,aliases,weight,data])=>({family,aliases,weight,equivalentAliases:true,load:async()=>Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer}));
- const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[],results=[];
+ const s=doffiPresentation.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[],results=[];
  for(const layout of ['fit','document']) {
- const e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout,fonts},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
- const read=root=>[...root.querySelectorAll('.presentation-v3-text')].map(x=>({margin:getComputedStyle(x).marginTop,spans:[...x.querySelectorAll('[data-office-script]')].map(n=>[n.textContent,getComputedStyle(n).fontFamily,n.dataset.sdkSyntheticBold??'',getComputedStyle(n).textShadow])}));
+ const e=doffiPresentation.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout,fonts},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const read=root=>[...root.querySelectorAll('.doffi-presentation-text')].map(x=>({margin:getComputedStyle(x).marginTop,spans:[...x.querySelectorAll('[data-office-script]')].map(n=>[n.textContent,getComputedStyle(n).fontFamily,n.dataset.sdkSyntheticBold??'',getComputedStyle(n).textShadow])}));
  const before=read(e.stage.slide),diagnostics=e.stage.fonts.map(f=>[f.requestedFamily,f.selectedFamily]);
- const id=Array.from(e.stage.slide.querySelectorAll('.presentation-v3-text')).at(-1).parentElement.dataset.nodeId;
+ const id=Array.from(e.stage.slide.querySelectorAll('.doffi-presentation-text')).at(-1).parentElement.dataset.nodeId;
  await e.beginTextEdit(id);const surface=e.stage.objectElement(id).querySelector('[contenteditable=true]'),p=surface.querySelector('p'),input=document.createTextNode("输入");p.append(input);const range=document.createRange();range.setStart(input,input.length);range.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(range);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'输入'}));await e.idle();const editing=read(e.stage.slide);await e.finishTextEdit();await s.undo();await e.idle();
- const print=await presentationV3.renderPresentationPrint(s,{fonts});results.push({layout,before,diagnostics,editing,print:read(print.pages[0])});print.dispose();await e.dispose();
+ const print=await doffiPresentation.renderPresentationPrint(s,{fonts});results.push({layout,before,diagnostics,editing,print:read(print.pages[0])});print.dispose();await e.dispose();
  }
  await s.dispose();return {errors,results};
 
@@ -468,8 +468,8 @@ it.each([false, true])("tracks real fullscreen and restores slide 2 on exit (sha
  const root=shadow?mount.attachShadow({mode:'open'}):mount;
  const node=root.appendChild(document.createElement("div"));
  node.style.cssText='height:600px;width:1000px';
- window.s=presentationV3.createPresentationKernelSession({actorId:'audit',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
- window.errors=[];window.e=presentationV3.mountPresentationEditor(node,s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();await e.showSlide(1);
+ window.s=doffiPresentation.createPresentationKernelSession({actorId:'audit',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
+ window.errors=[];window.e=doffiPresentation.mountPresentationEditor(node,s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();await e.showSlide(1);
  const btn=document.body.appendChild(document.createElement('button'));btn.textContent='Start';btn.id='audit';btn.style.cssText='position:fixed;z-index:500;top:0;left:0';btn.onclick=()=>{window.start=e.startSlideShow(false,btn)};
 
   })(${shadow})`);
@@ -513,7 +513,7 @@ it("uses native slide 2 chart title, legend and value-axis font sizes in preview
         return { title: title?.textContent, titleHeight: title?.getBoundingClientRect().height,
           values: labels.map(n => [n.textContent, n.getAttribute("font-size")]), errors };
       };
-      const print = await presentationV3.renderPresentationPrint(s);
+      const print = await doffiPresentation.renderPresentationPrint(s);
       try { return [read(e.stage.slide), read(print.pages[1])]; } finally { print.dispose(); }
     })()`);
     for (const state of states) {
@@ -530,7 +530,7 @@ it("returns focus to the slide on Escape so an immediate undo and redo apply to 
   const page = browser.page;
   try {
     await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
-    const title = page.locator(".presentation-v3-slide .presentation-v3-text").first();
+    const title = page.locator(".doffi-presentation-slide .doffi-presentation-text").first();
     const original = await title.textContent();
     await title.dblclick();
     await page.keyboard.insertText("附加");
@@ -560,9 +560,9 @@ it("edits and removes a new bullet, then selects and resizes a tiny adjacent cir
   const page = browser.page;
   try {
     await page.evaluate(`(async()=>{e.setMode("edit");await e.idle()})()`);
-    const input = page.locator(".presentation-v3-slide [contenteditable=true]");
+    const input = page.locator(".doffi-presentation-slide [contenteditable=true]");
     const rows = input.locator("p");
-    await page.locator(".presentation-v3-slide p[data-office-bullet]").first().dblclick();
+    await page.locator(".doffi-presentation-slide p[data-office-bullet]").first().dblclick();
     await page.evaluate(`(()=>{
       const text=e.stage.slide.querySelector("p [data-office-script]").firstChild;
       (e.stage.root.getSelection?.()??document.getSelection()).collapse(text,text.length);
@@ -573,7 +573,7 @@ it("edits and removes a new bullet, then selects and resizes a tiny adjacent cir
     await page.keyboard.press("Backspace"); await page.evaluate("e.idle()");
     await page.keyboard.press("Backspace"); await page.evaluate("e.idle()");
     expect(await rows.allTextContents()).toEqual(["▪项目", "▪项目"]);
-    const circle = page.locator('.presentation-v3-slide [data-presentation-object="geometry"]').last();
+    const circle = page.locator('.doffi-presentation-slide [data-presentation-object="geometry"]').last();
     await circle.click(); await page.evaluate("e.idle()");
     expect(await input.count()).toBe(0);
     expect(await page.evaluate("e.selectedNodeIds")).toEqual([await circle.getAttribute("data-node-id")]);
@@ -610,7 +610,7 @@ it("paints solid fills through merged rows and respects transparent overrides of
   try {
     for (const mode of ["readonly", "edit"]) {
       await browser.page.evaluate(async mode => { await (window as any).e.setMode(mode); await (window as any).e.idle(); }, mode);
-      const fills = await browser.page.locator(".presentation-v3-slide tr").evaluateAll(rows =>
+      const fills = await browser.page.locator(".doffi-presentation-slide tr").evaluateAll(rows =>
         rows.map(row => [...row.querySelectorAll("td")].map(cell => getComputedStyle(cell).backgroundColor)));
       expect(fills[0]).toEqual(["rgb(64, 50, 83)", "rgb(64, 50, 83)"]);
       expect(fills[1]?.slice(0, 2)).toEqual(["rgb(36, 104, 95)", "rgba(0, 0, 0, 0)"]);
@@ -621,7 +621,7 @@ it("paints solid fills through merged rows and respects transparent overrides of
       const canvas = document.createElement("canvas");
       canvas.width = scene.width;
       canvas.height = scene.height;
-      w.presentationV3.paintPresentationThumbnail(canvas, scene);
+      w.doffiPresentation.paintPresentationThumbnail(canvas, scene);
       const table = scene.objects.find((o: any) => o.definition.kind === "table").geometry;
       const pixel = (col: number, row: number) => Array.from(canvas.getContext("2d")!.getImageData(
         table.x + (col + .8) * table.width / 3, table.y + (row + .8) * table.height / 3, 1, 1,
@@ -641,7 +641,7 @@ it.each([true, false])("uses the same automatic or authored line weight for the 
     parts[chart] = first;
   });
   try {
-    const weights = await browser.page.locator(".presentation-v3-slide [data-sdk-chart-line]").evaluateAll(paths =>
+    const weights = await browser.page.locator(".doffi-presentation-slide [data-sdk-chart-line]").evaluateAll(paths =>
       paths.map(path => {
         const legend = [...path.closest("svg")!.querySelectorAll("line")].find(line => line.getAttribute("stroke") === path.getAttribute("stroke"));
         return [path.getAttribute("stroke-width"), legend?.getAttribute("stroke-width")];
@@ -671,7 +671,7 @@ it("isolates theme columns from slide paint and sizes axis gutters from the labe
             key: svg.querySelector('[data-sdk-chart-legend-entry] rect').getAttribute('fill'), grid: grid.getAttribute('stroke'),
             gap: Number(grid.getAttribute('x1')) - Number(svg.querySelector('[data-sdk-chart-label="value-axis"]').getAttribute('x'))};
         };
-        const print = await presentationV3.renderPresentationPrint(s);
+        const print = await doffiPresentation.renderPresentationPrint(s);
         try {return [read(e.stage.slide),read(print.pages[0])]} finally {print.dispose()}
       })()`);
       for (const state of states) {
@@ -696,10 +696,10 @@ it("applies the accent table header separator while retaining authored border wi
       .replace('marL="0"', 'marL="76200"').replace('lIns="0"', 'lIns="114300"'));
   }, "compatible");
   try {
-    const widths = await browser.page.locator(".presentation-v3-slide tr").first()
+    const widths = await browser.page.locator(".doffi-presentation-slide tr").first()
       .evaluate(row => [...row.querySelectorAll("td")].map(cell => cell.style.borderBottomWidth));
     expect(widths).toEqual(["3pt", "2pt"]);
-    const padding = await browser.page.locator(".presentation-v3-slide td").first().evaluate(cell =>
+    const padding = await browser.page.locator(".doffi-presentation-slide td").first().evaluate(cell =>
       [cell, cell.firstElementChild!].map(node => parseFloat(getComputedStyle(node).paddingLeft)));
     expect(padding).toEqual([8, 0]);
     const positions = await browser.page.evaluate(`(async()=>{
@@ -711,7 +711,7 @@ it("applies the accent table header separator while retaining authored border wi
         const start = (title.firstElementChild.getBoundingClientRect().left - table.parentElement.getBoundingClientRect().left) / scale;
         return {start, shifts, expected: [-half(title, "borderBottomWidth"), -half(title, "borderBottomWidth"), -half(last, "borderBottomWidth")]};
       };
-      const print = await presentationV3.renderPresentationPrint(s);
+      const print = await doffiPresentation.renderPresentationPrint(s);
       try { return [read(e.stage.slide), read(print.pages[0])] } finally { print.dispose() }
     })()`) as { start: number; shifts: number[]; expected: number[] }[];
     for (const state of positions) {
@@ -735,11 +735,11 @@ it("uses the slide theme for automatic thumbnail chart colors and honors explici
         const canvas = document.createElement("canvas");
         canvas.width = scene.width;
         canvas.height = scene.height;
-        w.presentationV3.paintPresentationThumbnail(canvas, scene);
+        w.doffiPresentation.paintPresentationThumbnail(canvas, scene);
         const chart = scene.charts.find((c: any) => c.kind === "column");
         const data = scene.dataSets.find((d: any) => d.dataSetId === chart.dataSetId);
         const box = scene.objects.find((o: any) => o.definition.chartId === chart.chartId).geometry;
-        const bar = w.presentationV3.planPresentationChartThumbnail(chart, data, box.width, box.height).bars[0];
+        const bar = w.doffiPresentation.planPresentationChartThumbnail(chart, data, box.width, box.height).bars[0];
         const pixel = canvas.getContext("2d")!.getImageData(box.x + bar.x + bar.width / 2, box.y + bar.y + bar.height / 2, 1, 1);
         return [Array.from(pixel.data), w.e.stage.slide.querySelector('[data-sdk-chart="column"] [data-sdk-chart-point]').getAttribute("fill")];
       });

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
-import { nativeStore } from "../shared/v3-fixtures.js";
+import { nativeStore } from "../shared/fixtures.js";
 
 it("resolves the managed rendering bundle independently of the caller working directory", async () => {
   const original = process.cwd(), directory = await mkdtemp(join(tmpdir(), "doffi-render-cwd-"));

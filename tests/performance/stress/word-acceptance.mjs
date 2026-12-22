@@ -8,7 +8,7 @@ import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxFixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
+import { completeDocxFixture } from "../../fidelity/shared/docx-complete-fixture.ts";
 import { createWordEditorBrowser, measureWordEditor } from "./word-editor-benchmark.mjs";
 import { wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -20,12 +20,12 @@ export async function createWordAcceptanceBrowser() {
   try {
     await mkdir(directory, { recursive: true });
     const entry = resolve(directory, "entry.ts");
-    await writeFile(entry, `import * as core from "@doffi/core";import * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};import * as editor from ${JSON.stringify(resolve(root, "packages/editor/src/editors/word/index.ts"))};import * as office from "@doffi/office";Object.assign(window,{wordV3:{...window.wordV3,...core,...render},WordEditorController:editor,wordOffice:office});`);
+    await writeFile(entry, `import * as core from "@doffi/core";import * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};import * as editor from ${JSON.stringify(resolve(root, "packages/editor/src/editors/word/index.ts"))};import * as office from "@doffi/office";Object.assign(window,{doffiWord:{...window.doffiWord,...core,...render},WordEditorController:editor,wordOffice:office});`);
     let instrumented = false;
     await build({ configFile: false, logLevel: "error", resolve: { alias: { "@doffi/core/internal": resolve(root, "packages/core/src/internal.ts"), "@doffi/core": mirror ? resolve(mirror, "index.ts") : resolve(root, "packages/core/src/index.ts"), "@doffi/office": resolve(root, "packages/office/src/index.ts"), "@doffi/render": resolve(root, "packages/render/src/index.ts") } }, plugins: [{ name: "staged-word-digest", transform(code, id) { if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) { instrumented = true; return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordDigestCalls=(globalThis.__wordDigestCalls||0)+1;"); } return null; } }], build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WordStaged", fileName: () => "staged.js" } } });
     if (!instrumented) throw new Error("The actual assetDigest implementation was not instrumented.");
     await harness.page.addScriptTag({ content: await readFile(resolve(directory, "dist/staged.js"), "utf8") });
-    const calibration = await harness.page.evaluate(() => { const before = window.__wordDigestCalls ?? 0; window.wordV3.createAssetDescriptor("assets/probe.json", "application/json", new Uint8Array([123, 125])); return window.__wordDigestCalls - before; });
+    const calibration = await harness.page.evaluate(() => { const before = window.__wordDigestCalls ?? 0; window.doffiWord.createAssetDescriptor("assets/probe.json", "application/json", new Uint8Array([123, 125])); return window.__wordDigestCalls - before; });
     if (calibration !== 1) throw new Error("The actual assetDigest probe did not observe exactly one boundary hash.");
     return { ...harness, async close() { await harness.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await harness.close(); await rm(directory, { recursive: true, force: true }); throw error; }
@@ -37,7 +37,7 @@ async function imported(bytes, documentId) {
 export async function measureWordComplete(harness, store, source, options = {}) {
   await harness.page.evaluate(async data => { window.completeStore = await window.wordStore(data); }, await wordStoreData(store));
   return harness.page.evaluate(async ({ source, requiresToc }) => {
-    const { createWordKernelSession } = window.wordV3, errors = [];
+    const { createWordKernelSession } = window.doffiWord, errors = [];
     window.__wordDigestCalls = 0;
     const start = performance.now(), session = createWordKernelSession({ actorId: "phase24-human", store: window.completeStore, clientOptions: { inlineFallback: true } });
     await session.open();
@@ -69,7 +69,7 @@ export async function measureWordComplete(harness, store, source, options = {}) 
       await editor.annotations.open(commentId); await editor.idle();
       const comment = session.getAnnotations().find(value => value.annotationId === commentId), reply = session.getAnnotations().find(value => value.annotationId === replyId);
       const anchorsStable = JSON.stringify(comment.anchor) === JSON.stringify(originalAnchor) && comment.range?.from === 100 && comment.range?.to === 100 + [...first.title].slice(0, 2).join("").length;
-      const threadVisible = reply.replyTo === commentId && !!editor.canvas.element.shadowRoot.querySelector('[data-word-v3-annotation-message="' + replyId + '"]');
+      const threadVisible = reply.replyTo === commentId && !!editor.canvas.element.shadowRoot.querySelector('[data-doffi-word-annotation-message="' + replyId + '"]');
       await editor.run(() => session.resolveAnnotation(commentId));
       const resolved = session.getAnnotations().find(value => value.annotationId === commentId).status === "resolved";
       const revisions = new Set(session.loadedChunkIds.flatMap(id => session.getChunk(id)?.records.filter(record => record.field === "revisions").map(record => record.value.revisionId ?? record.value.nodeId) ?? []));
@@ -84,7 +84,7 @@ export async function measureWordComplete(harness, store, source, options = {}) 
   }, { source, requiresToc: options.requiresToc ?? true });
 }
 async function main() {
-  const directory = resolve(root, ".cache/v3-phase2-4"); await mkdir(directory, { recursive: true });
+  const directory = resolve(root, ".cache/phase2-4"); await mkdir(directory, { recursive: true });
   const sources = [{ name: "synthetic-complex-1760-pages", store: await imported(completeDocxFixture({ headings: 662, revisions: 220, tableRows: 180, pages: 1760, complexToc: true, images: true, preface: true }), "phase24-synthetic"), requiresToc: true, variant: "native complex begin/end TOC with nested PAGEREF caches" }];
   const stress = process.env.DOFFI_STRESS_DOCX;
   if (stress && existsSync(stress)) {

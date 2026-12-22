@@ -9,7 +9,7 @@ import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../..
 import { bandTable, body, crossSectionRangesFixture, mutateDocx } from "../shared/regression-fixtures.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 import { rowExceptionFixture } from "../shared/row-exception-fixture.js";
-import { nativeThreadDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { nativeThreadDocxFixture } from "../shared/docx-complete-fixture.js";
 import { wordProducerDrawingFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { rowGapFixture } from "../shared/row-gap-fixture.js";
 

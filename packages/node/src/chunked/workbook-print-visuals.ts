@@ -46,7 +46,7 @@ export async function prepareWorkbookPrintVisuals(store: ChunkPackageStore, prin
         const sheets: NodeWorkbookPrintVisualPayload["sheets"][number][] = [];
         if (!native.length) return { sheets, themeCss: session.getStyles().themeCss, maxPixels: options.maxPixels, maxNodes: options.maxNodes, scale: options.scale };
         const read = (session as unknown as { readVisualRules?: (sheetId: string, coordinates: PrintedWorkbookCoordinates["coordinates"]) => Promise<VisualReadResponse> }).readVisualRules;
-        if (!read) throw new DocumentError("UnsupportedFeature", "Workbook visual rules require the v3 readVisualRules contract.");
+        if (!read) throw new DocumentError("UnsupportedFeature", "Workbook visual rules require the readVisualRules contract.");
         const known = new Set(session.getStyles().workbook.sheets.map(sheet => sheet.sheetId));
         let total = 0;
         for (const sheet of printed) {

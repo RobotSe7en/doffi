@@ -85,9 +85,9 @@ export class WordEditorController {
       options.canvas?.onLayoutChange?.();
     } });
     this.selection = new WordSelection(this.session); this.pins = new WordPins(this.canvas);
-    this.selectionLayer = host.ownerDocument.createElement("canvas"); this.selectionLayer.dataset.wordV3Selection = "";
+    this.selectionLayer = host.ownerDocument.createElement("canvas"); this.selectionLayer.dataset.doffiWordSelection = "";
     this.selectionLayer.contentEditable = "false"; this.selectionLayer.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:4"; this.selectionLayer.setAttribute("aria-hidden", "true"); this.canvas.element.shadowRoot!.append(this.selectionLayer);
-    this.resizeLayer = host.ownerDocument.createElement("div"); this.resizeLayer.dataset.wordV3Resize = "";
+    this.resizeLayer = host.ownerDocument.createElement("div"); this.resizeLayer.dataset.doffiWordResize = "";
     this.resizeLayer.contentEditable = "false"; this.resizeLayer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:6"; this.canvas.stage.append(this.resizeLayer);
     this.commands = new WordCommands(this.session, this.selection, work => { if (this.input?.composing) return Promise.reject(new Error("Finish IME composition before invoking an editing command.")); return this.run(work); }, () => this.fields);
     this.collaboration = new WordCollaboration(this.session, this.canvas, this.selection, work => this.run(work), error => this.error(error));
@@ -111,7 +111,7 @@ export class WordEditorController {
     this.unsubs.push(this.session.subscribe(changed, ids => changed(ids, true)));
     if (this.session.options.transport) this.unsubs.push(this.session.options.transport.onPresence(() => this.schedule(true)));
     this.observer = new host.ownerDocument.defaultView!.MutationObserver(records => {
-      if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-word-v3-selection],[data-word-v3-collaboration],[data-word-v3-resize]"); })) this.schedule(true);
+      if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-doffi-word-selection],[data-doffi-word-collaboration],[data-doffi-word-resize]"); })) this.schedule(true);
     });
     this.observer.observe(this.canvas.stage, { childList: true, subtree: true });
     const repaint = (): void => this.schedule(), view = host.ownerDocument.defaultView!;
@@ -191,7 +191,7 @@ export class WordEditorController {
   toggleMark(key: "bold" | "italic" | "underline"): Promise<void> { return this.commands.toggleMark(key); }
   request(request: "link" | "find" | "replace" | "print" | "goto" | "font" | "paste-special"): void {
     this.options.onRequest?.(request);
-    this.canvas.element.dispatchEvent(new CustomEvent("word-v3-request", { bubbles: true, composed: true, detail: { kind: request } }));
+    this.canvas.element.dispatchEvent(new CustomEvent("doffi-word-request", { bubbles: true, composed: true, detail: { kind: request } }));
   }
   find(query: string, options?: WordFindOptions): Promise<WordFindResult> { return this.finder.find(query, options); }
   replaceMatch(match: WordFindMatch, replacement: string): Promise<void> {
@@ -231,11 +231,11 @@ export class WordEditorController {
   get editable(): boolean { const protection=this.session.getStyles().word.metadata.word?.protection; return this.currentMode === "edit" && (!protection?.enforcement || protection.edit === "none" || protection.edit === "trackedChanges"); }
   setMode(mode: WordEditorMode): void {
     if (this.disposed) return;
-    if (mode !== "edit" && mode !== "readonly") throw new Error("Unknown Word v3 editor mode.");
+    if (mode !== "edit" && mode !== "readonly") throw new Error("Unknown Word editor mode.");
     if (this.input?.composing && mode !== this.currentMode) throw new Error("Finish IME composition before switching editor mode.");
     this.currentMode = mode; this.canvas.stage.contentEditable = this.editable ? "true" : "false";
     this.canvas.stage.setAttribute("aria-readonly", String(!this.editable)); this.canvas.stage.tabIndex = 0;
-    this.canvas.element.dataset.wordV3Mode = mode;
+    this.canvas.element.dataset.doffiWordMode = mode;
     if (mode === "readonly") { this.pins.release("focus"); this.tableResize?.cancel(); }
     this.schedule(true);
   }
@@ -279,11 +279,11 @@ export class WordEditorController {
     // Read every table/row box before replacing the absolute handle layer.
     // Appending handles between row reads repeatedly flushes document layout.
     const handles = this.canvas.stage.ownerDocument.createDocumentFragment(), bounds = this.canvas.stage.getBoundingClientRect();
-    for (const table of this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-body table[data-node-id]")) {
+    for (const table of this.canvas.stage.querySelectorAll<HTMLElement>(".doffi-word-body table[data-node-id]")) {
       const chunkId = table.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId, nodeId = table.dataset.nodeId;
       if (!chunkId || !nodeId) continue;
       const node = this.session.getChunk(chunkId)?.nodes.get(nodeId), grid = node?.properties.grid as readonly number[] | undefined; if (!grid) continue;
-      const body = table.closest<HTMLElement>(".word-v3-body"), page = table.closest<HTMLElement>("[data-word-page-index]");
+      const body = table.closest<HTMLElement>(".doffi-word-body"), page = table.closest<HTMLElement>("[data-word-page-index]");
       if (!body || !page) continue;
       const rect = table.getBoundingClientRect(), clip = body.getBoundingClientRect(), pageIndex = Number(page.dataset.wordPageIndex);
       const top = Math.max(rect.top, clip.top), bottom = Math.min(rect.bottom, clip.bottom); if (bottom <= top) continue; let x = rect.left;
@@ -296,13 +296,13 @@ export class WordEditorController {
       // widths back here would also resize every untouched auto-fit column.
       for (let index = 0; index < grid.length; index++) {
         x = measured ? boxes[index]!.right : x + grid[index]! * 4 / 3 * this.canvas.displayScale;
-        const handle = this.canvas.stage.ownerDocument.createElement("span"); handle.dataset.wordV3ResizeColumn = String(index); handle.dataset.wordV3ResizeTable = nodeId; handle.dataset.wordV3ResizePage = String(pageIndex);
+        const handle = this.canvas.stage.ownerDocument.createElement("span"); handle.dataset.doffiWordResizeColumn = String(index); handle.dataset.doffiWordResizeTable = nodeId; handle.dataset.doffiWordResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${x - bounds.left - 3}px;top:${top - bounds.top}px;width:6px;height:${Math.max(8, bottom - top)}px;cursor:col-resize;pointer-events:auto`;
         handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "column", index, widths: grid })); handles.append(handle);
       }
       for (const [index, row] of [...table.querySelectorAll<HTMLTableRowElement>("tr[data-node-id]")].entries()) {
         const rowId = row.dataset.nodeId!, rowRect = row.getBoundingClientRect(), handle = this.canvas.stage.ownerDocument.createElement("button"), height = rowRect.height * 3 / 4 / this.canvas.displayScale - getWordExactRowHeightInset(row);
-        handle.type = "button"; handle.setAttribute("aria-label", `调整第 ${index + 1} 行高度`); handle.dataset.wordV3ResizeRow = rowId; handle.dataset.wordV3ResizePage = String(pageIndex);
+        handle.type = "button"; handle.setAttribute("aria-label", `调整第 ${index + 1} 行高度`); handle.dataset.doffiWordResizeRow = rowId; handle.dataset.doffiWordResizePage = String(pageIndex);
         handle.style.cssText = `position:absolute;left:${rowRect.left - bounds.left}px;top:${Math.min(rowRect.bottom, clip.bottom) - bounds.top - 3}px;width:${rowRect.width}px;height:6px;min-height:0;border:0;padding:0;background:transparent;cursor:row-resize;pointer-events:auto`;
         handle.addEventListener("pointerdown", event => this.tableResize.begin(event, { target: { chunkId, nodeId: rowId }, point: { chunkId, nodeId, offset: 0 }, pageIndex, axis: "row", height }));
         handle.addEventListener("keydown", event => { if (!["ArrowUp", "ArrowDown"].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); void this.run(() => { const current = [...this.canvas.stage.querySelectorAll<HTMLTableRowElement>("tr[data-node-id]")].find(row => row.dataset.nodeId === rowId && row.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === chunkId), base = current ? current.getBoundingClientRect().height * .75 / this.canvas.displayScale - getWordExactRowHeightInset(current) : height; return this.session.setTableRowHeight({ chunkId, nodeId: rowId }, Math.max(1, base + (event.key === "ArrowDown" ? 1 : -1)), "exact"); }).catch(error => this.error(error)); }); handles.append(handle);
@@ -357,7 +357,7 @@ export class WordEditorController {
       if (ids.length) {
         const resume = this.input.suspendSelection();
         try {
-          const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page")].map(page => [page, page.firstElementChild]));
+          const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".doffi-word-page")].map(page => [page, page.firstElementChild]));
           const projectedIds = await this.canvas.invalidateChunks(ids, overlayOnly && !this.structureDirty);
           if (!projectedIds.length && !this.structureDirty) return;
           this.mapReviewSelection();
@@ -394,7 +394,7 @@ export class WordEditorController {
   }
   run<T>(work: () => Promise<T>): Promise<T> {
     this.livePreview.clear();
-    const task = this.operationQueue.then(async () => { if (this.disposed) throw new Error("Word v3 editor is disposed."); const resume = this.input.suspendSelection(); this.editing++;
+    const task = this.operationQueue.then(async () => { if (this.disposed) throw new Error("Word editor is disposed."); const resume = this.input.suspendSelection(); this.editing++;
       try { const result = await work(); this.editing--; await this.refresh(); return result; }
       catch (error) { if (this.editing) this.editing--; throw error; }
       finally { resume(); } });

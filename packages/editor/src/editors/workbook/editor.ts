@@ -74,7 +74,7 @@ export class WorkbookEditorController {
   }
   constructor(readonly container: HTMLElement, session: WorkbookKernelSession, readonly options: WorkbookEditorOptions = {}) {
     this.defaultFillFormat=options.defaultFillFormat??"source"; this.session = session as WorkbookUISession; this.mode = options.mode ?? "edit"; const doc = container.ownerDocument;
-    this.element = doc.createElement("div"); this.element.dataset.workbookV3Editor = ""; this.element.style.cssText = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:150px";
+    this.element = doc.createElement("div"); this.element.dataset.doffiWorkbookEditor = ""; this.element.style.cssText = "position:relative;display:flex;flex-direction:column;width:100%;height:100%;min-height:150px";
     this.view = doc.createElement("div"); this.view.style.cssText = "position:relative;flex:1;min-height:100px;overflow:hidden";
     this.element.append(this.view); container.append(this.element);
     if (options.chrome?.footer !== false) {
@@ -139,7 +139,7 @@ export class WorkbookEditorController {
     listen(this.surface.element, "copy", event => { if (this.floating || inputTarget(event.target)) return; event.preventDefault(); if (this.selectedDrawingId) { event.clipboardData?.setData("text/plain", this.captureDrawing(false)); return; } if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, false); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
     listen(this.surface.element, "cut", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; event.preventDefault(); if (this.selectedDrawingId) { event.clipboardData?.setData("text/plain", this.captureDrawing(true)); return; } if (this.clipboardError) { this.options.onError?.(this.clipboardError); return; } event.clipboardData?.setData("text/plain", this.clipboard); this.captureClipboard(this.clipboard, true); if (this.copiedHTML) event.clipboardData?.setData("text/html", this.copiedHTML); });
     listen(this.surface.element, "paste", event => { if (this.floating || inputTarget(event.target) || this.mode !== "edit") return; const text = event.clipboardData?.getData("text/plain"); if (text === undefined) return; event.preventDefault(); const html = event.clipboardData?.getData("text/html"); run(() => this.paste(text, {}, html)); });
-    const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("workbook-v3-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("workbook-v3-frame", frame));
+    const frame = (): void => { this.floating?.reposition(); }; this.surface.element.addEventListener("doffi-workbook-frame", frame); this.cleanup.push(() => this.surface.element.removeEventListener("doffi-workbook-frame", frame));
     this.cleanup.push(session.onPresence(presence => { this.peers.set(presence.actorId, presence); this.surface.setPresence([...this.peers.values()]); }), session.onChange(() => { this.refreshSheetTabs(); this.showValidationPrompt(); this.renderReview(); this.prepareClipboard(); this.emit(); }));
     this.ready = this.surface.ready.then(() => { this.showValidationPrompt(); this.renderReview(); this.prepareClipboard(); this.emit(); });
   }

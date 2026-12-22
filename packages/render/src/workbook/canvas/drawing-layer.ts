@@ -45,7 +45,7 @@ export class WorkbookDrawingLayer {
   select(nodeId: string | undefined): void { this.controls?.select(nodeId); }
   constructor(container: HTMLElement, private readonly session: WorkbookKernelSession, private readonly hostLocale?: string, private readonly diagnostic?: (issue: WorkbookDrawingDiagnostic) => void, private readonly fontDiagnostics?: (fonts: readonly FontResolution[]) => void, interaction?: WorkbookDrawingInteraction, private readonly headerWidth = 48) {
     const document = container.ownerDocument;
-    this.element = document.createElement("div"); this.element.dataset.workbookV3Drawings = "";
+    this.element = document.createElement("div"); this.element.dataset.doffiWorkbookDrawings = "";
     this.element.style.cssText = "position:absolute;left:" + headerWidth + "px;top:24px;overflow:hidden;pointer-events:none";
     const root = this.element.attachShadow({ mode: "open" }), measurement = document.createElement("div");
     measurement.style.cssText = "position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none;contain:layout";
@@ -150,7 +150,7 @@ export class WorkbookDrawingLayer {
         this.extent = { width: candidate.extent.widthPt / .75, height: candidate.extent.heightPt / .75 };
         for (const issue of candidate.diagnostics) this.diagnostic?.(issue);
         this.fontDiagnostics?.(candidate.fonts);
-        this.element.dispatchEvent(new CustomEvent("workbook-v3-drawings", { bubbles: true, detail: { objects: candidate.objects.length, notes: candidate.notes.length } }));
+        this.element.dispatchEvent(new CustomEvent("doffi-workbook-drawings", { bubbles: true, detail: { objects: candidate.objects.length, notes: candidate.notes.length } }));
       } catch (error) {
         candidate?.dispose(); if (!this.disposed && !controller.signal.aborted) { this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); throw error; }
       }

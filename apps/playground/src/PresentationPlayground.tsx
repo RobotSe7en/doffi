@@ -6,7 +6,7 @@ import { PresentationWorkbench } from "@doffi/editor/react";
 import { DEFAULT_OFFICE_FILE_BYTES, importPptxToChunkedPackage, exportChunkedPackageToPptx, importPptxInWorker, exportPptxInWorker } from "@doffi/office";
 import { proposePresentationEdit } from "./presentation-proposal.js";
 import { downloadBytes } from "./download.js";
-import { renderOutput } from "./v3-output.js";
+import { renderOutput } from "./output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
 import { HostControls, HostFileInput } from "./HostControls.js";
 function codecWorker(): KernelMessageEndpoint {
@@ -90,7 +90,7 @@ export function PresentationPlayground({ initialFile, onBack }: { readonly initi
     onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <HostControls fileInputRef={fileInputRef} kind="Presentation" extension="pptx" exampleLabel="Presentation 示例文稿" examples={examples} busy={busy}
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);
-  return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
+  return <main className="doffi-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
     <HostFileInput fileInputRef={fileInputRef} kind="Presentation" extension="pptx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <PresentationWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}

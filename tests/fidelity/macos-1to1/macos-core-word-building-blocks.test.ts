@@ -1,5 +1,5 @@
 import { expect,it } from "vitest";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { wordBuildingBlockContent } from "../../../packages/core/src/word/parity-content.js";
 import { wordNativeText,wordNodeHtml } from "../../../packages/core/src/word/block-projection.js";
 

@@ -54,13 +54,13 @@ function Swatch({ kind, dir }: { kind?: string | undefined; dir: string }) {
       <rect x="0" y="1" width="39" height="25" fill={dark} opacity={kind==="fade"?.65:1}/>
       <rect x="14" y="10" width="39" height="25" fill={light} stroke="#627e9a" opacity={kind==="fade"?.75:1}/>
     </> : kind === "split" ? <g transform={dir==="horz"?"rotate(90 27 18)":undefined}>
-      <path d="M18 2H36V34H18Z" fill={dark}/><path d="M13 16H7V13L2 18 7 23V20H13Z M41 16H47V13L52 18 47 23V20H41Z" fill="white" stroke="#667d91"/>
+      <path d="M18 2H36V 34H18Z" fill={dark}/><path d="M13 16H7V13L2 18 7 23V20H13Z M41 16H47V13L52 18 47 23V20H41Z" fill="white" stroke="#667d91"/>
     </g> : kind === "circle" ? <circle cx="27" cy="18" r="12" fill={dark}/> :
     kind === "zoom" ? <rect x="14" y="9" width="26" height="18" fill={dark} /> :
     ["blinds","comb","randomBar","checker"].includes(kind ?? "") ?
       Array.from({length:10},(_,i)=><rect key={i} x={2+i*5} y="1" width={kind==="randomBar"?1+(i*7)%4:3} height="34" fill={dark}/>) :
     kind && kind !== "none" ? <g transform={"rotate("+angle+" 27 18)"}>
-      <path d="M12 1H27V35H12Z" fill={dark}/><path d="M18 16H23V13L29 18 23 23V20H18Z" fill="white" stroke="#53687e"/>
+      <path d="M12 1H27V 35H12Z" fill={dark}/><path d="M18 16H23V13L29 18 23 23V20H18Z" fill="white" stroke="#53687e"/>
     </g> : null}
   </svg>;
 }

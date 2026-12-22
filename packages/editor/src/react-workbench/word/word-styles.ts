@@ -175,7 +175,7 @@ export const wordWorkbenchStyles: string = `
   padding: 0;
   background: #eceef1;
 }
-.doffi-wb-root[data-kind="document"] [data-word-v3-canvas] {
+.doffi-wb-root[data-kind="document"] [data-doffi-word-canvas] {
   padding: 14px 24px;
   box-sizing: border-box;
   background: #eceef1 !important;

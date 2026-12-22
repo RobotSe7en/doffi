@@ -5,7 +5,7 @@ import type { WorkbookSharedData } from "./types.js";
 import { workbookCommentThreads } from "./comments.js";
 import type { WorkbookCommentThread } from "./comments.js";
 
-/** Reconcile edited V3 threads at the read-only print/preview boundary. Native
+/** Reconcile edited threads at the read-only print/preview boundary. Native
  * shapes and untouched rich bodies keep their original markup and identities. */
 export function projectCommentStories(
   shared: WorkbookSharedData, documentId: string, revision: number,

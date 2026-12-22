@@ -2034,7 +2034,7 @@ export const workbenchChromeStyles: string = /* css */ `
   letter-spacing: 2px;
 }
 
-.doffi-wb-root .wb-header-extras .v3-host-open {
+.doffi-wb-root .wb-header-extras .doffi-host-open {
   display: none;
 }
 

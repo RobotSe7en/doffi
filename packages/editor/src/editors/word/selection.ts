@@ -217,7 +217,7 @@ export function paintWordSelection(stage: HTMLElement, logical: WordSelection, l
   context.setTransform(1, 0, 0, 1, 0, 0); context.clearRect(0, 0, layer.width, layer.height); context.setTransform(scale, 0, 0, scale, 0, 0);
   context.fillStyle = "rgba(70,139,223,0.27)";
   let painted = 0;
-  const finish = (): void => { layer.dataset.wordV3SelectionRects = String(painted); };
+  const finish = (): void => { layer.dataset.doffiWordSelectionRects = String(painted); };
   const ordered = logical.ordered(); if (!ordered || logical.compare(ordered[0], ordered[1]) === 0 || viewport.clientWidth === 0 || viewport.clientHeight === 0) { finish(); return; }
   const box = viewport.getBoundingClientRect(), left = box.left + viewport.clientLeft, top = box.top + viewport.clientTop, right = left + width, bottom = top + height;
   for (const span of stage.querySelectorAll<HTMLElement>("[data-word-source-node]")) {

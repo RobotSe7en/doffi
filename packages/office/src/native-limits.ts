@@ -3,7 +3,7 @@ import type { XlsxReadOptions } from "./xlsx/options.js";
 
 const MiB = 1024 * 1024;
 
-/** Native v3 import and editable export share one compressed-file ceiling.
+/** Native import and editable export share one compressed-file ceiling.
  * Host-provided lower limits still take precedence. Generic ZIP readers keep
  * their independent, smaller defaults. */
 export const DEFAULT_OFFICE_FILE_BYTES: number = 256 * MiB;

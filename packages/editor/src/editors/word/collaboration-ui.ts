@@ -9,7 +9,7 @@ export class WordCollaboration {
   private presenceTimer: number | undefined;
   private disposed = false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordSelection, readonly run: <T>(work: () => Promise<T>) => Promise<T>, readonly error: (error: unknown) => void) {
-    this.layer = canvas.stage.ownerDocument.createElement("div"); this.layer.dataset.wordV3Collaboration = "";
+    this.layer = canvas.stage.ownerDocument.createElement("div"); this.layer.dataset.doffiWordCollaboration = "";
     this.layer.contentEditable = "false"; this.layer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5"; canvas.stage.append(this.layer);
   }
   acceptHunk(branchId: `sug:${string}`, hunkId: string): Promise<void> { return this.run(() => this.session.acceptHunk(branchId, hunkId)); }
@@ -50,7 +50,7 @@ export class WordCollaboration {
     for (const id of mounted) for (const hunk of this.session.getChunk(id)?.suggestions ?? []) {
       if (hunk.status !== "pending") continue;
       const point = this.point(hunk), rect = point ? this.rect(point) : undefined; if (!rect) continue;
-      const bar = this.canvas.stage.ownerDocument.createElement("span"); bar.dataset.wordV3Hunk = hunk.hunkId; bar.dataset.wordV3Branch = hunk.branchId;
+      const bar = this.canvas.stage.ownerDocument.createElement("span"); bar.dataset.doffiWordHunk = hunk.hunkId; bar.dataset.doffiWordBranch = hunk.branchId;
       bar.style.cssText = `position:absolute;left:${rect.left - bounds.left}px;top:${rect.top - bounds.top}px;background:#fff2ad;white-space:pre-wrap;pointer-events:auto;font:12px sans-serif;max-width:320px`;
       const text = this.canvas.stage.ownerDocument.createElement("span"), payload = hunk.operation.payload;
       text.textContent = payload.kind === "text-insert" ? payload.text : payload.kind === "text-delete" ? payload.spans.map(span => this.session.loadedChunk(id).projection.text.slice(this.session.loadedChunk(id).index.locate(span.start)?.offset ?? 0, (this.session.loadedChunk(id).index.locate(span.start)?.offset ?? 0) + span.length)).join("") : "格式或结构建议";
@@ -72,7 +72,7 @@ export class WordCollaboration {
       if (node && location) point = { chunkId: presence.chunkId, nodeId: node.nodeId, offset: location.offset - node.from! };
     }
     const rect = point ? this.rect(point) : undefined; if (!rect) return;
-    const label = this.canvas.stage.ownerDocument.createElement("span"); label.dataset.wordV3Presence = presence.actorId;
+    const label = this.canvas.stage.ownerDocument.createElement("span"); label.dataset.doffiWordPresence = presence.actorId;
     label.textContent = (presence.displayName ?? presence.actorId) + " · " + (presence.status ?? "idle");
     label.style.cssText = `position:absolute;left:${rect.left - bounds.left}px;top:${rect.top - bounds.top}px;border-left:2px solid #536acd;background:#e4e8ff;font:11px sans-serif;pointer-events:none`;
     if (presence.actorKind === "agent" && presence.agentRunId && this.session.options.allowDirectCommit && this.canReview()) {

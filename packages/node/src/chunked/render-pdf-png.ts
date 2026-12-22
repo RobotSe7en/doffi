@@ -277,7 +277,7 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
             const bridge = (globalThis as unknown as {
                 __doffiRender: BrowserRenderBridge;
             }).__doffiRender;
-            return word ? bridge.mountWordV3(word as BrowserWordPackage, { limits, webFonts }) : presentation ? bridge.mountPresentationV3(presentation as BrowserPresentationPackage, { limits, webFonts }) : bridge.mount(entries!, { layout: "pages", limits, webFonts, ...workbook ? { workbook: workbook as WorkbookPrintSettings } : {} });
+            return word ? bridge.mountWord(word as BrowserWordPackage, { limits, webFonts }) : presentation ? bridge.mountPresentation(presentation as BrowserPresentationPackage, { limits, webFonts }) : bridge.mount(entries!, { layout: "pages", limits, webFonts, ...workbook ? { workbook: workbook as WorkbookPrintSettings } : {} });
         }, { word, presentation, entries, limits, webFonts: bridgeFonts, workbook: options.workbook });
         if (fontFailure)
             throw fontFailure;
@@ -316,9 +316,9 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
             await retainedWorkbookSession?.dispose();
             retainedWorkbookSession = undefined;
             report = checked(await page.evaluate<BrowserRenderResult, NodeWorkbookPrintVisualPayload>(payload => {
-                const bridge = (globalThis as unknown as { __doffiRender: { paintWorkbookV3Visuals?: (payload: NodeWorkbookPrintVisualPayload) => BrowserRenderResult } }).__doffiRender;
-                if (!bridge.paintWorkbookV3Visuals) throw new Error("The renderer is missing paintWorkbookV3Visuals; native workbook visuals cannot be discarded.");
-                return bridge.paintWorkbookV3Visuals(payload);
+                const bridge = (globalThis as unknown as { __doffiRender: { paintWorkbookVisuals?: (payload: NodeWorkbookPrintVisualPayload) => BrowserRenderResult } }).__doffiRender;
+                if (!bridge.paintWorkbookVisuals) throw new Error("The renderer is missing paintWorkbookVisuals; native workbook visuals cannot be discarded.");
+                return bridge.paintWorkbookVisuals(payload);
             }, payload));
         }
         checkAbort();

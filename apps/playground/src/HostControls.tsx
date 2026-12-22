@@ -12,13 +12,13 @@ export interface HostControlsProps {
 }
 export function HostFileInput(props: Pick<HostControlsProps, "fileInputRef" | "kind" | "extension" | "busy" | "onFile">): ReactElement {
   return <input ref={props.fileInputRef} type="file" accept={"." + props.extension}
-    disabled={props.busy} aria-label={`${props.kind} v3 打开 ${props.extension.toUpperCase()}`} hidden
+    disabled={props.busy} aria-label={`${props.kind} 打开本地 ${props.extension.toUpperCase()}`} hidden
     onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) props.onFile(file); }} />;
 }
 export function HostControls(props: HostControlsProps): ReactElement {
   return (
     <div
-      className="v3-host-controls"
+      className="doffi-host-controls"
       style={{
         display: "flex",
         gap: 5,
@@ -27,7 +27,7 @@ export function HostControls(props: HostControlsProps): ReactElement {
         flexWrap: "wrap",
       }}
     >
-      <button type="button" className="v3-host-open" disabled={props.busy} onClick={() => props.fileInputRef.current?.click()}>
+      <button type="button" className="doffi-host-open" disabled={props.busy} onClick={() => props.fileInputRef.current?.click()}>
         打开 {props.extension.toUpperCase()}
       </button>
       <select

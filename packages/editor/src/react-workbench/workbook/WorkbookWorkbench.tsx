@@ -267,7 +267,7 @@ export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
           <div
             ref={host}
             className="wb-editor-host"
-            aria-label="Workbook v3 文档画布"
+            aria-label="Workbook 文档画布"
           />
           {c?.selectedObject && <div role="toolbar" aria-label="绘图工具"
             style={{ position: "absolute", right: 20, top: 26, display: "flex", gap: 3, background: "white",

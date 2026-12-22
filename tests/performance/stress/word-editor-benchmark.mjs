@@ -19,7 +19,7 @@ export async function createWordEditorBrowser() {
   } catch (error) { await harness.close(); await rm(directory, { recursive: true, force: true }); throw error; }
 }
 export async function syntheticWordEditorStore(count = 2000) {
-  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "word-v3-editor-" + count }));
+  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "doffi-word-editor-" + count }));
   files.set("content.html", enc.encode(dec.decode(files.get("content.html")).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: count }, (_, i) => `<p data-node-id="p${i}" class="word-normal" style="break-before:page"><span data-node-id="r${i}">中文 ABC𠀀 第 ${i + 1} 页</span></p>`).join(""))));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 20 }), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
@@ -30,7 +30,7 @@ export async function measureWordEditor(harness, store, source) {
   await harness.page.evaluate(async data => { window.editorTestStore = await window.wordStore(data); }, await wordStoreData(store));
   await harness.page.exposeFunction("__wordPhysicalDrag", async ({ x, y, dx = 40, dy = 0 }) => { await harness.page.mouse.move(x, y); await harness.page.mouse.down(); await harness.page.mouse.move(x + dx, y + dy, { steps: 5 }); await harness.page.mouse.up(); });
   return harness.page.evaluate(async ({ source, profile }) => {
-    const errors = [], { createWordKernelSession, InMemorySyncRelay } = window.wordV3;
+    const errors = [], { createWordKernelSession, InMemorySyncRelay } = window.doffiWord;
     const relay = new InMemorySyncRelay(), session = createWordKernelSession({ actorId: "editor-human", allowDirectCommit: true, store: window.editorTestStore, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
     await session.open();
     const editor = window.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { fonts: window.wordFonts, background: false }, onError: error => errors.push(String(error?.stack ?? error)) });
@@ -106,11 +106,11 @@ export async function measureWordEditor(harness, store, source) {
     await editor.commands.insertField(first.nodeId, first.text.length + 1, "PAGE", "1");
     const embedsBeforeIme = session.getChunk(firstId).nodes.get(first.nodeId).runs.filter(run => run.embed).length;
     window.__wordDigestCalls = 0;
-    const beforeMode = stage.querySelector(".word-v3-page"), beforeModeParagraph = stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]'), modes = [], modeMutations = [];
+    const beforeMode = stage.querySelector(".doffi-word-page"), beforeModeParagraph = stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]'), modes = [], modeMutations = [];
     const modeObserver = new MutationObserver(records => modeMutations.push(...records)); modeObserver.observe(stage, { childList: true, subtree: true });
     for (let i = 0; i < 20; i++) { const start = performance.now(); editor.setMode(i % 2 ? "readonly" : "edit"); modes.push(performance.now() - start); }
     modeMutations.push(...modeObserver.takeRecords()); modeObserver.disconnect();
-    const modePreserved = beforeMode === stage.querySelector(".word-v3-page") && beforeModeParagraph === stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]') && modeMutations.length === 0; editor.setMode("edit");
+    const modePreserved = beforeMode === stage.querySelector(".doffi-word-page") && beforeModeParagraph === stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]') && modeMutations.length === 0; editor.setMode("edit");
     const active = focus(first.nodeId, 0), typings = [];
     for (let i = 0; i < 10; i++) { const start = performance.now(); stage.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: "测" })); await editor.idle(); typings.push(performance.now() - start); }
     const typingCommitted = session.getChunk(firstId).nodes.get(first.nodeId).text.startsWith("测".repeat(10)), activePreserved = active === stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]');
@@ -123,7 +123,7 @@ export async function measureWordEditor(harness, store, source) {
     const measuredPages = canvas.layout.pageCount(), targetPage = Math.min(500, measuredPages - 1), targetChunk = canvas.layout.page(targetPage).chunkSlices[0].chunkId;
     await canvas.jumpToPage(targetPage); await canvas.syncViewport();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    const compositionSelectionViewport = canvas.element.shadowRoot.querySelector("canvas[data-word-v3-selection]").style.top === canvas.element.scrollTop + "px";
+    const compositionSelectionViewport = canvas.element.shadowRoot.querySelector("canvas[data-doffi-word-selection]").style.top === canvas.element.scrollTop + "px";
     const compositionPreserved = composingNode.isConnected && composingNode === stage.querySelector('[data-node-id="' + CSS.escape(first.nodeId) + '"]');
     stage.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "输入法" })); await editor.idle();
     const compositionCommitted = session.getChunk(firstId).nodes.get(first.nodeId).text.startsWith("输入法"), imeEmbedsRetained = session.getChunk(firstId).nodes.get(first.nodeId).runs.filter(run => run.embed).length === embedsBeforeIme;
@@ -136,7 +136,7 @@ export async function measureWordEditor(harness, store, source) {
       session.getChunk(descriptor.chunkId).blocks.forEach(walk);
     }
     const allExact = all === expected.join(""), mountedAfterAll = canvas.window().mountedPages.length;
-    const selectionBitmap = canvas.element.shadowRoot.querySelector("canvas[data-word-v3-selection]"), selectionCanvasConstant = !!selectionBitmap && selectionBitmap.childNodes.length === 0 && canvas.element.shadowRoot.querySelectorAll("canvas[data-word-v3-selection]").length === 1;
+    const selectionBitmap = canvas.element.shadowRoot.querySelector("canvas[data-doffi-word-selection]"), selectionCanvasConstant = !!selectionBitmap && selectionBitmap.childNodes.length === 0 && canvas.element.shadowRoot.querySelectorAll("canvas[data-doffi-word-selection]").length === 1;
     const selectionBitmapBounded = selectionBitmap.width <= canvas.element.clientWidth * 2 && selectionBitmap.height <= canvas.element.clientHeight * 2 && selectionBitmap.width <= 4096 && selectionBitmap.height <= 4096;
     const clipboard = new DataTransfer(); stage.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData: clipboard })); await editor.idle(); const clipboardExact = clipboard.getData("text/plain") === all;
     // Shift+Click uses the existing anchor and one mounted distant endpoint.
@@ -152,7 +152,7 @@ export async function measureWordEditor(harness, store, source) {
     editor.pins.release("focus"); await canvas.jumpToNode(first.nodeId, firstId); const table = await editor.commands.insertTable(first.nodeId, 2, 2);
     const beforeWidth = performance.now();
     await editor.refresh();
-    const handle = stage.querySelector('[data-word-v3-resize-table="' + CSS.escape(table) + '"][data-word-v3-resize-column="0"]');
+    const handle = stage.querySelector('[data-doffi-word-resize-table="' + CSS.escape(table) + '"][data-doffi-word-resize-column="0"]');
     if (!handle) throw new Error("No mounted table column resize handle.");
     const handleRect = handle.getBoundingClientRect();
     await window.__wordPhysicalDrag({ x: handleRect.left + handleRect.width / 2, y: handleRect.top + handleRect.height / 3 });
@@ -160,7 +160,7 @@ export async function measureWordEditor(harness, store, source) {
     const widths = session.getChunk(firstId).nodes.get(table).properties.grid, tableWidthPersisted = Array.isArray(widths) && widths[0] === 102;
     const tableNode = session.getChunk(firstId).nodes.get(table), rows = [];
     const collectRows = node => { if (node.kind === "row") rows.push(node); else node.children.forEach(collectRows); }; collectRows(tableNode);
-    const rowId = rows[0]?.nodeId, rowHandle = rowId ? stage.querySelector('[data-word-v3-resize-row="' + CSS.escape(rowId) + '"]') : undefined;
+    const rowId = rows[0]?.nodeId, rowHandle = rowId ? stage.querySelector('[data-doffi-word-resize-row="' + CSS.escape(rowId) + '"]') : undefined;
     if (!rowHandle) throw new Error("No mounted row resize handle for the inserted table.");
     const rowRect = rowHandle.getBoundingClientRect();
     await window.__wordPhysicalDrag({ x: rowRect.left + rowRect.width / 3, y: rowRect.top + rowRect.height / 2, dx: 0, dy: 20 }); await session.idle(); await editor.idle();
@@ -171,7 +171,7 @@ export async function measureWordEditor(harness, store, source) {
     const humanBefore = session.getChunk(firstId).nodes.get(second.nodeId)?.text;
     await agent.insertText(first.nodeId, 0, "建议"); await session.idle(); await editor.idle();
     if (second.nodeId !== first.nodeId) { await session.insertText(second.nodeId, 0, "人"); await editor.idle(); }
-    const hunk = session.getChunk(firstId).suggestions.find(h => h.status === "pending" && h.operation.payload.kind === "text-insert"), overlayVisible = !!stage.querySelector("[data-word-v3-hunk]");
+    const hunk = session.getChunk(firstId).suggestions.find(h => h.status === "pending" && h.operation.payload.kind === "text-insert"), overlayVisible = !!stage.querySelector("[data-doffi-word-hunk]");
     if (second.nodeId !== first.nodeId) focus(second.nodeId, 0);
     const review = [];
     if (hunk) { reviewLabel = "acceptHunk"; let start = performance.now(); await editor.collaboration.acceptHunk(hunk.branchId, hunk.hunkId); review.push(performance.now() - start); reviewLabel = undefined; }
@@ -184,7 +184,7 @@ export async function measureWordEditor(harness, store, source) {
     await agent.insertText(first.nodeId, 0, "整支采纳"); await session.idle(); await editor.idle();
     reviewLabel = "acceptBranch"; start = performance.now(); await editor.collaboration.acceptBranch("sug:overlay"); review.push(performance.now() - start); reviewLabel = undefined;
     agent.sendPresence({ chunkId: firstId, anchor: { kind: "node-item", nodeId: first.nodeId }, agentRunId: "overlay", status: "thinking" }); await editor.refresh();
-    const presenceVisible = !!stage.querySelector('[data-word-v3-presence="agent-overlay"]');
+    const presenceVisible = !!stage.querySelector('[data-doffi-word-presence="agent-overlay"]');
     const accepted = session.getChunk(firstId).nodes.get(first.nodeId).text.includes("建议") && session.getChunk(firstId).nodes.get(first.nodeId).text.includes("整支采纳"), rejected = !session.getChunk(firstId).nodes.get(first.nodeId).text.includes("拒绝"), concurrentHuman = second.nodeId === first.nodeId || session.getChunk(firstId).nodes.get(second.nodeId).text === "人" + humanBefore;
     if (second.nodeId !== first.nodeId) focus(second.nodeId, 0);
     const protectedParagraph = stage.querySelector('[data-node-id="' + CSS.escape(second.nodeId) + '"]');
@@ -208,7 +208,7 @@ export async function measureWordEditor(harness, store, source) {
 }
 async function main() {
   const path = process.env.DOFFI_STRESS_DOCX, sources = [{ name: "synthetic-2000-pages", store: await syntheticWordEditorStore() }];
-  if (path) { const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "word-v3-editor-real", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importDocxToChunkedPackage(new Uint8Array(await readFile(path)), store, { documentId: "word-v3-editor-real", blocksPerChunk: 20 }); sources.push({ name: basename(path), store }); }
+  if (path) { const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "doffi-word-editor-real", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importDocxToChunkedPackage(new Uint8Array(await readFile(path)), store, { documentId: "doffi-word-editor-real", blocksPerChunk: 20 }); sources.push({ name: basename(path), store }); }
   const results = []; let chromiumVersion;
   for (const source of sources) { const harness = await createWordEditorBrowser(); try { chromiumVersion = await harness.browser.version(); const result = await measureWordEditor(harness, source.store, source.name); results.push(result); console.log(JSON.stringify(result, null, 2)); } finally { await harness.close(); } }
   const report = { measuredAt: new Date().toISOString(), runtime: process.version, cpu: cpus()[0]?.model, chromiumVersion, realOriginalMeasured: !!path, sources: results, passed: !!path && results.every(result => result.passed) };

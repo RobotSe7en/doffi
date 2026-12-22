@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { createWordKernelSession, wordNodeHtml } from "../../../packages/core/src/index.js";
 import { assembleWordPackage, openDocument } from "../../../packages/core/src/internal.js";
 

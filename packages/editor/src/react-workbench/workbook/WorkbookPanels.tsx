@@ -114,7 +114,7 @@ export function WorkbookFormulaBar({
           c.formulaFocused = false;
           const target = event.relatedTarget as HTMLElement | null;
           if (
-            target?.closest("[data-workbook-v3-editor]") &&
+            target?.closest("[data-doffi-workbook-editor]") &&
             !target.hasAttribute("data-workbook-floating-editor") &&
             c.draft
           )

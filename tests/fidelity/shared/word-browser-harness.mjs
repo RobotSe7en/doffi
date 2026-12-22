@@ -19,9 +19,9 @@ export async function createWordBrowser() {
   const dir = resolve(root, ".cache/phase2-2-browser-" + process.pid + "-" + Math.random().toString(36).slice(2));
   await mkdir(dir, { recursive: true });
   const entry = resolve(dir, "entry.ts");
-  await writeFile(entry, `import * as sdk from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))}; import * as source from ${JSON.stringify(resolve(root, "packages/core/src/internal.ts"))}; const core = { ...sdk, ...source };\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word/chunk-dom.ts"))};\nimport * as measure from ${JSON.stringify(resolve(root, "packages/render/src/word/measure-pool.ts"))};\nObject.assign(window,{wordV3:{...core,...render,...dom,...measure}});`);
+  await writeFile(entry, `import * as sdk from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))}; import * as source from ${JSON.stringify(resolve(root, "packages/core/src/internal.ts"))}; const core = { ...sdk, ...source };\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word/chunk-dom.ts"))};\nimport * as measure from ${JSON.stringify(resolve(root, "packages/render/src/word/measure-pool.ts"))};\nObject.assign(window,{doffiWord:{...core,...render,...dom,...measure}});`);
   let instrumented = false;
-  await build({ configFile: false, logLevel: "error", plugins: [{ name: "word-v3-digest-counter", transform(code, id) {
+  await build({ configFile: false, logLevel: "error", plugins: [{ name: "doffi-word-digest-counter", transform(code, id) {
     if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) {
       instrumented = true;
       return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordDigestCalls = (globalThis.__wordDigestCalls || 0) + 1;");
@@ -67,7 +67,7 @@ export async function createWordBrowser() {
     await page.evaluate(fontDefinitions => {
       window.wordFonts = fontDefinitions.map(({ route, ...definition }) => ({ ...definition, load: () => fetch(route).then(r => r.arrayBuffer()) }));
       window.wordStore = async data => {
-        const { InMemoryChunkStore } = window.wordV3, bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
+        const { InMemoryChunkStore } = window.doffiWord, bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
         const store = new InMemoryChunkStore(bytes(data.manifest));
         await store.writeStyles(data.styles.tokens, data.styles.themeCss);
         for (const [id, raw, clock] of data.chunks) await store.commitChunkSnapshot(id, bytes(raw), clock);
@@ -89,7 +89,7 @@ export async function startWordMeasureTrace(browser) {
       const key = event.pid + ":" + event.tid;
       if (event.name === "thread_name" && event.args?.name === "CrRendererMain") rendererThreads.add(key);
       if (event.name === "ThreadControllerImpl::RunTask" && event.ph === "X" && event.dur > 0) tasks.push({ key, start: event.ts, end: event.ts + event.dur, duration: event.dur });
-      if (event.name === "doffi-word-v3-unit-start" || event.name === "doffi-word-v3-unit-end") marks.push({ key, time: event.ts, start: event.name.endsWith("start") });
+      if (event.name === "doffi-word-unit-start" || event.name === "doffi-word-unit-end") marks.push({ key, time: event.ts, start: event.name.endsWith("start") });
     }
   });
   const complete = new Promise(resolve => client.once("Tracing.tracingComplete", resolve));

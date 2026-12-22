@@ -31,7 +31,7 @@ function runPnpm(args: string[], cwd: string): string {
 }
 function install(directory: string, extra: Record<string, string> = {}): void {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-v3-consumer", private: true, type: "module", ...(rootManifest.packageManager ? { packageManager: rootManifest.packageManager } : {}), dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-consumer", private: true, type: "module", ...(rootManifest.packageManager ? { packageManager: rootManifest.packageManager } : {}), dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
   runPnpm(["install", "--prefer-offline", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile", "--store-dir", store], directory);
 }
 function files(directory: string): string[] {
@@ -63,7 +63,7 @@ function buildHost(directory: string, source: string): void {
 }
 
 beforeAll(() => {
-  temporary = mkdtempSync(join(tmpdir(), "doffi-v3-consumer-"));
+  temporary = mkdtempSync(join(tmpdir(), "doffi-consumer-"));
   consumer = join(temporary, "plain host"); reactConsumer = join(temporary, "react host");
   archives.push(...packPackages(join(temporary, "archives")));
   expect(archives).toHaveLength(5);
@@ -112,7 +112,7 @@ test("packed public declarations are closed over public contracts", () => {
   expect(checkDeclarations(modules.map(name => join(consumer, "node_modules/@doffi", name)))).toEqual([]);
 }, 60_000);
 
-test("packed Node consumer uses public v3 codecs, sessions, schemas, workers and CLI", () => {
+test("packed Node consumer uses public codecs, sessions, schemas, workers and CLI", () => {
   writeFileSync(join(consumer, "node.mjs"), `
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";

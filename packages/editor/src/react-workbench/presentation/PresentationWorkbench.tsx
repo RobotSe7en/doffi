@@ -596,7 +596,7 @@ export function PresentationWorkbench(
         <div
           ref={host}
           className="wb-editor-host"
-          aria-label="Presentation v3 文档画布"
+          aria-label="Presentation 文档画布"
           onContextMenu={(event) => {
             if (event.shiftKey || !runtime) return;
             const commands = runtime.registry.commands(),

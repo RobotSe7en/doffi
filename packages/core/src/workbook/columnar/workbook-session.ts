@@ -2877,7 +2877,7 @@ export function createWorkbookKernelSession(options: WorkbookKernelSessionOption
 export function readWorkbookStyles(tokens: ChunkStyleTokens): WorkbookSharedData {
     const extension = tokens.workbook;
     if (!extension || extension.format !== "doffi-workbook-chunks" || extension.version !== 1)
-        throw new Error("Missing workbook v3 shared semantics.");
+        throw new Error("Missing workbook shared semantics.");
     const data = extension.data;
     if (!data || typeof data !== "object" || Array.isArray(data))
         throw new Error("Missing workbook styles.");

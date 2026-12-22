@@ -11,12 +11,12 @@ const expected = JSON.parse(readFileSync(new URL("expected.json", directory), "u
         file: string;
     }[];
 };
-const empty = () => new InMemoryChunkStore({ formatVersion: 2, documentId: "pptx-v3", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+const empty = () => new InMemoryChunkStore({ formatVersion: 2, documentId: "pptx", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
 for (const fixture of expected.cases)
     for (const producer of ["", "producer/"])
         it(`roundtrips native slide chunks: ${producer}${fixture.file}`, async () => {
-            const bytes = new Uint8Array(readFileSync(new URL(producer + fixture.file, directory))), source = openDocument(importPptx(bytes, { documentId: "pptx-v3" }), { kind: "presentation" }), target = empty();
-            const result = await importPptxToChunkedPackage(bytes, target, { documentId: "pptx-v3" });
+            const bytes = new Uint8Array(readFileSync(new URL(producer + fixture.file, directory))), source = openDocument(importPptx(bytes, { documentId: "pptx" }), { kind: "presentation" }), target = empty();
+            const result = await importPptxToChunkedPackage(bytes, target, { documentId: "pptx" });
             expect(result.chunkIds).toHaveLength(source.snapshot().metadata.presentation!.slides.length);
             const output = await exportChunkedPackageToPptx(target), again = openDocument(importPptx(output.bytes, { documentId: "reopened" }), { kind: "presentation" }), p = source.snapshot().metadata.presentation!, next = again.snapshot().metadata.presentation!;
             expect(next.slides).toHaveLength(p.slides.length);
@@ -32,7 +32,7 @@ for (const fixture of expected.cases)
         });
 it("exports the current edited slide and fetches only referenced media", async () => {
     const target = empty();
-    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx" });
     const session = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await session.open();
     const view = session.getSlide("slide.0")!, node = view.objects.find(o => o.kind === "text")!;
@@ -50,7 +50,7 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
     source["ppt/slides/slide1.xml"] = strToU8(strFromU8(source["ppt/slides/slide1.xml"]!).replace("</p:sld>", '<p:transition><p:wipe dir="r"/></p:transition>' + timing + "</p:sld>"));
     source["ppt/theme/theme1.xml"] = strToU8(strFromU8(source["ppt/theme/theme1.xml"]!).replace(/<a:objectDefaults\s*\/>|<a:objectDefaults><\/a:objectDefaults>|(?=<\/a:theme>)/, '<a:objectDefaults><a:spDef><a:spPr><a:solidFill><a:srgbClr val="00FF00"/></a:solidFill></a:spPr><a:bodyPr/><a:lstStyle/></a:spDef></a:objectDefaults>'));
     const target = empty();
-    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx", mode: "compatible" });
     const stored = await target.readChunk("slide.0");
     expect(new TextDecoder().decode(stored.snapshot)).not.toContain("<p:timing");
     expect(new TextDecoder().decode(stored.snapshot)).toContain("data-office-wipe");
@@ -59,7 +59,7 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
 });
 it("roundtrips embedded audio as a poster plus CAS playback relationship", async () => {
     const { createPresentationSource } = await import("@doffi/core/internal"), { createPresentationChunkPlan, encodeChunkSnapshot } = await import("../../../packages/core/src/presentation/index.js").then(async (m) => ({ ...m, ...(await import("../../../packages/core/src/chunk-package/codec.js")) }));
-    const source = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "pptx-v3" }), { kind: "presentation" })), target = new InMemoryChunkStore(source.manifest);
+    const source = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "pptx" }), { kind: "presentation" })), target = new InMemoryChunkStore(source.manifest);
     await target.writeStyles(source.styles.tokens, source.styles.themeCss);
     for (const snap of source.snapshots)
         await target.commitChunkSnapshot(snap.chunkId, encodeChunkSnapshot(snap), 0);
@@ -83,7 +83,7 @@ it("roundtrips embedded audio as a poster plus CAS playback relationship", async
     await s.flush();
     await s.dispose();
     const output = await exportChunkedPackageToPptx(target), reopened = empty();
-    await importPptxToChunkedPackage(output.bytes, reopened, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(output.bytes, reopened, { documentId: "pptx" });
     const session = createPresentationKernelSession({ actorId: "reader", store: reopened, clientOptions: { inlineFallback: true } });
     await session.open();
     const media = [...session.getSlide("slide.0")!.nodes.values()].find(n => n.properties.media)!.properties.media as unknown as {
@@ -94,9 +94,9 @@ it("roundtrips embedded audio as a poster plus CAS playback relationship", async
     expect(object).toBeTruthy();
     await session.dispose();
 });
-it("exports all four font roles into DrawingML and restores the role CSS on v3 reopen", async () => {
+it("exports all four font roles into DrawingML and restores the role CSS on reopen", async () => {
     const { unzipSync, strFromU8 } = await import("fflate"), target = empty();
-    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx" });
     const s = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await s.open();
     const object = s.getSlide("slide.0")!.objects.find(o => o.kind === "text")!, node = s.getSlide("slide.0")!.nodes.get(object.nodeId)!;
@@ -108,7 +108,7 @@ it("exports all four font roles into DrawingML and restores the role CSS on v3 r
     expect(xml).toContain('<a:ea typeface="宋体"');
     expect(xml).toContain('<a:cs typeface="Arial Unicode MS"');
     const next = empty();
-    await importPptxToChunkedPackage(result.bytes, next, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(result.bytes, next, { documentId: "pptx" });
     const again = createPresentationKernelSession({ actorId: "again", store: next, clientOptions: { inlineFallback: true } });
     await again.open();
     const styles = [...again.getSlide("slide.0")!.nodes.values()].map(n => n.attributes.style ?? "").join(";");
@@ -125,18 +125,18 @@ it("accepts PowerPoint's local namespace on modern comment monikers but rejects 
     const local = strFromU8(source[path]!).replace("<pc:docMk/>", '<pc:docMk xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command"/>');
     source[path] = strToU8(local);
     const target = empty();
-    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx" });
     const result = await exportChunkedPackageToPptx(target);
     const annotations = openDocument(importPptx(result.bytes, { documentId: "review" }), { kind: "presentation" }).snapshot().annotations;
     expect(annotations).toHaveLength(3);
     expect(annotations.every(a => a.replies?.length === 1)).toBe(true);
     expect(annotations.some(a => a.anchor.kind === "text" && a.anchor.quote === "𠀀😀")).toBe(true);
     source[path] = strToU8(local.replace("<pc:docMk ", '<pc:docMk other="1" '));
-    await expect(importPptxToChunkedPackage(zipSync(source), empty(), { documentId: "pptx-v3" })).rejects.toThrow(/attribute/);
+    await expect(importPptxToChunkedPackage(zipSync(source), empty(), { documentId: "pptx" })).rejects.toThrow(/attribute/);
 });
 it("remaps an imported permanent UTF-16 comment after text insertion and native reopening", async () => {
     const target = empty();
-    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("12-modern-comments.pptx", directory))), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("12-modern-comments.pptx", directory))), target, { documentId: "pptx" });
     const s = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await s.open();
     await s.ensureChunksLoaded(s.getStyles().presentation.slides.map(slide => slide.chunkId));
@@ -151,7 +151,7 @@ it("remaps an imported permanent UTF-16 comment after text insertion and native 
 });
 it("rejects unequal Latin roles explicitly instead of dropping HANSI", async () => {
     const target = empty();
-    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx" });
     const s = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await s.open();
     const object = s.getSlide("slide.0")!.objects.find(o => o.kind === "text")!;
@@ -163,7 +163,7 @@ it("rejects unequal Latin roles explicitly instead of dropping HANSI", async () 
 });
 it("reopens newly created table/chart/notes and their duplicated slide natively", async () => {
     const target = empty();
-    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("01-rich-text.pptx", directory))), target, { documentId: "pptx" });
     const s = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await s.open();
     const id = await s.insertTable("slide.0", 2, 2, { x: 20, y: 100, width: 200, height: 100 });
@@ -189,7 +189,7 @@ it("replays built-in table style and opaque object tags from CAS", async () => {
     tagged["ppt/slides/slide1.xml"] = strToU8(strFromU8(tagged["ppt/slides/slide1.xml"]!).replace(/<p:nvSpPr>.*?<\/p:nvSpPr>/s, xml => xml.replace(/<p:nvPr\s*\/>|<p:nvPr><\/p:nvPr>/, '<p:nvPr><p:custDataLst><p:tags r:id="opaque-tags"/></p:custDataLst></p:nvPr>')));
     for (const [bytes, feature] of [[zipSync(source), "table-style"], [zipSync(tagged), "tags"]] as const) {
         const target = empty();
-        await importPptxToChunkedPackage(bytes, target, { documentId: "pptx-v3", mode: "compatible" });
+        await importPptxToChunkedPackage(bytes, target, { documentId: "pptx", mode: "compatible" });
         const output = await exportChunkedPackageToPptx(target), reopened = openDocument(importPptx(output.bytes, { documentId: "native", mode: "compatible" }), { kind: "presentation" });
         expect(reopened.snapshot().metadata.presentation!.nativePreview!.some(f => f.feature === feature)).toBe(true);
     }
@@ -204,7 +204,7 @@ it("replays unused theme formats and linked handout master/theme with valid nati
     source["ppt/print/_rels/print.xml.rels"] = strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="theme" Type="${R}/theme" Target="../theme/theme1.xml"/></Relationships>`);
     source["ppt/theme/theme1.xml"] = strToU8(strFromU8(source["ppt/theme/theme1.xml"]!).replace("<a:bgFillStyleLst>", '<a:bgFillStyleLst><a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="000000"/></a:gs><a:gs pos="100000"><a:srgbClr val="FFFFFF"/></a:gs></a:gsLst><a:path path="circle"><a:fillToRect l="50000" t="50000" r="50000" b="50000"/></a:path></a:gradFill>'));
     const target = empty();
-    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx", mode: "compatible" });
     const output = await exportChunkedPackageToPptx(target), reopened = openDocument(importPptx(output.bytes, { documentId: "native", mode: "compatible" }), { kind: "presentation" });
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["handout-master", "handout-theme", "theme-format"]);
 });
@@ -212,7 +212,7 @@ it("replays unused theme formats and linked handout master/theme with valid nati
 
 it("exports with one model open, no implicit reimport and no second round of media digests", async () => {
     const target = empty(), source = new Uint8Array(readFileSync(new URL("07-images.pptx", directory)));
-    await importPptxToChunkedPackage(source, target, { documentId: "pptx-v3" });
+    await importPptxToChunkedPackage(source, target, { documentId: "pptx" });
     const importer = await import("../../../packages/office/src/pptx-import.js"), internal = await import("@doffi/core/internal"), digest = await import("../../../packages/core/dist/document/assets.js");
     const imported = vi.spyOn(importer, "importPptxFromOpc"), opened = vi.spyOn(internal, "openContentModelFromCas"), sha = vi.spyOn(digest, "assetDigest");
     try {
@@ -230,7 +230,7 @@ it("exports with one model open, no implicit reimport and no second round of med
 it("commits original slide snapshots without replaying every page when no audio/video was detached", async () => {
     const core = await import("@doffi/core"), kernel = vi.spyOn(core, "createDocumentKernel"), target = empty();
     try {
-        const result = await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("07-images.pptx", directory))), target, { documentId: "pptx-v3" });
+        const result = await importPptxToChunkedPackage(new Uint8Array(readFileSync(new URL("07-images.pptx", directory))), target, { documentId: "pptx" });
         expect(result.chunkIds.length).toBeGreaterThan(0); expect(kernel).not.toHaveBeenCalled();
         expect((await target.readChunk(result.chunkIds[0]!)).snapshot!.length).toBeGreaterThan(0);
     } finally { kernel.mockRestore(); }
@@ -243,7 +243,7 @@ it("overrides a retained wipe atomically and exports explicit none over a layout
     for (const [part, end, dir] of [[slide, "</p:sld>", "r"], [layout, "</p:sldLayout>", "l"]] as const)
         source[part] = strToU8(strFromU8(source[part]!).replace(end, '<p:transition><p:wipe dir="' + dir + '"/></p:transition>' + end));
     const target = empty();
-    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx-v3", mode: "compatible" });
+    await importPptxToChunkedPackage(zipSync(source), target, { documentId: "pptx", mode: "compatible" });
     const session = createPresentationKernelSession({ actorId: "human", store: target, clientOptions: { inlineFallback: true } });
     await session.open();
     const current = () => session.getSlide("slide.0")!.roots[0]!.attributes["data-office-wipe"];
@@ -282,7 +282,7 @@ it("roundtrips typed effects, custom durations and zero-delay advance through on
     const source = input('<p:split orient="vert" dir="in"/>');
     expect(() => importPptx(source, { documentId:"strict" })).toThrow();
     const store = empty();
-    await importPptxToChunkedPackage(source, store, { documentId:"pptx-v3",mode:"compatible" });
+    await importPptxToChunkedPackage(source, store, { documentId:"pptx",mode:"compatible" });
     const session = createPresentationKernelSession({ actorId:"editor",store,clientOptions:{inlineFallback:true} });
     await session.open();
     try {
@@ -319,7 +319,7 @@ it("keeps band options beneath explicit native fills without assuming colors for
     const slide = "ppt/slides/slide1.xml";
     const xml = strFromU8(source[slide]!).replace(/<a:tblPr[^>]*\/>/, '<a:tblPr bandRow="1" bandCol="1"><a:tableStyleId>{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}</a:tableStyleId></a:tblPr>');
     source[slide] = strToU8(xml);
-    const target = empty(), options = { documentId: "pptx-v3", mode: "compatible" as const };
+    const target = empty(), options = { documentId: "pptx", mode: "compatible" as const };
     await importPptxToChunkedPackage(zipSync(source), target, options);
     const result = await exportChunkedPackageToPptx(target);
     const output = strFromU8(unzipSync(result.bytes)[slide]!);

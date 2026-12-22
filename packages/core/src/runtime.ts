@@ -93,7 +93,7 @@ export interface DocumentNode {
   readonly html: string;
 }
 
-/** Read-only document loading and serialization; editing belongs to the v3 kernel sessions. */
+/** Read-only document loading and serialization; editing belongs to the kernel sessions. */
 export interface ContentDocumentModel {
   readonly kind: "document" | "presentation";
   snapshot(): ContentDocumentSnapshot;

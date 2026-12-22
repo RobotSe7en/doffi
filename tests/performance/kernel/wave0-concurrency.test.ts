@@ -8,10 +8,10 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
   const data = await wordStoreData(await syntheticWordEditorStore(pages)), h = await createWordEditorBrowser();
   try {
     const measurement = await h.page.evaluate(async ({source, iterations}) => {
-      const w = window as any, relay = new w.wordV3.InMemorySyncRelay(), errors: string[] = [];
+      const w = window as any, relay = new w.doffiWord.InMemorySyncRelay(), errors: string[] = [];
       const create = async (actorId: string, mode?: string) => {
         const store = await w.wordStore(source);
-        const session = w.wordV3.createWordKernelSession({ actorId, store, clientOptions: { inlineFallback: true },
+        const session = w.doffiWord.createWordKernelSession({ actorId, store, clientOptions: { inlineFallback: true },
           transport: relay.createTransport(), allowDirectCommit: true,
           ...(mode ? { actorKind: "agent", agentRunId: actorId, collaborationMode: mode } : {}) });
         await session.open();

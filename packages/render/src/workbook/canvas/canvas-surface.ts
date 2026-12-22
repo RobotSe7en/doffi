@@ -76,11 +76,11 @@ export class CanvasWorkbookSurface {
     this.headerWidth = options.macPointScale ? 22 * 96 / 72 : 48;
     this.headerHeight = 24;
     const doc = container.ownerDocument;
-    this.element = doc.createElement("div"); this.element.dataset.workbookV3 = ""; this.element.tabIndex = 0; this.element.setAttribute("role", "grid"); this.element.setAttribute("aria-label", "工作表");
+    this.element = doc.createElement("div"); this.element.dataset.doffiWorkbook = ""; this.element.tabIndex = 0; this.element.setAttribute("role", "grid"); this.element.setAttribute("aria-label", "工作表");
     this.element.style.cssText = "position:relative;width:100%;height:100%;min-height:100px;overflow:hidden;outline:none;touch-action:none;background:white";
     this.gridCanvas = doc.createElement("canvas"); this.interactionCanvas = doc.createElement("canvas");
     for (const [canvas, name] of [[this.gridCanvas, "grid"], [this.interactionCanvas, "interaction"]] as const) { canvas.dataset.workbookLayer = name; canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%"; if (options.macPointScale) canvas.style.imageRendering = "pixelated"; canvas.setAttribute("aria-hidden", "true"); this.element.append(canvas); }
-    const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
+    const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
     container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { headerWidth: this.headerWidth, zoom: () => this.screenScale, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
     if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookDrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction, this.headerWidth);
@@ -352,7 +352,7 @@ export class CanvasWorkbookSurface {
     if (this.disposed || request !== this.generation) return;
     if (drawings) { this.drawingExtent = drawings.contentExtent; this.scroller.configure(Math.max(metrics.totalWidth, this.drawingExtent.width), Math.max(metrics.totalHeight, this.drawingExtent.height), size.width, size.height); }
     this.options.onFrame?.({ durationMs: performance.now() - before, cells: axis.rows.length * axis.cols.length, dropped: this.dropped });
-    this.element.dispatchEvent(new CustomEvent("workbook-v3-frame"));
+    this.element.dispatchEvent(new CustomEvent("doffi-workbook-frame"));
   }
   private assignAxis(axis: WorkbookAxisWindow): void {
     const position = this.scroller.position;

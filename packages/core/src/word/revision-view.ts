@@ -137,7 +137,7 @@ export function projectWordRevisionView(view: WordChunkView, mode: WordRevisionD
       const runs=parts.flatMap((part,index)=>(part.runs??[]).map(run=>({
         ...run,from:run.from+bounds[index]!.from,to:run.to+bounds[index]!.from
       })));
-      result.push({...first,runs,text:parts.map(part=>part.text).join(""),properties:{...first.properties,"v3:continuations":bounds}});
+      result.push({...first,runs,text:parts.map(part=>part.text).join(""),properties:{...first.properties,"doffi:continuations":bounds}});
     }
     return result;
   };

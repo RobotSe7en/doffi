@@ -83,7 +83,7 @@ export function composeWordTextRuns(
   const project = (node: HTMLElement): SourceStyleNode => {
     let value = projections.get(node);
     if (!value) {
-      // V3 mark spans are authored projections without source node IDs. Read
+      // mark spans are authored projections without source node IDs. Read
       // their admitted inline marks before flattening ancestor font boxes;
       // model-only lookup would discard the actual current font and effects.
       const authored = viewStyleSource(node) ?? node;

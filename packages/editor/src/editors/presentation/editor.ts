@@ -87,8 +87,8 @@ export class PresentationEditorController {
     const mediaBudget = options.stage?.media?.maxBytes ?? options.stage?.mediaOptions?.maxBytes ?? 120_000_000;
     if (options.thumbnails !== false && mediaBudget + 24_000_000 >= 150_000_000) throw new DocumentError("InvalidOperation", "The combined media and thumbnail budget must stay below 150 MB.");
     this.chrome = { toolbar: options.chrome?.toolbar !== false, notes: options.chrome?.notes !== false, collaboration: options.chrome?.collaboration !== false };
-    const document = container.ownerDocument; this.mode = options.mode ?? "edit"; this.element = document.createElement("div"); this.element.className = "presentation-v3-editor"; this.element.tabIndex = 0; this.element.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:420px;font:13px sans-serif;color:#172033;background:#edf0f5;outline:none"; container.append(this.element);
-    if (this.chrome.toolbar) { this.toolbar = document.createElement("div"); this.toolbar.className = "presentation-v3-toolbar"; this.toolbar.setAttribute("role", "toolbar"); this.toolbar.style.cssText = "display:flex;gap:4px;padding:6px;flex-wrap:wrap;background:white;border-bottom:1px solid #ccd2dd"; this.element.append(this.toolbar); }
+    const document = container.ownerDocument; this.mode = options.mode ?? "edit"; this.element = document.createElement("div"); this.element.className = "doffi-presentation-editor"; this.element.tabIndex = 0; this.element.style.cssText = "display:flex;flex-direction:column;width:100%;height:100%;min-height:420px;font:13px sans-serif;color:#172033;background:#edf0f5;outline:none"; container.append(this.element);
+    if (this.chrome.toolbar) { this.toolbar = document.createElement("div"); this.toolbar.className = "doffi-presentation-toolbar"; this.toolbar.setAttribute("role", "toolbar"); this.toolbar.style.cssText = "display:flex;gap:4px;padding:6px;flex-wrap:wrap;background:white;border-bottom:1px solid #ccd2dd"; this.element.append(this.toolbar); }
     const body = document.createElement("div"); body.style.cssText = "display:flex;flex:1;min-height:0"; this.element.append(body);
     const strip = document.createElement("div"); strip.style.cssText = "flex:0 0 auto;height:100%;min-height:0"; if (options.thumbnails !== false) body.append(strip);
     const center = document.createElement("div"); center.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; body.append(center);
@@ -113,7 +113,7 @@ export class PresentationEditorController {
     this.clipboard = new PresentationObjectClipboard(document.defaultView!);
     this.offs.push(this.clipboard.subscribe(()=>this.emit()));
     this.makeToolbar();
-    const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
+    const style = document.createElement("style"); style.textContent = "@keyframes doffi-presentation-pulse{0%,100%{opacity:.45}50%{opacity:1}}.doffi-presentation-presence{animation:doffi-presentation-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
     this.listen(this.stage.root, "pointerdown", event => this.pointerDown(event as PointerEvent));
     this.listen(this.stage.root, "click", event => {
       if (!this.presentationMode || !this.stage.advancesOnClick || event.defaultPrevented ||
@@ -562,7 +562,7 @@ export class PresentationEditorController {
     }
     for (const presence of this.presences.values()) if (presence.chunkId === this.stage.activeChunkId && presence.actorId !== this.session.options.actorId) {
       const anchor = presence.anchor, object = anchor?.kind === "node-item" ? objects.find(o => o.node.nodeId === anchor.nodeId) : undefined;
-      const outline = object ? box(object, presence.actorKind === "agent" ? "#a855f7" : "#059669", "presence") : document.createElement("div"); outline.classList.add("presentation-v3-presence"); outline.dataset.actorId = presence.actorId; outline.title = presence.displayName ?? presence.actorId;
+      const outline = object ? box(object, presence.actorKind === "agent" ? "#a855f7" : "#059669", "presence") : document.createElement("div"); outline.classList.add("doffi-presentation-presence"); outline.dataset.actorId = presence.actorId; outline.title = presence.displayName ?? presence.actorId;
       if (!object) { outline.style.cssText = "position:absolute;inset:2px;border:2px solid #a855f7;pointer-events:none"; layer.append(outline); }
     }
     for (const hunk of this.stage.scene.view.suggestions.filter(h => h.status === "pending")) {

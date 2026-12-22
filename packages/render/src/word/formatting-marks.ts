@@ -2,7 +2,7 @@
 export class WordFormattingMarks {
     readonly canvas: HTMLCanvasElement;
     visible = false;
-    constructor(private readonly stage: HTMLElement) { this.canvas = stage.ownerDocument.createElement("canvas"); this.canvas.dataset.wordV3FormattingMarks = ""; this.canvas.setAttribute("aria-hidden", "true"); this.canvas.contentEditable = "false"; this.canvas.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5;display:none"; stage.append(this.canvas); }
+    constructor(private readonly stage: HTMLElement) { this.canvas = stage.ownerDocument.createElement("canvas"); this.canvas.dataset.doffiWordFormattingMarks = ""; this.canvas.setAttribute("aria-hidden", "true"); this.canvas.contentEditable = "false"; this.canvas.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5;display:none"; stage.append(this.canvas); }
     setVisible(visible: boolean): void { this.visible = visible; this.canvas.style.display = visible ? "" : "none"; this.paint(); }
     paint(): void {
         if (!this.visible)

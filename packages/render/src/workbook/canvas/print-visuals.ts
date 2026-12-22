@@ -29,7 +29,7 @@ export function paintWorkbookPrintVisuals(document: Document, payload: BrowserWo
   try {
     for (const plan of plans) {
       const { cell, width, height } = plan, canvas = document.createElement("canvas"), content = document.createElement("span"), children = [...cell.childNodes];
-      canvas.dataset.workbookV3PrintVisual = ""; canvas.width = Math.ceil(width * payload.scale); canvas.height = Math.ceil(height * payload.scale); canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0";
+      canvas.dataset.doffiWorkbookPrintVisual = ""; canvas.width = Math.ceil(width * payload.scale); canvas.height = Math.ceil(height * payload.scale); canvas.style.cssText = "position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:0";
       canvas.setAttribute("aria-hidden", "true"); content.style.cssText = "position:relative;z-index:1"; content.append(...children); cell.append(canvas, content);
       cleanup.push(() => { cell.replaceChildren(...children); canvas.width = canvas.height = 0; });
       const ctx = canvas.getContext("2d"); if (!ctx) throw new DocumentError("UnsupportedFeature", "Standard Canvas 2D is unavailable.");

@@ -558,7 +558,7 @@ export const macosParityCases = [
     "id": "MAC-DATE-EXISTING",
     "oldPath": "packages/office/tests/docx-word-parity-1to1.test.ts",
     "oldCase": "formatWordDatePicture formats Chinese and ISO DATE/TIME field switches accurately",
-    "newPath": "tests/fidelity/layout-render/word-v3-fields-eval.test.ts",
+    "newPath": "tests/fidelity/layout-render/word-fields-eval.test.ts",
     "newCase": "formats Chinese and ISO DATE/TIME without depending on the machine locale",
     "variants": 1
   },
@@ -670,7 +670,7 @@ export const macosParityCases = [
     "id": "MAC-UI-DEFAULT-TEMPLATE",
     "oldPath": "tests/browser/word-parity-wave2.spec.ts",
     "oldCase": "default-template migration follow-up: saved settings apply to new Playground documents, reset cleanly and leave imports unchanged",
-    "newPath": "tests/fidelity/workbench-parity/word-v3-default-template.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/word-default-template.test.ts",
     "newCase": "macOS default template",
     "variants": 2
   },
@@ -678,7 +678,7 @@ export const macosParityCases = [
     "id": "MAC-SHARED-SIZES-EXISTING",
     "oldPath": "tests/browser/workspace.spec.ts + docs/native-office-macos-acceptance.md",
     "oldCase": "macOS Word labels and application-specific size ranges already retained by the current shared workbench",
-    "newPath": "tests/fidelity/workbench-parity/workbench-v3-foundation.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbench-foundation.test.ts",
     "newCase": "keeps native size ranges and primitive advanced marks backward compatible",
     "variants": 1
   },
@@ -686,7 +686,7 @@ export const macosParityCases = [
     "id": "MAC-SHARED-CHROME-EXISTING",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "independent SDK host, ShadowRoot native menus/dialogs and keyboard behavior already retained by current React chrome",
-    "newPath": "tests/fidelity/workbench-parity/workbench-v3-foundation.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbench-foundation.test.ts",
     "newCase": "shares React chrome in ShadowRoots with native dialog/menu keyboard behavior over LAN HTTP",
     "variants": 1
   },
@@ -694,7 +694,7 @@ export const macosParityCases = [
     "id": "MAC-WORKBOOK-FONTS-EXISTING",
     "oldPath": "tests/browser/workspace.spec.ts + docs/native-office-macos-acceptance.md",
     "oldCase": "macOS shared font-menu/dialog topic already retained by current Workbook: hosted loading, reversible hover and distinct font roles",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "newCase": "uses grouped C06 font input, loads committed hosted fonts, restores hover without source history",
     "variants": 1
   },
@@ -702,7 +702,7 @@ export const macosParityCases = [
     "id": "MAC-PPT-FONTS-EXISTING",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "macOS shared font-menu/dialog topic already retained by current Presentation: late authorized fonts before direct combo/dialog commits",
-    "newPath": "tests/fidelity/workbench-parity/presentation-v3-sdk-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/presentation-sdk-workbench.test.ts",
     "newCase": "loads late authorized fonts before direct combo and dialog commits while preserving the active input",
     "variants": 1
   },
@@ -718,7 +718,7 @@ export const macosParityCases = [
     "id": "MAC-MARKS-ZERO-DOM-EXISTING",
     "oldPath": "tests/browser/word-gap-closure.spec.ts",
     "oldCase": "ordinary mark overlays retain the current zero-body-DOM/source/history/cold-read assertions with awaited asynchronous completion",
-    "newPath": "tests/fidelity/workbench-parity/word-v3-sdk-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/word-sdk-workbench.test.ts",
     "newCase": "keeps hover and formatting marks out of source/history and preserves real typing",
     "variants": 1
   },
@@ -750,7 +750,7 @@ export const macosParityCases = [
     "id": "MAC-AUTOTEXT-STORAGE",
     "oldPath": "packages/editor/src/word-template-controls.ts",
     "oldCase": "COMMON-02/03/05 saved AutoText library: validated plain-text preferences, escaped paragraph content and storage failure handling",
-    "newPath": "tests/fidelity/workbench-parity/word-v3-auto-text.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/word-auto-text.test.ts",
     "newCase": "macOS AutoText",
     "variants": 2
   },
@@ -758,7 +758,7 @@ export const macosParityCases = [
     "id": "MAC-AUTOTEXT-WORKBENCH",
     "oldPath": "packages/editor/src/word-template-controls.ts",
     "oldCase": "saved selection AutoText, new-document reuse, native reopening, deletion and invalid-storage rejection through current workbench",
-    "newPath": "tests/fidelity/workbench-parity/word-v3-auto-text-browser.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/word-auto-text-browser.test.ts",
     "newCase": "macOS AutoText",
     "variants": 3
   },
@@ -766,7 +766,7 @@ export const macosParityCases = [
     "id": "MAC-DOCX-COMPARISON",
     "oldPath": "apps/playground/src/WordParityOverlays.tsx",
     "oldCase": "WordCompareDialog selects a revised DOCX, imports it and produces a titled native comparison; current host handles file authorization and codecs",
-    "newPath": "tests/fidelity/workbench-parity/word-v3-compare-document.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/word-compare-document.test.ts",
     "newCase": "macOS comparison reads a real revised DOCX",
     "variants": 1
   },
@@ -886,7 +886,7 @@ export const macosParityCases = [
     "id": "MAC-CHROME-PPT",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
-    "newPath": "tests/fidelity/workbench-parity/presentation-v3-sdk-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/presentation-sdk-workbench.test.ts",
     "variants": 1,
     "newCase": "MAC-CHROME-PPT"
   },
@@ -894,7 +894,7 @@ export const macosParityCases = [
     "id": "MAC-CHROME-EXCEL",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "the SDK Office ribbon owns its styles, preview behavior and independent instance navigation",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 1,
     "newCase": "MAC-CHROME-EXCEL"
   },
@@ -902,7 +902,7 @@ export const macosParityCases = [
     "id": "MAC-XLSX-ZOOM",
     "oldPath": "tests/browser/workbook-playground.spec.ts",
     "oldCase": "Playground Excel zoom resizes the grid and keeps pointer selection and formula editing aligned",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 1,
     "newCase": "MAC-XLSX-ZOOM"
   },
@@ -910,7 +910,7 @@ export const macosParityCases = [
     "id": "MAC-XLSX-NUMBER",
     "oldPath": "packages/editor/tests/office-appearance-commands.test.ts",
     "oldCase": "Office numeric presets preserve content, export the chosen format and restore the source in one undo",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 12,
     "newCase": "MAC-XLSX-NUMBER"
   },
@@ -958,7 +958,7 @@ export const macosParityCases = [
     "id": "MAC-XLSX-DIALOG",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "Excel workspace opens its native modal above hidden SDK panels and formula buttons use the shared history",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 1,
     "newCase": "MAC-XLSX-DIALOG"
   },
@@ -1070,7 +1070,7 @@ export const macosParityCases = [
     "id": "MAC-WORD-BOX-LINK",
     "oldPath": "packages/core/src/session/word-drawing-edit.ts",
     "oldCase": "剪贴文本框中的书签链接",
-    "newPath": "tests/fidelity/office-codec/word-v3-textbox-copy.test.ts",
+    "newPath": "tests/fidelity/office-codec/word-textbox-copy.test.ts",
     "variants": 2,
     "newCase": "preserves textbox bookmark"
   },
@@ -1086,7 +1086,7 @@ export const macosParityCases = [
     "id": "MAC-XLSX-HOST-FONT",
     "oldPath": "tests/browser/workbook-preview.spec.ts",
     "oldCase": "宿主授权字体首次加载",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 1,
     "newCase": "loads a hosted alias once"
   },
@@ -1102,7 +1102,7 @@ export const macosParityCases = [
     "id": "MAC-XLSX-BLANK-GRID",
     "oldPath": "packages/render/src/workbook/grid-projection.ts",
     "oldCase": "空白网格的视觉延伸",
-    "newPath": "tests/fidelity/workbench-parity/workbook-v3-daily-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/workbook-daily-workbench.test.ts",
     "variants": 2,
     "newCase": "visible blank Excel grid"
   },
@@ -1142,7 +1142,7 @@ export const macosParityCases = [
     "id": "MAC-PPT-IME-STALE",
     "oldPath": "tests/browser/presentation-editor.spec.ts",
     "oldCase": "输入法冲突和缩略图异步刷新",
-    "newPath": "tests/fidelity/workbench-parity/presentation-v3-sdk-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/presentation-sdk-workbench.test.ts",
     "variants": 1,
     "newCase": "unmappable real IME"
   },
@@ -1150,7 +1150,7 @@ export const macosParityCases = [
     "id": "MAC-PPT-FONT-HISTORY",
     "oldPath": "tests/browser/workspace.spec.ts",
     "oldCase": "字体框改变字形与撤销重做",
-    "newPath": "tests/fidelity/workbench-parity/presentation-v3-sdk-workbench.test.ts",
+    "newPath": "tests/fidelity/workbench-parity/presentation-sdk-workbench.test.ts",
     "variants": 1,
     "newCase": "glyphs with the font field"
   },

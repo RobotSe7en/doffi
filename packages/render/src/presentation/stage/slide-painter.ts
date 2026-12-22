@@ -18,7 +18,7 @@ import { viewNodeRole } from "../../view-nodes.js";
 import { fitPresentationText } from "./text-layout.js";
 import type { PresentationScene, PresentationSceneObject } from "./scene.js";
 
-export const PRESENTATION_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.presentation-v3-viewport{position:absolute;inset:0;overflow:hidden}.presentation-v3-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.presentation-v3-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.presentation-v3-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.presentation-v3-text p,.presentation-v3-text li{margin:0;flex-shrink:0}.presentation-v3-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.presentation-v3-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.presentation-v3-text ul,.presentation-v3-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.presentation-v3-slide [data-office-script]{-webkit-font-smoothing:antialiased}.presentation-v3-slide img{max-width:100%;max-height:100%}.presentation-v3-comments{position:absolute;inset:0;pointer-events:none}.presentation-v3-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.presentation-v3-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
+export const PRESENTATION_BASE_CSS = `:host{display:block;position:relative;width:100%;height:100%;min-height:240px;background:#e6e8ed;overflow:hidden;color:#111}*{box-sizing:border-box}.doffi-presentation-viewport{position:absolute;inset:0;overflow:hidden}.doffi-presentation-slide{position:absolute;transform-origin:0 0;background:white;overflow:hidden;isolation:isolate}.doffi-presentation-object{position:absolute;box-sizing:border-box;margin:0;padding:0;transform-origin:50% 50%}.doffi-presentation-text{position:absolute;display:flex;flex-direction:column;white-space:pre-wrap;overflow-wrap:anywhere}.doffi-presentation-text p,.doffi-presentation-text li{margin:0;flex-shrink:0}.doffi-presentation-text>p:first-child,td>p:first-child,th>p:first-child{margin-top:0!important}.doffi-presentation-text>p:last-child,td>p:last-child,th>p:last-child{margin-bottom:0!important}.doffi-presentation-text ul,.doffi-presentation-text ol{list-style:none;margin:0;padding:0;flex-shrink:0}.doffi-presentation-slide [data-office-script]{-webkit-font-smoothing:antialiased}.doffi-presentation-slide img{max-width:100%;max-height:100%}.doffi-presentation-comments{position:absolute;inset:0;pointer-events:none}.doffi-presentation-comment{position:absolute;width:18px;height:18px;border-radius:50%;background:#fbbf24;color:#111;text-align:center;font:12px sans-serif;pointer-events:auto}.doffi-presentation-overlay{position:absolute;inset:0;pointer-events:none}.sdk-story-label{display:none}`;
 
 export async function loadPresentationFonts(document: Document, scene: Pick<PresentationScene, "view" | "sources" | "resolver">, fonts?: readonly WordWebFont[]): Promise<void> {
   if (!fonts?.length) return;
@@ -49,7 +49,7 @@ class SlidePainter {
   private svgSerial = 0;
   private readonly textLayouts: (() => void)[] = [];
   private readonly prefix: string;
-  constructor(private readonly page: HTMLElement, private readonly options: PresentationSlidePaintOptions) { this.prefix = options.svgPrefix ?? "v3-"; }
+  constructor(private readonly page: HTMLElement, private readonly options: PresentationSlidePaintOptions) { this.prefix = options.svgPrefix ?? "doffi-slide-"; }
   paint(scene: PresentationScene): void {
     const page = this.page, generation = this.options.generation;
     if (scene.view.chartCss) {
@@ -94,7 +94,7 @@ class SlidePainter {
     for (const [name, value] of Object.entries(object.node.attributes)) if (name.startsWith("data-office-")) node.setAttribute(name, value);
     node.dataset.nodeId = object.node.nodeId; node.dataset.presentationObject = definition.kind; if (object.inherited) node.dataset.presentationInherited = "true";
     node.dataset.presentationCoordinateScale = String(coordinateScale);
-    node.classList.add("presentation-v3-object"); setObjectFrame(node, g);
+    node.classList.add("doffi-presentation-object"); setObjectFrame(node, g);
     if (object.node.attributes["data-office-hidden"] === "true") node.style.visibility = "hidden";
     parent.insertBefore(node, parent === this.page ? this.options.insertBefore ?? null : null);
     if (definition.kind === "group") {
@@ -181,16 +181,16 @@ class SlidePainter {
     const computed = document.defaultView!.getComputedStyle(node);
     node.append(createDrawingGeometryView(document, computed, { preset, geometry, widthPt: g.width, heightPt: g.height, id: this.prefix + "shape-" + ++this.svgSerial, fillFallback: definition.kind === "geometry" ? "#4472c4" : "none", strokeFallback: definition.kind === "connector" ? "#111" : "none", orientation: { rotationDegrees: g.rotation, flipH: g.flipH, flipV: g.flipV } }));
     if (definition.kind !== "connector") {
-      const content = document.createElement("div"); content.className = "presentation-v3-text sdk-ppt-text"; content.dataset.presentationTextObject = object.node.nodeId;
+      const content = document.createElement("div"); content.className = "doffi-presentation-text sdk-ppt-text"; content.dataset.presentationTextObject = object.node.nodeId;
       for (const child of object.node.children) content.append(this.sourceNode(child, scene)); node.append(content); this.decorateText(content);
       this.textLayouts.push(() => layoutTextBox(node, content, object, preset, adjustments, geometry, insets, () => this.prefix + "shape-" + ++this.svgSerial));
     }
   }
   private decorateText(content: HTMLElement): void { decoratePresentationText(content); }
   private paintComments(page: HTMLElement, scene: PresentationScene): void {
-    const layer = page.ownerDocument.createElement("div"); layer.className = "presentation-v3-comments"; page.append(layer);
+    const layer = page.ownerDocument.createElement("div"); layer.className = "doffi-presentation-comments"; page.append(layer);
     for (const [index, annotation] of scene.view.annotations.filter(a => a.status !== "closed").entries()) {
-      const marker = page.ownerDocument.createElement("button"); marker.className = "presentation-v3-comment"; marker.type = "button"; marker.dataset.annotationId = annotation.annotationId; marker.title = annotation.body; marker.textContent = String(index + 1);
+      const marker = page.ownerDocument.createElement("button"); marker.className = "doffi-presentation-comment"; marker.type = "button"; marker.dataset.annotationId = annotation.annotationId; marker.title = annotation.body; marker.textContent = String(index + 1);
       const id = annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : annotation.range?.nodeId, object = id ? scene.objects.find(o => o.node.nodeId === id || o.node.children.some(child => child.nodeId === id)) : undefined;
       marker.style.left = (object ? (object.geometry.x + object.geometry.width) * 4 / 3 - 18 : scene.width * 4 / 3 - 22) + "px"; marker.style.top = (object ? object.geometry.y * 4 / 3 : index * 22 + 4) + "px"; layer.append(marker);
     }
@@ -343,6 +343,6 @@ export function renderPresentationTextContent(content: HTMLElement, scene: Prese
   let probes = textProbes.get(content);
   if (!probes) textProbes.set(content, probes = new FontProbeCache());
   resolvePreviewFontsInScope(content.ownerDocument, content, "[data-office-font-role]", probes);
-  if (object && frame) { const { preset, adjustments, geometry } = textGeometry(object); layoutTextBox(frame, content, object, preset, adjustments, geometry, insets, () => "v3-input-shape-" + ++nextInputShapeId, resetGeometry); }
+  if (object && frame) { const { preset, adjustments, geometry } = textGeometry(object); layoutTextBox(frame, content, object, preset, adjustments, geometry, insets, () => "doffi-input-shape-" + ++nextInputShapeId, resetGeometry); }
   decorateDrawingLists(content, () => {});
 }

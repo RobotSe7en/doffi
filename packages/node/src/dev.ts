@@ -31,7 +31,7 @@ function parseRenderRequest(value: unknown): DevelopmentRenderRequest {
     || input.pageIndex !== undefined && (!Number.isSafeInteger(input.pageIndex) || input.pageIndex < 0)
     || input.scale !== undefined && (!Number.isFinite(input.scale) || input.scale < 1 || input.scale > 4)
     || input.input && (typeof input.input.bytesBase64 !== "string" || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(input.input.bytesBase64)))
-    throw new ConversionError("InvalidRequest", "Expected a v3 render request with one envelope or native Office input.");
+    throw new ConversionError("InvalidRequest", "Expected a render request with one envelope or native Office input.");
   return input;
 }
 /** The host owns one bounded CLI child and supplies font paths through trusted configuration. */

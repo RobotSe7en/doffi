@@ -67,9 +67,9 @@ export async function runRounds({
       try {
         await resetSurface(a, name);
         const target = {
-          word: "[data-word-v3-canvas]",
+          word: "[data-doffi-word-canvas]",
           excel: '[data-workbook-layer="interaction"]',
-          ppt: ".presentation-v3-thumbnails",
+          ppt: ".doffi-presentation-thumbnails",
         }[name];
         await page.evaluate(() => daily.probe.begin("warmup"));
         try {

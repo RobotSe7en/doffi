@@ -70,7 +70,7 @@ function readRule(node: XmlNode, sheetId: string, regions: WorkbookRange[], styl
   const ids = descendants(node, "id", X14); if (ids.length > 1) return fail(node, "A visual rule has duplicate extension IDs.");
   return { rule, ...(dialect === "legacy" ? ids.length ? { guid: guid(text(ids[0]), ids[0]!)! } : {} : value(node, "id") ? { guid: guid(value(node, "id"), node)! } : {}) };
 }
-/** Parse only v3 visual rules before invoking the frozen scalar reader. Original
+/** Parse only visual rules before invoking the frozen scalar reader. Original
  * XmlNodes and all OPC bytes remain unchanged for native residual replay. */
 export function readNativeVisualRules(root: XmlNode, sheetId: string, styles: XlsxStyles): { readonly visualRules: readonly WorkbookNativeVisualRule[]; readonly scalarRoot: XmlNode } {
   const parsed: NativeRule[] = [], byGuid = new Map<string, NativeRule>(), filtered = new Map<XmlNode, XmlNode | undefined>(); let ordinal = 0;

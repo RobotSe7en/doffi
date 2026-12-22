@@ -166,12 +166,12 @@ export class VirtualizedWordCanvas {
     this.overscan = options.overscan ?? 4;
     if (!Number.isInteger(this.overscan) || this.overscan < 4 || this.overscan > 8) throw new DocumentError("InvalidOperation", "Word overscan must be in [4, 8].");
     const document = host.ownerDocument;
-    this.element = document.createElement("div"); this.element.dataset.wordV3Canvas = "";
+    this.element = document.createElement("div"); this.element.dataset.doffiWordCanvas = "";
     this.element.style.cssText = "height:100%;overflow:auto;position:relative;background:#e8ebef;overflow-anchor:none";
     this.root = this.element.attachShadow({ mode: "open" });
     const sheet = document.createElement("style"); sheet.textContent = WORD_CANVAS_CSS;
     const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; applyWordTheme(theme, session.getStyles()); this.appliedThemeCss = session.getStyles().themeCss;
-    this.stage = document.createElement("div"); this.stage.className = "word-v3-stage";
+    this.stage = document.createElement("div"); this.stage.className = "doffi-word-stage";
     if (document.defaultView?.navigator.platform.startsWith("Mac")) this.stage.dataset.wordMacScreen = "";
     if (options.macPointScale) {
       this.stage.dataset.wordMacPointScale = "";

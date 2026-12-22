@@ -1,9 +1,9 @@
 import { expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWordKernelSession, InMemoryChunkStore, wordNodeHtml } from "@doffi/core";
-import { readWordComparisonDocument } from "../../../apps/playground/src/word-v3-comparison.js";
+import { readWordComparisonDocument } from "../../../apps/playground/src/word-comparison.js";
 import { macosWordDocx, wordField, wordParagraph, wordRun } from "./word-showcase-fixture.js";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 
 function file(bytes: Uint8Array, name = "comparison.docx"): File {

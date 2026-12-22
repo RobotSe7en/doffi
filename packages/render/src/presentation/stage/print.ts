@@ -34,9 +34,9 @@ export async function renderPresentationPrint(session: PresentationKernelSession
   if (descriptors.length > limits.maxPages) throw new DocumentError("ResourceLimitExceeded", "Presentation print exceeds its page budget.");
   const styles = session.getStyles(); encodeThemeCss(styles.themeCss);
   const element = document.createElement("div"), root = element.attachShadow({ mode: "open" });
-  element.className = "presentation-v3-print";
+  element.className = "doffi-presentation-print";
   const style = document.createElement("style"), theme = document.createElement("style");
-  style.textContent = PRESENTATION_BASE_CSS + ":host{height:auto;min-height:0;background:white;overflow:visible}.presentation-v3-slide{position:relative;break-after:page;break-inside:avoid;margin:0}.presentation-v3-slide:last-child{break-after:auto}";
+  style.textContent = PRESENTATION_BASE_CSS + ":host{height:auto;min-height:0;background:white;overflow:visible}.doffi-presentation-slide{position:relative;break-after:page;break-inside:avoid;margin:0}.doffi-presentation-slide:last-child{break-after:auto}";
   theme.dataset.sdkSourceStyles = ""; theme.textContent = styles.themeCss;
   root.append(style, theme); (options.container ?? document.body).append(element);
   const media = new PresentationMediaScheduler(session, options.mediaOptions), generation = media.beginSlide(), probes = new FontProbeCache();
@@ -55,8 +55,8 @@ export async function renderPresentationPrint(session: PresentationKernelSession
       const scene = builder.build(view);
       if (scene.sources.size > limits.maxNodes) throw new DocumentError("ResourceLimitExceeded", "A presentation print slide exceeds its source node budget.");
       await loadPresentationFonts(document, scene, options.fonts);
-      const page = document.createElement("section"), pageId = "presentation-v3-" + index;
-      page.className = "presentation-v3-slide"; page.dataset.officeKind = "slide"; page.dataset.nodeId = descriptor.rootNodeId; page.dataset.slideChunkId = descriptor.chunkId; page.dataset.pageId = pageId;
+      const page = document.createElement("section"), pageId = "doffi-presentation-" + index;
+      page.className = "doffi-presentation-slide"; page.dataset.officeKind = "slide"; page.dataset.nodeId = descriptor.rootNodeId; page.dataset.slideChunkId = descriptor.chunkId; page.dataset.pageId = pageId;
       root.append(page);
       const pending: Promise<void>[] = []; let mediaError: unknown;
       const finishTextLayout = paintPresentationSlide(page, scene, { assets: styles.presentation.assets, media, generation, includeComments: false, svgPrefix: pageId + "-",

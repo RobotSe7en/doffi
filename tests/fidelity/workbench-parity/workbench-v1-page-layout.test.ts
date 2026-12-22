@@ -5,7 +5,7 @@ import {
   createWorkbenchBrowser,
   workbenchRepository,
   reactWorkbenchTestHelpers,
-} from "../shared/workbench-v3-harness.js";
+} from "../shared/workbench-harness.js";
 
 it("keeps source paragraph spacing and list indents exactly once in preview, editing and print", async () => {
   const bytes = await readFile(
@@ -39,7 +39,7 @@ window.start=async()=>{
         const wb = adapter.handle;
         await wb.editor.idle();
         const stage = wb.editor.canvas.stage,
-          paper = stage.querySelector(".word-v3-page").getBoundingClientRect();
+          paper = stage.querySelector(".doffi-word-page").getBoundingClientRect();
         const paragraphs = [
           ...stage.querySelectorAll("h1[data-node-id],p[data-node-id]"),
         ].map((node: any) => {
@@ -125,7 +125,7 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
     const result = await h.page.evaluate(() => {
       const stage = (window as any).visual.adapter.handle.editor.stage,
         paper = stage.slide.getBoundingClientRect(),
-        plane = stage.root.querySelector(".presentation-v3-document"),
+        plane = stage.root.querySelector(".doffi-presentation-document"),
         notes = stage.root.querySelector(".sdk-ppt-notes");
       return {
         count: stage.mountedSlideCount,
@@ -194,7 +194,7 @@ it("keeps one slide mounted while the Office plane shows native notes, document 
       await jumped.showSlide("review-9");const inWindow=groups(jumped);
       await jumped.showSlide(slides[0].chunkId);const unannotated=groups(jumped),released=!jumped.reviews.has("review-19");
       options.maxNodes=1;let rejected=false;try{await jumped.refresh();}catch(error:any){rejected=error.code==="ResourceLimitExceeded";}
-      const remaining=jumped.root.querySelector(".presentation-v3-document").childElementCount;jumped.dispose();host.remove();
+      const remaining=jumped.root.querySelector(".doffi-presentation-document").childElementCount;jumped.dispose();host.remove();
       return {initial,repeated,expanded,cached,evicted,styles,rejected,remaining,late,lateCache,expandedLate,retained,inWindow,unannotated,released};
     });
     expect(bounded).toEqual({initial:4,repeated:4,expanded:8,cached:8,evicted:true,styles:{ascii:"monospace",east:"serif",color:"rgb(204, 17, 34)"},rejected:true,remaining:0,late:["review-8","review-9","review-10","review-19"],lateCache:4,expandedLate:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-19"],retained:true,inWindow:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-15"],unannotated:["review-8","review-9","review-10","review-11","review-12","review-13","review-14","review-15"],released:true});
@@ -226,9 +226,9 @@ import {renderWordPrint} from "@doffi/render";
 window.start=async()=>{const store=new InMemoryChunkStore({formatVersion:2,documentId:"background",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await importDocxToChunkedPackage(Uint8Array.from(atob(${JSON.stringify(Buffer.from(bytes).toString("base64"))}),c=>c.charCodeAt(0)),store,{documentId:"background"});const session=createWordKernelSession({store,actorId:"body-caret",clientOptions:{inlineFallback:true}});await session.open();const adapter=mountReactWorkbench(document.getElementById("host"),WordWorkbench,{session,mode:"edit"});await adapter.handle.ready;window.background={session,adapter,renderWordPrint};};`});
   try{
     await h.page.evaluate(async()=>{await (window as any).start();});
-    const result=await h.page.evaluate(()=>{const {adapter}=(window as any).background,e=adapter.handle.editor,stage=e.canvas.stage,point=e.selection.range.focus;const background=stage.querySelector('.word-v3-behind [data-word-source-node]');return {background:!!background,firstIsBehind:stage.querySelector('[data-word-source-node]')===background,body:!!stage.querySelector('.word-v3-body [data-word-source-node="'+point.nodeId+'"]')};});
+    const result=await h.page.evaluate(()=>{const {adapter}=(window as any).background,e=adapter.handle.editor,stage=e.canvas.stage,point=e.selection.range.focus;const background=stage.querySelector('.doffi-word-behind [data-word-source-node]');return {background:!!background,firstIsBehind:stage.querySelector('[data-word-source-node]')===background,body:!!stage.querySelector('.doffi-word-body [data-word-source-node="'+point.nodeId+'"]')};});
     expect(result).toEqual({background:true,firstIsBehind:true,body:true});
-    const printed=await h.page.evaluate(async()=>{const {session,renderWordPrint}=(window as any).background,print=await renderWordPrint(session,{document});try{return print.pages[0].querySelector(".word-v3-behind").textContent.includes("Background text");}finally{print.dispose();}});
+    const printed=await h.page.evaluate(async()=>{const {session,renderWordPrint}=(window as any).background,print=await renderWordPrint(session,{document});try{return print.pages[0].querySelector(".doffi-word-behind").textContent.includes("Background text");}finally{print.dispose();}});
     expect(printed).toBe(true);expect(h.errors).toEqual([]);
   }finally{await h.close();}
 },60000);

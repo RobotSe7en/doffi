@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { cpus } from "node:os";
 import { createPresentationKernelSession } from "@doffi/core";
-import { createPresentationBrowser, presentationFixture, presentationVideo } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser, presentationFixture, presentationVideo } from "../../fidelity/shared/presentation-harness.mjs";
 const cache = resolve(".cache/phase4-2-presentation-ui"); await mkdir(cache, { recursive: true });
 const fixture = await presentationFixture(200, true), browser = await createPresentationBrowser();
 let report;
@@ -19,7 +19,7 @@ try {
   await preparation.flush(); await preparation.dispose(); await browser.install(fixture.store);
   const errors = []; browser.page.on("pageerror", error => errors.push(String(error)));
   report = await browser.page.evaluate(`(async()=>{
-    const p=window.presentationV3,store=window.testStore,reads=[],ranges=[],playable=[],assetIndex=p.decodeChunkManifest(await store.readManifest()).assetIndex;
+    const p=window.doffiPresentation,store=window.testStore,reads=[],ranges=[],playable=[],assetIndex=p.decodeChunkManifest(await store.readManifest()).assetIndex;
     const read=store.readChunk.bind(store),range=store.readRange.bind(store);store.readChunk=async id=>{reads.push(id);return read(id)};store.readRange=async(...args)=>{ranges.push(args);return range(...args)};
     store.resolvePlayableUrl=async(sha,mime)=>{playable.push({sha,mime});return mime.startsWith('video/')?'/media/video.webm':mime.startsWith('audio/')?'/media/audio.wav':undefined};
     window.__presentationDigestCalls=0;const start=performance.now();window.session=p.createPresentationKernelSession({actorId:'benchmark',allowDirectCommit:true,store,clientOptions:{inlineFallback:true}});await session.open();

@@ -35,7 +35,7 @@ export function replayPptxNativeResidualsInParts(files: Map<string, Uint8Array>,
         node = xml(bytes, part, limits, budget);
         parsed.set(part, node);
     } return node; };
-    const node = (source: string): XmlNode => xml(encoder.encode(source), "v3-fragment.xml", limits, budget);
+    const node = (source: string): XmlNode => xml(encoder.encode(source), "fragment.xml", limits, budget);
     const byId = new Map(p.objects.map(o => [o.nodeId, o]));
     const surface = (rootId: string, definitionId: string, part: string, themeId: string): void => {
         let next = 1;
@@ -242,7 +242,7 @@ export function replayPptxNativeResidualsInParts(files: Map<string, Uint8Array>,
                     replace(properties, item);
             continue;
         }
-        return unsupported("This native residual has no safe v3 replay rule.");
+        return unsupported("This native residual has no safe replay rule.");
     }
     for (const [part, root] of parsed)
         files.set(part, encoder.encode(serializeXml(root)));

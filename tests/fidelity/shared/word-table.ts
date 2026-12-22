@@ -7,7 +7,7 @@ import { createWordBrowser, wordStoreData } from "./word-browser-harness.mjs";
 const enc = new TextEncoder(),
   dec = new TextDecoder();
 export function plan(html: string, capacity = 20, columns = 1, shortPage = false): WordChunkPlan {
-  const files = new Map(createWordDocumentSource({ documentId: "v3-browser" }));
+  const files = new Map(createWordDocumentSource({ documentId: "browser" }));
   files.set(
     "content.html",
     enc.encode(
@@ -55,7 +55,7 @@ export async function measureTable(harness: Harness) {
     await wordStoreData(source),
   );
   const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
-      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.doffiWord;
       const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
       let units=0;const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false,onUnitStart:()=>units++});await canvas.ready;
       let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});

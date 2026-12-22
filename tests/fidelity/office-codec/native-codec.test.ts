@@ -19,7 +19,7 @@ import { DocxNativeImport, RestartWordImport } from "../../../packages/office/sr
 import { importDocxModel } from "../../../packages/office/src/docx-import.js";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/docx-chunk-codec.js";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "../../../packages/office/src/pptx-chunk-codec.js";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { body, crossSectionRangesFixture, mutateDocx } from "../shared/regression-fixtures.js";
 
 vi.mock("parse5", async importOriginal => {

@@ -14,10 +14,10 @@ export function wordStore(store: ChunkStore & AssetStreamProvider): WordPackageS
 export function readWordStyles(tokens: ChunkStyleTokens, themeCss: string): WordStyles {
   const extension = tokens.word;
   if (!extension || extension.format !== "doffi-word-chunks" || extension.version !== 2)
-    throw new DocumentError("UnsupportedFormat", "Missing Word v3 shared semantics.");
+    throw new DocumentError("UnsupportedFormat", "Missing Word shared semantics.");
   const parsed = WordSharedDataSchema.safeParse(extension.data, { jitless: true });
   if (!parsed.success)
-    throw new DocumentError("InvalidDocument", "Invalid or unknown Word v3 semantic fields.");
+    throw new DocumentError("InvalidDocument", "Invalid or unknown Word semantic fields.");
   // Native export registers assets while it sequentially assembles the chunks.
   const { assets } = extension.data as unknown as Pick<WordSharedData, "assets">;
   return { tokens, themeCss, word: runtimeWord(parsed.data, assets) };

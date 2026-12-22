@@ -17,7 +17,7 @@ export function readPresentationStyles(tokens: ChunkStyleTokens, themeCss: strin
 export function readPresentationBase(tokens: ChunkStyleTokens, themeCss: string): PresentationStyles {
     const extension = tokens.presentation;
     if (!extension || extension.format !== "doffi-presentation-chunks" || extension.version !== 1)
-        throw new DocumentError("UnsupportedFormat", "Missing presentation v3 shared semantics.");
+        throw new DocumentError("UnsupportedFormat", "Missing presentation shared semantics.");
     validatePresentationSharedData(extension.data);
     return { tokens, themeCss, presentation: extension.data };
 }

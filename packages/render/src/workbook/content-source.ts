@@ -58,7 +58,7 @@ export class WorkbookContentSources {
       if (!id || ids.has(id) || element.namespaceURI !== "http://www.w3.org/1999/xhtml" || !tags.has(element.localName)) invalid();
       ids.add(id!);
       for (const attribute of element.attributes) if (attribute.namespaceURI || !globals.has(attribute.name) && !/^(?:data-[a-z0-9-]+|aria-[a-z-]+)$/.test(attribute.name) && !(element.localName === "img" && imageAttributes.has(attribute.name))) invalid();
-      // A v3 host may supply chunk bytes directly. Admit inline CSS before any
+      // A host may supply chunk bytes directly. Admit inline CSS before any
       // source subtree becomes connected, including escaped URL functions.
       const style = element.getAttribute("style"); if (style) inlineStyles.specified({ tag: element.localName, attrs: { style }, parent: undefined });
       if (element.localName === "img") {

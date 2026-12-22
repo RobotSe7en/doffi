@@ -108,7 +108,7 @@ interface RenderReport {
 }
 
 export interface WordRenderReport extends RenderReport {
-  readonly v3PageBoundaries?: readonly WordPageBoundary[];
+  readonly pageBoundaries?: readonly WordPageBoundary[];
   readonly kind?: "document";
 }
 export interface RenderedSlide {
@@ -176,7 +176,7 @@ export interface RenderOptions {
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
   | { readonly ok: false; readonly error: DocumentErrorData };
-/** Authorized read-only package transfer for the managed Word v3 print bridge. */
+/** Authorized read-only package transfer for the managed Word print bridge. */
 export interface BrowserWordPackage {
   readonly manifestBase64: string;
   readonly tokens: ChunkStyleTokens;
@@ -184,10 +184,10 @@ export interface BrowserWordPackage {
   readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
   readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
 }
-/** Authorized read-only package transfer for the managed Presentation v3 print bridge. */
+/** Authorized read-only package transfer for the managed Presentation print bridge. */
 export type BrowserPresentationPackage = BrowserWordPackage;
 
-/** Current canonical v3 rule projections for complete workbook output. */
+/** Current canonical rule projections for complete workbook output. */
 export interface BrowserWorkbookVisualPayload {
   readonly themeCss: string;
   readonly sheets: readonly {
@@ -201,9 +201,9 @@ export interface BrowserWorkbookVisualPayload {
   readonly scale: number;
 }
 export interface BrowserRenderBridge {
-  paintWorkbookV3Visuals(payload: BrowserWorkbookVisualPayload): BrowserRenderResult;
-  mountWordV3(input: BrowserWordPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
-  mountPresentationV3(input: BrowserPresentationPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
+  paintWorkbookVisuals(payload: BrowserWorkbookVisualPayload): BrowserRenderResult;
+  mountWord(input: BrowserWordPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
+  mountPresentation(input: BrowserPresentationPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

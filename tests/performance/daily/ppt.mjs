@@ -22,13 +22,13 @@ export function ppt(a) {
     zoom,
     remote,
   } = a;
-  const slide = p.locator(".presentation-v3-slide").first();
+  const slide = p.locator(".doffi-presentation-slide").first();
   const shape = p.locator('[data-presentation-object="geometry"]').first();
   const thumb = (n) => p.locator('[data-slide-chunk-id="slide.' + (n - 1) + '"]');
   const text = p.locator('[data-presentation-object="text"]').first();
   const edit = async () => {
     await text.dblclick({ position: { x: 42, y: 15 } });
-    await p.locator('.presentation-v3-slide [contenteditable="true"]').first().waitFor();
+    await p.locator('.doffi-presentation-slide [contenteditable="true"]').first().waitFor();
   };
   const shapes = () => click(thumb(2));
   const next = async (k) => {
@@ -50,7 +50,7 @@ export function ppt(a) {
         await background();
         await next("End");
         assert.equal(await index(), size - 1);
-        const strip = p.locator(".presentation-v3-thumbnails");
+        const strip = p.locator(".doffi-presentation-thumbnails");
         await strip.hover();
         const distance = await strip.evaluate((el) => (el.scrollHeight - el.clientHeight) / 2);
         await p.mouse.wheel(0, -distance);
@@ -60,7 +60,7 @@ export function ppt(a) {
         assert.equal(await index(), 0);
       });
     },
-    "P-04": () => wheel(p.locator(".presentation-v3-thumbnails"), 120, 50, 0, 60),
+    "P-04": () => wheel(p.locator(".doffi-presentation-thumbnails"), 120, 50, 0, 60),
     "P-05": async () => {
       await zoom("幻灯片缩放", [50, 75, 100, 150]);
       await click(button("幻灯片适应窗口"));
@@ -192,7 +192,7 @@ export function ppt(a) {
       await a.frames();
       const items = p.locator(".wb-ppt-thumbnails button[data-slide-chunk-id]");
       const [source, target] = await items.evaluateAll((nodes) => {
-        const clip = nodes[0].closest(".presentation-v3-thumbnails").getBoundingClientRect();
+        const clip = nodes[0].closest(".doffi-presentation-thumbnails").getBoundingClientRect();
         const visible = nodes.filter((node) => {
           const box = node.getBoundingClientRect();
           return box.top >= clip.top && box.bottom <= clip.bottom;

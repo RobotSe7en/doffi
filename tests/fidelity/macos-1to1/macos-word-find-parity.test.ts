@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { desktopWordStatistics, wordStatistics } from "../../../packages/editor/src/editors/word/statistics.js";
 import { WordFind } from "../../../packages/editor/src/editors/word/find.js";
 

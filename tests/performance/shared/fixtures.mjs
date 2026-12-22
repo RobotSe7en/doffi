@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { completeDocxFixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
-import { presentationPng } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { completeDocxFixture } from "../../fidelity/shared/docx-complete-fixture.ts";
+import { presentationPng } from "../../fidelity/shared/presentation-harness.mjs";
 import { complexWorkbook } from "../stress/large-xlsx.mjs";
 
 export const seed = 0x5eed1234;

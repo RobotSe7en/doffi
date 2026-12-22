@@ -21,14 +21,14 @@ import type { OffscreenMeasurePool, WordMeasuredChunk, WordPageFragment } from "
 // line at a physical page boundary under single spacing. Multiple and
 // exact main-story paragraphs keep two lines. The zero-specificity selector
 // gives authored widow control priority over the fallback.
-export const WORD_CANVAS_CSS = `.word-v3-stage [data-word-simple-revision]{box-shadow:inset 2px 0 #ba292e}
-.word-v3-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
-.word-v3-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
-.word-v3-page{color:#000}
-.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"]{
+export const WORD_CANVAS_CSS = `.doffi-word-stage [data-word-simple-revision]{box-shadow:inset 2px 0 #ba292e}
+.doffi-word-stage [data-word-revision="insert"]{color:#1b6095;text-decoration:underline}
+.doffi-word-stage [data-word-revision="delete"]{color:#ba292e;text-decoration:line-through}
+.doffi-word-page{color:#000}
+.doffi-word-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"]{
   --sdk-word-merge-base:var(--sdk-word-merge-fill)
 }
-.word-v3-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"] > .sdk-word-continuation-segment{
+.doffi-word-stage[data-word-mac-point-scale] :is(td,th)[style*="--sdk-word-merge-fill"] > .sdk-word-continuation-segment{
   background-color:var(--sdk-word-merge-fill)!important
 }
 .sdk-page-story [data-word-content-control]:not(:focus-within):not(:hover){outline:none!important}
@@ -36,7 +36,7 @@ export const WORD_CANVAS_CSS = `.word-v3-stage [data-word-simple-revision]{box-s
 /* The Mac editing window rasterizes heavier edges than Word's PDF output.
    Limit optical compensation and pixel snapping to the live canvas. */
 @media screen and (max-resolution:1.499dppx){
-  .word-v3-stage[data-word-mac-screen] .word-v3-page{
+  .doffi-word-stage[data-word-mac-screen] .doffi-word-page{
     --sdk-word-edge-delta:clamp(-0.45px, (var(--sdk-word-pixel,1) - 1) * 1px, 1.75px);
     --sdk-word-mac-stroke:calc(0.53px + max(0px,0.61px - 0.043em) + 0.96 * var(--sdk-word-edge-delta));
     --sdk-word-mac-cjk-stroke:calc(0.45px + max(0px,0.61px - 0.043em) + 0.85 * var(--sdk-word-edge-delta));
@@ -50,32 +50,32 @@ export const WORD_CANVAS_CSS = `.word-v3-stage [data-word-simple-revision]{box-s
   }
   /* Use grayscale coverage for CJK and repeated tab glyphs. A real CJK
      bold face supplies its own edges. Synthetic weights keep their stroke. */
-  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-script="eastAsia"],
-  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-word-tab]{
+  .doffi-word-stage[data-word-mac-screen] .doffi-word-page [data-word-script="eastAsia"],
+  .doffi-word-stage[data-word-mac-screen] .doffi-word-page [data-word-tab]{
     -webkit-font-smoothing:antialiased
   }
-  .word-v3-stage[data-word-mac-screen] .word-v3-page [data-sdk-word-script-view][data-word-script="eastAsia"]{
+  .doffi-word-stage[data-word-mac-screen] .doffi-word-page [data-sdk-word-script-view][data-word-script="eastAsia"]{
     --sdk-word-mac-edge:0px;
     --sdk-word-mac-smoothing:antialiased
   }
-  .word-v3-stage[data-word-mac-screen][data-word-scaled-down] [data-sdk-word-hairline]{
+  .doffi-word-stage[data-word-mac-screen][data-word-scaled-down] [data-sdk-word-hairline]{
     stroke-width:calc(0.75px * var(--sdk-word-pixel));
     shape-rendering:crispEdges
   }
 }
 @media screen and (min-resolution:1.5dppx){
-  .word-v3-stage .word-v3-page{--sdk-word-hidpi-stroke:min(0.041em,max(0.025em,0.021em + 0.23px,min(0.044em,0.54px)))}
+  .doffi-word-stage .doffi-word-page{--sdk-word-hidpi-stroke:min(0.041em,max(0.025em,0.021em + 0.23px,min(0.044em,0.54px)))}
 }
 .word-main{widows:1;orphans:1;font-kerning:none}
 .word-main td,.word-main th{overflow-wrap:anywhere}
-.word-v3-page .word-v3-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
-.word-v3-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not([data-sdk-word-graphic-run]){position:relative;top:var(--sdk-word-ink-shift)}
+.doffi-word-page .doffi-word-fragment[data-word-block-id^="float:"]>[data-word-drawing]{display:block!important}
+.doffi-word-page :is(p,h1,h2,h3,h4,h5,h6)[style*="--sdk-word-ink-shift"]>:is([data-word-run],.sdk-number-marker):not([data-sdk-word-graphic-run]){position:relative;top:var(--sdk-word-ink-shift)}
 
 :where(.word-main section > p[data-sdk-word-exact-line],.word-main section > p[data-word-line-rule="auto"][data-sdk-word-auto-line-multiple]:not([data-sdk-word-auto-line-multiple="1"])){widows:2;orphans:2}
 [data-sdk-word-autospace]::before{content:" "}span.sdk-word-kinsoku-boundary[aria-hidden="true"]::before{content:"\\2060"}
-[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.word-v3-stage{overflow-wrap:normal;position:relative;margin:0 auto}.word-v3-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.word-v3-body{position:absolute;overflow:hidden;z-index:0}.word-v3-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.word-v3-front{position:absolute;inset:0;z-index:2;pointer-events:none}.word-v3-front [data-node-id],.word-v3-behind [data-node-id]{pointer-events:auto}.word-v3-fragment{position:absolute;display:flow-root}.word-v3-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.sdk-line-numbers{position:absolute;left:0;top:0;pointer-events:none;font-size:10pt;line-height:1;color:#555;z-index:3}.sdk-line-number{position:absolute;right:0;text-align:right}.word-v3-fragment img{max-width:100%}.word-v3-page [data-word-break]{display:none}
+[data-word-source-node][style*="--word-run-shading"]{background-color:var(--word-run-shading)}:host{display:block;font-family:serif;font-size:12pt}*{box-sizing:border-box}p,h1,h2,h3,h4,h5,h6{margin:0;font-size:inherit;font-weight:inherit;line-height:normal}td,th{padding:0;font-weight:inherit;text-align:inherit;vertical-align:top}p{min-height:1em}.doffi-word-stage{overflow-wrap:normal;position:relative;margin:0 auto}.doffi-word-page{position:absolute;isolation:isolate;overflow:hidden;background:white;box-shadow:0 1px 5px #0003}.doffi-word-body{position:absolute;overflow:hidden;z-index:0}.doffi-word-behind{position:absolute;inset:0;z-index:-1;pointer-events:none}.doffi-word-front{position:absolute;inset:0;z-index:2;pointer-events:none}.doffi-word-front [data-node-id],.doffi-word-behind [data-node-id]{pointer-events:auto}.doffi-word-fragment{position:absolute;display:flow-root}.doffi-word-fragment>*:not(.sdk-word-floating-table){margin-top:0!important;margin-bottom:0!important;margin-left:0!important;margin-right:0!important}.sdk-story-label{display:none}.sdk-auxiliary{display:block}.sdk-page-gap{visibility:hidden}.sdk-field-display.sdk-field-lines{display:block;width:100%}.sdk-field-line{display:flex;align-items:baseline;box-sizing:border-box}.sdk-field-line-leader{flex:1;opacity:.75;overflow:hidden}.sdk-page-story{position:absolute;overflow:hidden}.sdk-line-numbers{position:absolute;left:0;top:0;pointer-events:none;font-size:10pt;line-height:1;color:#555;z-index:3}.sdk-line-number{position:absolute;right:0;text-align:right}.doffi-word-fragment img{max-width:100%}.doffi-word-page [data-word-break]{display:none}
 [data-sdk-word-hidden="true"]{display:none}:host([data-doffi-show-marks]) [data-sdk-word-hidden="true"]{display:inline;text-decoration-line:underline;text-decoration-style:dotted;text-decoration-color:#666}
-[data-word-layout-mode="continuous"] .word-v3-page,[data-word-layout-mode="draft"] .word-v3-page{box-shadow:none;background:white}[data-word-layout-mode="draft"] .sdk-auxiliary,[data-word-layout-mode="draft"] .sdk-page-story{display:none!important}
+[data-word-layout-mode="continuous"] .doffi-word-page,[data-word-layout-mode="draft"] .doffi-word-page{box-shadow:none;background:white}[data-word-layout-mode="draft"] .sdk-auxiliary,[data-word-layout-mode="draft"] .sdk-page-story{display:none!important}
 [data-word-draft-break]::before{content:"···分页符···";color:#777;font:11px sans-serif}[data-word-draft-break="column"]::before{content:"···分栏符···"}`;
 export function createWordChunkLayer(document: Document, chunkId: string, layer: "body" | "behind" | "front", view: WordChunkView | undefined, descriptor: WordChunkDescriptor, styles: WordStyles): { chunk: HTMLElement; flow: HTMLElement } {
   const chunk = document.createElement("div"), article = document.createElement("article"), main = document.createElement("div"), flow = document.createElement("section");
@@ -110,7 +110,7 @@ export class WordPagePainter {
         parent.append(chunk);
         for (const fragment of projected) {
           if ((fragment.layer ?? "body") !== layer) continue;
-          const wrapper = document.createElement("div"); wrapper.className = "word-v3-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
+          const wrapper = document.createElement("div"); wrapper.className = "doffi-word-fragment"; wrapper.dataset.wordBlockId = fragment.blockId; wrapper.dataset.wordLayer = layer;
           wrapper.style.cssText = `top:${fragment.topPx}px;left:${fragment.leftPx}px;width:${fragment.widthPx}px`;
           wrapper.append(instantiateWordDomData(document, fragment.data));
           if (layer !== "body" && wrapper.firstElementChild?.matches('[data-sdk-word-height="0"],[data-sdk-word-width="0"]')) {
@@ -151,7 +151,7 @@ export class WordPagePainter {
     this.paintFragments(band,layers);
     const commit: (()=>void)[] = [];
     for (const [name,layer] of Object.entries(layers)) {
-      const host=surface.querySelector<HTMLElement>(":scope > .word-v3-"+name)!;
+      const host=surface.querySelector<HTMLElement>(":scope > .doffi-word-"+name)!;
       let before:Element|null=null;
       for(const chunk of [...layer.children].reverse() as HTMLElement[]){
         const existing = [...host.children].find(item => (item as HTMLElement).dataset.wordChunkId===chunk.dataset.wordChunkId);
@@ -194,7 +194,7 @@ export class WordPagePainter {
     const count = Object.values(layers).reduce((n, layer) => n + layer.querySelectorAll("*").length, 0);
     if (count > budget) return false;
     for (const [layer, container] of Object.entries(layers)) {
-      const host = surface.querySelector<HTMLElement>(":scope > .word-v3-" + layer)!;
+      const host = surface.querySelector<HTMLElement>(":scope > .doffi-word-" + layer)!;
       for (const chunk of [...container.children] as HTMLElement[]) {
         const matching = [...host.children].find(item => (item as HTMLElement).dataset.wordChunkId === chunk.dataset.wordChunkId);
         const flow = matching?.querySelector("article > div > section"), additions = chunk.querySelector("article > div > section");
@@ -207,11 +207,11 @@ export class WordPagePainter {
   async page(document: Document, band: WordPageBand): Promise<WordPaintedPage> {
     let page: HTMLElement = document.createElement("div");
     const body = document.createElement("div"), behind = document.createElement("div"), front = document.createElement("div");
-    page.className = "word-v3-page"; page.dataset.wordPageIndex = String(band.pageIndex);
+    page.className = "doffi-word-page"; page.dataset.wordPageIndex = String(band.pageIndex);
     page.style.cssText = `top:${band.rect.y}px;width:${band.rect.width}px;height:${band.rect.height}px`;
-    body.className = "word-v3-body";
+    body.className = "doffi-word-body";
     body.style.cssText = `left:${wordPx(band.setup.margins.left)}px;top:${wordPx(band.setup.margins.top)}px;width:${wordPx(band.setup.width - band.setup.margins.left - band.setup.margins.right)}px;height:${wordPx(band.setup.height - band.setup.margins.top - band.setup.margins.bottom)}px`;
-    behind.className = "word-v3-behind"; front.className = "word-v3-front";
+    behind.className = "doffi-word-behind"; front.className = "doffi-word-front";
     page.append(behind, body, front);
     this.paintFragments(band, { body, behind, front });
     // Native table edges may extend into the side margins. The page still
@@ -228,7 +228,7 @@ export class WordPagePainter {
     if (verticalInset) body.style.top = wordPx(band.setup.margins.top) + verticalInset + "px";
     if (!this.index.draft) {
       this.lineNumbers(page, band, verticalInset);
-      composeWordPageBorders(document, page, page, front, { pageId: "word-v3-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
+      composeWordPageBorders(document, page, page, front, { pageId: "doffi-word-" + band.pageIndex, index: band.pageIndex, sectionId: section.sectionId, number: band.pageIndex + 1, label: String(band.pageIndex + 1), rect: { x: 0, y: 0, width: band.setup.width, height: band.setup.height }, setup: band.setup, blank: false }, section.pageBorders, band.sectionPageIndex === 0, metadata.word);
     }
     const releases = new Map<HTMLImageElement,()=>void>(), activated = new WeakSet<HTMLImageElement>(); let dead = false;
     return { get element(): HTMLElement { return page; }, reuseSurface: (surface: HTMLElement): void => {
@@ -556,7 +556,7 @@ export class WordPagePainter {
     const matches = (tag: string, attrs: Readonly<Record<string, string>>): boolean => level !== undefined
       ? tag === "h" + level || Number(attrs["data-word-outline-level"]) === level - 1
       : attrs["data-word-style"] === (style?.styleId ?? name) || !!style?.cssClass && (attrs.class ?? "").split(/\s+/).includes(style.cssClass);
-    const current = [...page.querySelectorAll<HTMLElement>(".word-v3-body p,.word-v3-body h1,.word-v3-body h2,.word-v3-body h3,.word-v3-body h4,.word-v3-body h5,.word-v3-body h6")]
+    const current = [...page.querySelectorAll<HTMLElement>(".doffi-word-body p,.doffi-word-body h1,.doffi-word-body h2,.doffi-word-body h3,.doffi-word-body h4,.doffi-word-body h5,.doffi-word-body h6")]
       .filter(item => matches(item.localName, Object.fromEntries([...item.attributes].map(attr => [attr.name, attr.value]))));
     if (current.length) return (/\\l\b/i.test(instruction) ? current[current.length - 1] : current[0])!.textContent ?? "";
     if (level !== undefined) {

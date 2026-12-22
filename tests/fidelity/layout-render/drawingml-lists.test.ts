@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-harness.js";
 
 it("decorates native paragraphs and semantic list items with owned DrawingML markers", async () => {
   const h = await createWorkbenchBrowser({ entry: `

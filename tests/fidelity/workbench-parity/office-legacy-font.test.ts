@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-harness.js";
 
 it("uses the exact local GB2312 face before a hosted modern alias on a Chinese source run", async () => {
   const h = await createWorkbenchBrowser({entry: `

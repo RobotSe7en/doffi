@@ -90,7 +90,7 @@ export function attachPptxMediaInParts(files: Map<string, Uint8Array>, model: Co
         root = xml(files.get(part)!, part, limits, budget);
         parsed.set(part, root);
     } return root; };
-    const parse = (value: string): XmlNode => xml(encodeUtf8(value), "v3-media.xml", limits, budget);
+    const parse = (value: string): XmlNode => xml(encodeUtf8(value), "media.xml", limits, budget);
     const find = (root: XmlNode, predicate: (n: XmlNode) => boolean): XmlNode | undefined => { if (predicate(root))
         return root; for (const c of root.content)
         if (typeof c !== "string") {

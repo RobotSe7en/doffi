@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
 import { createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
-import { createPresentationBrowser, presentationStoreData } from "../shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser, presentationStoreData } from "../shared/presentation-harness.mjs";
 
 let browser: Awaited<ReturnType<typeof createPresentationBrowser>>;
 beforeAll(async()=>{browser=await createPresentationBrowser();});
@@ -26,9 +26,9 @@ it("MAC-PPT-FONT audits real CJK glyphs with fixed open fonts, reports absent gl
   const family="Mac Parity Fixed Serif",rare="𲎯",text="中文　 \t"+rare;
   const font=Buffer.from(await readFile(new URL("../../../apps/playground/src/assets/word-fonts/serif-regular.woff2",import.meta.url))).toString("base64");
   const result=await browser.page.evaluate(async({data,font,family})=>{
-    const w=window as unknown as Record<string,any>,s=w.presentationV3.createPresentationKernelSession({actorId:"font-audit",store:await w.presentationStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const w=window as unknown as Record<string,any>,s=w.doffiPresentation.createPresentationKernelSession({actorId:"font-audit",store:await w.presentationStore(data),clientOptions:{inlineFallback:true}});await s.open();
     const before=JSON.stringify(s.getSlide(s.loadedChunkIds[0]).projection),host=document.getElementById("host")!,errors:string[]=[];
-    const fonts=[{family,aliases:[],load:async()=>Uint8Array.from(atob(font),character=>character.charCodeAt(0)).buffer}],stage=w.presentationV3.mountPresentationStage(host,s,{fonts,prewarm:false,onError:(error:Error)=>errors.push(error.message)});
+    const fonts=[{family,aliases:[],load:async()=>Uint8Array.from(atob(font),character=>character.charCodeAt(0)).buffer}],stage=w.doffiPresentation.mountPresentationStage(host,s,{fonts,prewarm:false,onError:(error:Error)=>errors.push(error.message)});
     try {
       await stage.ready;const probes=stage.fontProbes,missing=probes.missing,calls:string[]=[],raster:string[]=[],measured:string[]=[],fill=CanvasRenderingContext2D.prototype.fillText,measure=CanvasRenderingContext2D.prototype.measureText;
       probes.clear();probes.missing=function(key:string,create:()=>boolean){calls.push(key.slice(key.indexOf("\0")+1));return missing.call(this,key,create);};
@@ -49,7 +49,7 @@ it("MAC-PPT-FONT keeps SDK defaults outside document substitutions and font diag
   const result=await browser.page.evaluate(async({plain,explicit})=>{
     const w=window as unknown as Record<string,any>,sessions:any[]=[],stages:any[]=[],errors:string[]=[];
     try {
-      for(const data of [plain,explicit]){const s=w.presentationV3.createPresentationKernelSession({actorId:"font-isolation-"+sessions.length,store:await w.presentationStore(data),clientOptions:{inlineFallback:true}});await s.open();sessions.push(s);const host=document.createElement("div");host.style.cssText='width:800px;height:450px;font-family:"Absent SDK Chrome Face",sans-serif';document.getElementById("host")!.append(host);const stage=w.presentationV3.mountPresentationStage(host,s,{prewarm:false,onError:(error:Error)=>errors.push(error.message)});stages.push(stage);await stage.ready;}
+      for(const data of [plain,explicit]){const s=w.doffiPresentation.createPresentationKernelSession({actorId:"font-isolation-"+sessions.length,store:await w.presentationStore(data),clientOptions:{inlineFallback:true}});await s.open();sessions.push(s);const host=document.createElement("div");host.style.cssText='width:800px;height:450px;font-family:"Absent SDK Chrome Face",sans-serif';document.getElementById("host")!.append(host);const stage=w.doffiPresentation.mountPresentationStage(host,s,{prewarm:false,onError:(error:Error)=>errors.push(error.message)});stages.push(stage);await stage.ready;}
       const before=sessions.map(s=>JSON.stringify(s.getSlide(s.loadedChunkIds[0]).projection)),a=stages[0].auditFonts(false),b=stages[1].auditFonts(false),aAgain=stages[0].auditFonts(false);
       return{a,b,aAgain,same:sessions.every((s,index)=>JSON.stringify(s.getSlide(s.loadedChunkIds[0]).projection)===before[index]&&!s.canUndo),errors};
     }finally{stages.forEach(stage=>stage.dispose());for(const s of sessions)await s.dispose();document.getElementById("host")!.replaceChildren();}

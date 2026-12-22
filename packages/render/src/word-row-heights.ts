@@ -8,7 +8,7 @@ export function getWordRowHeightInset(row: HTMLTableRowElement): number {
   return rowInsets.get(row) ?? 0;
 }
 /** Exact native heights add the bottom cell margin. The view attribute carries
- * that measured inset through v3 fragment cloning without changing source. */
+ * that measured inset through fragment cloning without changing source. */
 export function getWordExactRowHeightInset(row: HTMLTableRowElement): number {
   const value = Number(row.dataset.sdkWordRowExactInset ?? 0);
   return Number.isFinite(value) && value >= 0 ? value : 0;

@@ -6,10 +6,10 @@ const cursor = 'url("data:image/svg+xml,' + encodeURIComponent(arrow) + '") 18 2
 
 export function wordMarginPage(event: MouseEvent): HTMLElement | undefined {
   const target = event.target as HTMLElement;
-  if (!target.classList.contains("word-v3-page")) return;
+  if (!target.classList.contains("doffi-word-page")) return;
   // offsetX/Y are in the target's local, unscaled coordinates. The page
   // painter already publishes the body bounds in CSS pixels.
-  const style = target.querySelector<HTMLElement>(".word-v3-body")?.style;
+  const style = target.querySelector<HTMLElement>(".doffi-word-body")?.style;
   if (!style || event.offsetX >= parseFloat(style.left) - 3) return;
   const y = event.offsetY - parseFloat(style.top);
   if (y >= 0 && y < parseFloat(style.height)) return target;
@@ -19,7 +19,7 @@ export function wordMarginPage(event: MouseEvent): HTMLElement | undefined {
 // Use painted line bands, so soft wraps, zoom and page fragments all resolve
 // to the same UTF-16 positions used by the editor's normal selection.
 function hitLine(stage: HTMLElement, page: Element, y: number): WordRange | undefined {
-  const body = page.querySelector(".word-v3-body");
+  const body = page.querySelector(".doffi-word-body");
   if (!body) return;
   const block = [...body.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,blockquote")].find(node => {
     if (node.closest("td,th,[data-word-drawing],[data-office-story=textBox]")) return false;
@@ -105,8 +105,8 @@ export function bindWordMargin(stage: HTMLElement, selection: WordSelection, ena
     if (!drag || !enabled()) return;
     if (!event.buttons) { stop(); return; }
     const target = event.composedPath()[0] as Element;
-    const paper = stage.contains(target) && target.closest(".word-v3-page") ||
-      [...stage.querySelectorAll(".word-v3-page")].find(page => {
+    const paper = stage.contains(target) && target.closest(".doffi-word-page") ||
+      [...stage.querySelectorAll(".doffi-word-page")].find(page => {
         const box = page.getBoundingClientRect();
         return event.clientY >= box.top && event.clientY < box.bottom;
       });

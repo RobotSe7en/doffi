@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { wordNodeHtml } from "../../../packages/core/src/index.js";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 
 it("MAC-WORD-COMPARE refuses a stale comparison and commits its title, tracking and revisions as one reversible edit", async () => {
   const {session} = await dailyWord('<p data-node-id="p0">原文 old</p>');

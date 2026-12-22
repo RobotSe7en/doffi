@@ -21,7 +21,7 @@ export function word(a) {
     zoom,
     remote,
   } = a;
-  const canvas = p.locator("[data-word-v3-canvas]");
+  const canvas = p.locator("[data-doffi-word-canvas]");
   // A wrapped inline span has a union box that can include empty space
   // across lines. Aim the physical pointer at a visible text fragment.
   const point = (text = "quarterly") =>
@@ -29,7 +29,7 @@ export function word(a) {
       const stage = daily.editor.canvas.stage,
         root = stage.getRootNode(),
         box = daily.editor.canvas.element.getBoundingClientRect();
-      for (const el of stage.querySelectorAll(".word-v3-page [data-word-source-node]")) {
+      for (const el of stage.querySelectorAll(".doffi-word-page [data-word-source-node]")) {
         if (!el.textContent.includes(text)) continue;
         const range = document.createRange();
         range.selectNodeContents(el);
@@ -272,7 +272,7 @@ export function word(a) {
         p.evaluate((axis) => {
           const c = daily.editor.canvas,
             box = c.element.getBoundingClientRect();
-          for (const el of c.stage.querySelectorAll("[data-word-v3-resize-" + axis + "]")) {
+          for (const el of c.stage.querySelectorAll("[data-doffi-word-resize-" + axis + "]")) {
             const b = el.getBoundingClientRect(),
               x = b.x + b.width / 2,
               y = b.y + b.height / 2;

@@ -56,12 +56,12 @@ export class WordReview {
   private buttonsEnabled=false;
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void,private readonly select?: (a:WordPoint,b:WordPoint)=>void) {
     const document = canvas.element.ownerDocument;
-    this.element = document.createElement("div"); this.element.dataset.wordV3Review = ""; this.element.contentEditable = "false";
+    this.element = document.createElement("div"); this.element.dataset.doffiWordReview = ""; this.element.contentEditable = "false";
     this.element.style.cssText = "position:absolute;left:12px;z-index:8;pointer-events:auto;font:13px sans-serif";
     this.toggle = document.createElement("button"); this.toggle.type = "button"; this.toggle.textContent = "审阅修订"; this.toggle.addEventListener("click", () => { if (this.opened) { this.opened = false; this.panel.hidden = true; } else void this.open().catch(this.error); });
     this.panel = document.createElement("aside"); this.panel.setAttribute("aria-label", "修订审阅"); this.panel.hidden = true; this.panel.style.cssText = "width:280px;max-height:360px;overflow:auto;background:white;border:1px solid #b6bac6;padding:8px";
     for (const [label, decision] of [["接受全部", "accept"], ["拒绝全部", "reject"]] as const) {
-      const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.dataset.wordV3ReviewAll = decision;
+      const button = document.createElement("button"); button.type = "button"; button.textContent = label; button.dataset.doffiWordReviewAll = decision;
       button.addEventListener("click", () => { void this.review("all", decision).catch(this.error); }); this.panel.append(button);
     }
     for(const [label,step] of [["上一条修订",-1],["下一条修订",1]] as const){
@@ -157,10 +157,10 @@ export class WordReview {
       this.buttonsEnabled=enabled;
       this.list.replaceChildren();
       const doc=this.element.ownerDocument;
-      for(const button of this.panel.querySelectorAll<HTMLButtonElement>("[data-word-v3-review-all]"))button.disabled=!enabled;
+      for(const button of this.panel.querySelectorAll<HTMLButtonElement>("[data-doffi-word-review-all]"))button.disabled=!enabled;
       for(const entry of visible){
         const {id,revision}=entry;
-        const row=doc.createElement("div");row.dataset.wordV3Revision=id;
+        const row=doc.createElement("div");row.dataset.doffiWordRevision=id;
         const label=doc.createElement("button");label.type="button";
         label.textContent=revision?(revision.author??"")+" · "+revision.kind:"定位修订";
         label.setAttribute("aria-current",String(id===this.active));

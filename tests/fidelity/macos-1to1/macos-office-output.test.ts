@@ -6,7 +6,7 @@ import { importPptxToChunkedPackage, readDocumentZip } from "@doffi/office";
 import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
-import { nativeStore } from "../shared/v3-fixtures.js";
+import { nativeStore } from "../shared/fixtures.js";
 
 const executable = resolveLocalBrowserExecutable();
 const options = executable ? { browserExecutable: executable } : {};

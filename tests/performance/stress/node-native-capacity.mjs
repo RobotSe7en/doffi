@@ -22,7 +22,7 @@ async function source() {
   if (kind === "docx") return readFile(process.env.DOFFI_STRESS_DOCX);
   if (kind === "xlsx") return readFile(".cache/stage4-8/native-500000.xlsx");
   const { presentationFixture } =
-    await import("../../fidelity/shared/presentation-v3-harness.mjs");
+    await import("../../fidelity/shared/presentation-harness.mjs");
   const { store } = await presentationFixture(500, true);
   return (await exportChunkedPackageToOffice(store)).bytes;
 }

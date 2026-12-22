@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 
 export async function serve(outDir) {
-  let instrumented = false,
-    source;
+  const probes = new Set();
+  let source;
   const config = {
     root: resolve(import.meta.dirname, "../daily"),
     configFile: false,
@@ -22,6 +22,7 @@ export async function serve(outDir) {
           if (id.endsWith("/presentation/stage/thumbnail-strip.js")) {
             const ready = "this.ready = this.refresh();";
             if (!code.includes(ready)) throw Error("Missing thumbnail strip probe");
+            probes.add("thumbnail strip");
             return code.replace(ready, ready + " globalThis.daily.strip=this;");
           }
           // The virtual canvas measures one more chunk every 40 ms. Attribute
@@ -29,21 +30,25 @@ export async function serve(outDir) {
           if (id.endsWith("/word/virtualized-canvas.js")) {
             const sweep = 'void pool.request(id, "background")';
             if (!code.includes(sweep)) throw Error("Missing Word background pagination probe");
+            probes.add("background pagination");
             return code.replace(sweep, "globalThis.daily?.probe.background(id); " + sweep);
           }
           if (id.endsWith("/document/assets.js") && code.includes("export function assetDigest(")) {
-            instrumented = true;
+            probes.add("assetDigest");
             return code.replace(
               /(export function assetDigest\([^)]*\)\s*\{)/,
               "$1 globalThis.dailyDigests=(globalThis.dailyDigests??0)+1;",
             );
           }
           // Keep the font aliases and loading path of Playground, with bundled faces only.
-          if (id.endsWith("/word-web-fonts.ts"))
-            return code.replace(
+          if (id.endsWith("/word-web-fonts.ts")) {
+            const bundled = code.replace(
               /const internalAssets[\s\S]*?export const wordWebFonts/,
               "const internalFonts=[]; export const wordWebFonts",
             );
+            if (bundled !== code) probes.add("bundled fonts");
+            return bundled;
+          }
         },
         configurePreviewServer(server) {
           const worker = readFileSync("packages/core/dist/workbook/columnar/workbook-worker.js");
@@ -61,7 +66,10 @@ export async function serve(outDir) {
     ],
   };
   await build(config);
-  if (!instrumented) throw Error("Missing real assetDigest probe");
+  for (const probe of ["assetDigest", "thumbnail strip", "background pagination", "bundled fonts"]) {
+    if (!probes.has(probe)) throw Error("Missing daily probe " + probe);
+  }
+  console.log("Installed daily probes", [...probes].sort().join(", "));
   const server = await preview(config);
   return {
     url: server.resolvedUrls.local[0],

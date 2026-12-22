@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, InMemorySyncRelay, readWordStyles } from "../../../packages/core/src/index.js";
 import type { WordChunkPlan } from "../../../packages/core/src/internal.js";
 import * as digest from "../../../packages/core/src/document/assets.js";

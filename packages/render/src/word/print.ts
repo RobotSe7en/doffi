@@ -40,7 +40,7 @@ export async function renderWordPrint(session: WordKernelSession, options: WordP
   encodeThemeCss(session.getStyles().themeCss);
   const element = document.createElement("div"), root = element.attachShadow({ mode: "open" }), measureHost = document.createElement("div");
   const style = document.createElement("style");
-  style.textContent = WORD_CANVAS_CSS + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
+  style.textContent = WORD_CANVAS_CSS + "@media print{.doffi-word-page{box-shadow:none;margin:0!important}}";
   const theme = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; theme.textContent = session.getStyles().themeCss;
   root.append(style, theme, measureHost); (options.container ?? document.body).append(element);
   const layout = new WordLayoutIndex(session.getStyles().word), painted: WordPaintedPage[] = [];
