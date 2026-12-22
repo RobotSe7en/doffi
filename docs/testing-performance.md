@@ -75,6 +75,14 @@ pnpm perf:daily --tier heavy --only excel --compare auto --fail-on-regression
 
 `pnpm perf:stress` 串行调度原 phase2-4、phase3-2、phase4-2、phase5-1。可用 `--only phase4-2` 抽样，或用 `--only long-session` 和 `--only capacity` 分组执行。容量组会生成大文件并需要通过 `DOFFI_STRESS_DOCX` 指向本机原件。单独执行依赖生成文件的子项前，先运行相应样本生成项。长会话入口支持 `--only word-long --smoke`，该选项只验证 90 页探针。
 
+## 2026-12-22 M5 定向快测
+
+在 `main@7171158e` 基础上修复了 PPT 新页撤销的远端重放和 Excel 排序的公式发布。以下均为单轮 `--quick`，原始报告位于本机 `.cache/perf-runs/`。两条命令均退出 0，热路径摘要调用均为 0，未更新基线。
+
+- `pnpm perf:daily --quick --only ppt --scenario P-01,P-18,P-20`（`2026-12-22T01-37-53-550Z`）在同一会话完成 P-18、撤销 4 步、P-20 晚加入重放。两个场景用时分别为 349.2 和 1,982.7 ms，单次输入至绘制最大值分别为 62.9 和 62.6 ms。
+- `pnpm perf:daily --quick --tier heavy --only excel --scenario X-01,X-18`（`2026-12-22T01-49-32-467Z`）中 X-18 共 22 个离散输入，场景用时 2,015.0 ms。排序和撤销的引擎时间分别为 479.8 和 309.8 ms，输入至绘制分别为 499.2 和 334.1 ms，均低于单次输入 2,000 ms 的红线。另有[公式回归](../tests/fidelity/core-contracts/workbook-v3-formula-chain.test.ts)直接保存重开，检查全部 10,000 个迁移公式和撤销后的原始链。
+- 另用同一 heavy 夹具记录 Workbook Worker 请求至响应的耗时（本机 `.cache/milestone1/paired/`）。从 `7171158e` 到修复版，排序从 208.7 增至 424.4 ms，随后视觉规则读取从 2,698.0 降至 30.8 ms，条件规则读取从 8.2 增至 35.7 ms，撤销从 248.5 增至 258.7 ms。该对照单独计时。X-17 的历史失败仍保留，未在本轮复测。
+
 ## 2026-12-18 M5 三档最终实测（v2）
 
 Apple M5、Node.js 24.16.0、Chromium 159.0.8154.110、1440 × 1120、DPR 1、无窗口、原速 CPU。分支 `feat/test-restructure-daily-performance`，起点 `7520f2bc`，工作树未提交。每档完整预热一次、实测三轮，冷开单测一次。下表记录命令总用时，原始记录在本机 `.cache/perf-runs/` 对应子目录。

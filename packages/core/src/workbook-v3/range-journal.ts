@@ -173,6 +173,18 @@ export class WorkbookRangeJournal {
         if (original && (original.data.kind === "toggle" || !sameRange(range, original.data.range))) throw new Error("Invalid range compensation.");
         return { ...plan, op, ...(data.kind === "replace" ? { replace: matcher(data.query).replace } : {}) };
     }
+    /** The journal records destination -> source. Undo traverses that
+     * mapping directly, while sort and redo need its inverse. */
+    sortDestinations({ data, op, order }: Entry): Uint32Array | undefined {
+        if (data.kind === "toggle") {
+            order = this.entries.get(key(op.opId.actor, data.target))?.order;
+            if (!data.active) return order;
+        }
+        if (!order) return;
+        const first = data.range.from.row, destinations = new Uint32Array(order.length);
+        for (let i = 0; i < order.length; i++) destinations[order[i]! - first] = first + i;
+        return destinations;
+    }
     stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
         const journal = new WorkbookRangeJournal(this.source);
         for (const [id, entry] of this.entries) journal.entries.set(id, entry);

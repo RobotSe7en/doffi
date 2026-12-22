@@ -256,3 +256,106 @@ it("previews missing formula caches across sheets without publishing edits or re
         expect([...session.changedTileCells("other.t0.0")]).toEqual([]);
     } finally { await session.dispose(); }
 });
+
+it("persists all 10,000 scattered sort formulas without a viewport or rule read before flush", async () => {
+    const rows = 50000;
+    const formulaIndex = Array.from({ length: 10000 }, (_, row) => ({
+        sheetId: "s", row, column: 19, expression: row ? "=T" + row + "+B" + (row + 1) : "=A1+Other!A1",
+    }));
+    const engine = new ColumnarWorkbookStore({
+        sheets: ["s", "other"].map(sheetId => ({ sheetId, name: sheetId === "s" ? "Source" : "Other",
+            rowCount: rows, columnCount: 20, tileIds: [] })),
+        formulaIndex, strings: [""], styles: [null], dateSystem: "1900",
+    });
+    // Five interleaved runs. T4286 sorts to T1, T1 to T28571.
+    const sortKey = (row: number) => (5714 + row) % 9999;
+    for (let row = 0; row < rows; row++) {
+        engine.setCell("s", row, 0, { value: sortKey(row) });
+        engine.setCell("s", row, 1, { value: 1 });
+        engine.setCell("s", row, 19, row < formulaIndex.length ? { value: -1, formula: formulaIndex[row]!.expression } : { value: 2 });
+    }
+    engine.setCell("other", 0, 0, { value: 7 });
+    engine.setCell("other", 28570, 0, { value: 13 });
+    const session = await open(engine);
+    const reader = createWorkbookKernelSession({ store: session.options.store, actorId: "verify", clientOptions: { inlineFallback: true } });
+    try {
+        await session.sortRange({ sheetId: "s", from: { row: 0, column: 0 }, to: { row: rows - 1, column: 19 } }, 0);
+        await session.flush();
+        await reader.open();
+        const { formulaIndex: saved, calculatedResults } = reader.getStyles().workbook;
+        expect(saved).toHaveLength(10000);
+        const order = Array.from({ length: rows }, (_, row) => row).sort((a, b) => sortKey(a) - sortKey(b));
+        const expected = order.flatMap((from, row) => from >= 10000 ? [] : [{
+            sheetId: "s", row, column: 19, expression: row === 0 ? "=(#REF!+B1)" :
+                from === 0 ? "=(A28571+'Other'!A28571)" : "=(T" + row + "+B" + (row + 1) + ")",
+        }]);
+        expect(saved!.slice().sort((a, b) => a.row - b.row)).toEqual(expected);
+        expect(calculatedResults).toHaveLength(10000);
+        expect(await reader.getCell("s", 0, 19)).toMatchObject({ formula: "=(#REF!+B1)", value: "#REF!", error: true });
+        expect(await reader.getCell("s", 28570, 19)).toMatchObject({ formula: "=(A28571+'Other'!A28571)", value: 5727 });
+        const queries = vi.spyOn(WorkbookFormulaBridge.prototype, "requiredAreas");
+        try {
+            await reader.ensureChunksLoaded(Array.from({ length: 8 }, (_, i) => "s.t" + (41 + i) + ".0"));
+            expect(queries).toHaveBeenCalledTimes(1);
+        } finally { queries.mockRestore(); }
+
+        await session.undo();
+        await session.flush();
+        expect(session.getStyles().workbook.formulaIndex!.slice().sort((a, b) => a.row - b.row)).toEqual(formulaIndex);
+        expect(session.store.getCell("s", 9999, 19)).toMatchObject({ formula: "=T9999+B10000", value: 15720 });
+    } finally { await reader.dispose(); await session.dispose(); }
+});
+
+it("publishes rewritten cold cross-sheet inputs, downstream results and the inverse chain on undo/redo", async () => {
+    const formulas = [
+        { ...at(0), expression: "=Other!A1+1" }, { ...at(1), expression: "=A1+1" },
+        { ...at(600, "other"), expression: "=A901*3" }, { ...at(0, "other"), expression: "=2" },
+        { ...at(300, "other"), expression: "=Source!A601+7" },
+    ];
+    const engine = source(formulas, 901);
+    engine.setCell("other", 900, 0, { value: 4 });
+    for (let row = 0; row <= 600; row++) engine.setCell("s", row, 1, { value: row ? row - 1 : 600 });
+    const session = await open(engine);
+    try {
+        await session.sortRange({ sheetId: "s", from: { row: 0, column: 0 }, to: { row: 600, column: 1 } }, 1);
+        const checkSorted = () => {
+            expect(session.store.getCell("s", 0, 0)).toMatchObject({ formula: "=(#REF!+1)", value: "#REF!", error: true });
+            expect(session.store.getCell("s", 600, 0)).toMatchObject({ formula: "=('Other'!A601+1)", value: 13 });
+            expect(session.store.getCell("other", 300, 0)).toMatchObject({ formula: "=Source!A601+7", value: 20 });
+        };
+        checkSorted();
+        expect(session.canUndo).toBe(true); await session.undo();
+        expect(session.store.getCell("s", 0, 0)).toMatchObject({ formula: "=Other!A1+1", value: 3 });
+        expect(session.store.getCell("s", 1, 0)).toMatchObject({ formula: "=A1+1", value: 4 });
+        expect(session.store.getCell("other", 300, 0).value).toBe(7);
+        await session.flush();
+        expect(session.getStyles().workbook.formulaIndex!.slice().sort((a, b) => a.expression.localeCompare(b.expression)))
+            .toEqual(formulas.slice().sort((a, b) => a.expression.localeCompare(b.expression)));
+        expect(session.canRedo).toBe(true); await session.redo();
+        checkSorted();
+    } finally { await session.dispose(); }
+});
+
+it.each(["before discovery", "after evaluation", "cancel"])("does not publish stale relocated inputs (%s)", async phase => {
+    const session = await open(source([])), controller = new AbortController();
+    await session.setCell("s", 0, 0, { value: null, formula: "=B1+1" });
+    await session.setCell("s", 0, 1, { value: 8 });
+    await session.setCell("s", 1, 1, { value: 12 });
+    await session.setCell("s", 1, 0, { value: 2 });
+    const bridge = WorkbookFormulaBridge.prototype, prepare = bridge.prepareRange;
+    const write = () => session.setCell("s", 1, 1, { value: 30 });
+    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaBridge, ...args) {
+        if (phase === "before discovery") await write();
+        const draft = await prepare.apply(this, args);
+        if (phase === "after evaluation") await write();
+        if (phase === "cancel") controller.abort();
+        return draft;
+    });
+    try {
+        const sorting = session.sortRange({ sheetId: "s", from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }, 0, false, controller.signal);
+        await expect(sorting).rejects.toMatchObject({ code: phase === "cancel" ? "OperationCancelled" : "RevisionConflict" });
+        expect(session.store.getCell("s", 0, 0)).toMatchObject({ formula: "=B1+1", value: 9 });
+        expect(session.store.getCell("s", 1, 0)).toEqual({ value: 2 });
+        expect(session.store.getCell("s", 1, 1).value).toBe(phase === "cancel" ? 12 : 30);
+    } finally { spy.mockRestore(); await session.dispose(); }
+});

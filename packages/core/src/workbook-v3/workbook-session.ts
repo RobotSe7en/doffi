@@ -105,6 +105,8 @@ interface StructuralStep {
 interface RangeFormulaRead {
     readonly revision: number;
     readonly dependencies: readonly WorkbookV3Range[];
+    // Keep foreground changes only until the rewritten references are known.
+    pendingWrites?: WorkbookV3Range[];
     changed: boolean;
 }
 interface RangePublication {
@@ -332,8 +334,14 @@ export class WorkbookKernelSession {
     }
     async ensureChunksLoaded(ids: readonly string[]): Promise<void> {
         this.check();
-        for (let start = 0; start < ids.length; start += 16)
-            await Promise.all(ids.slice(start, start + 16).map(async (id) => {
+        for (let start = 0; start < ids.length; start += 16) {
+            const batch = ids.slice(start, start + 16);
+            const projected = batch.filter(id => this.journal.has(id) && !this.engine.tiles.has(id) && !this.loads.has(id));
+            if (projected.length) {
+                const load = this.loadProjections(projected);
+                for (const id of projected) this.loads.set(id, load);
+            }
+            await Promise.all(batch.map(async (id) => {
                 if (this.engine.tiles.has(id)) {
                     if (this.clean.delete(id)) this.clean.add(id);
                     return;
@@ -350,6 +358,7 @@ export class WorkbookKernelSession {
                     if (this.loads.get(id) === load) this.loads.delete(id);
                 }
             }));
+        }
         this.trimClean(ids);
     }
     /** Reconstruct a sort source at its logical time, without replaying
@@ -376,30 +385,40 @@ export class WorkbookKernelSession {
         }
         return tile;
     }
-    private async loadProjection(id: string): Promise<void> {
-        const journal = this.journal, tile = await this.readRangeBase(id);
-        await journal.project(this.engine, id, tile);
+    private async loadProjections(ids: readonly string[]): Promise<void> {
+        const journal = this.journal;
+        const tiles = await Promise.all(ids.map(async id => {
+            const tile = await this.readRangeBase(id);
+            await journal.project(this.engine, id, tile);
+            return { id, tile };
+        }));
         this.check();
-        if (journal !== this.journal) return this.loadChunk(id);
-        const sheetId = id.slice(0, id.lastIndexOf(".t"));
-        this.engine.tiles.set(id, tile);
-        if (!tile.clocks.size) this.clean.add(id);
-        this.formulas.registerTile(sheetId, id);
-        this.filterState.updateTile(sheetId, tile.tileRow);
-        if (tile.cachedValues?.size) {
-            const locations = [...tile.cachedValues.keys()].map(at => ({ sheetId, row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) }));
+        if (journal !== this.journal) return this.loadProjections(ids);
+        // Register the entire batch before querying dependencies. Rebuilding
+        // the two indexes after each individual tile is quadratic on a scan.
+        const locations = [];
+        for (const { id, tile } of tiles) {
+            const sheetId = id.slice(0, id.lastIndexOf(".t"));
+            this.engine.tiles.set(id, tile);
+            if (!tile.clocks.size) this.clean.add(id);
+            this.formulas.registerTile(sheetId, id);
+            this.filterState.updateTile(sheetId, tile.tileRow);
+            for (const at of tile.cachedValues?.keys() ?? [])
+                locations.push({ sheetId, row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) });
+        }
+        if (locations.length) {
             await this.loadAreas(this.formulas.requiredAreas(locations));
             this.formulas.recalculate(locations);
         }
     }
     /** Raw snapshot bytes go straight to the tile decoder exactly once. */
     private async loadChunk(id: string): Promise<void> {
-        if (this.journal.has(id)) return this.loadProjection(id);
+        if (this.journal.has(id)) return this.loadProjections([id]);
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id))
             throw new Error("Unindexed tile.");
         const source = await this.options.store.readChunk(id);
         this.check();
-        if (this.journal.has(id)) return this.loadProjection(id);
+        if (this.journal.has(id)) return this.loadProjections([id]);
         if (!source.snapshot)
             throw new Error("Missing tile snapshot.");
         const styleCount = this.engine.styles.size, operations = source.opLog ? decodeOpLogFrame(source.opLog) : [];
@@ -1825,7 +1844,9 @@ export class WorkbookKernelSession {
             // Its formula projection can be restaged independently.
             active.invalidate(area);
             const read = this.formulaReads.get(active);
-            if (read && !read.changed && read.dependencies.some(input => intersects(input, area))) read.changed = true;
+            if (!read || read.changed) continue;
+            if (read.dependencies.some(input => intersects(input, area))) read.changed = true;
+            else read.pendingWrites?.push(area);
         }
     }
     private async preparePublication(entries: readonly RangeEntry[], ops: readonly OpEnvelope[], task?: RangeTask, sources?: SortSources): Promise<RangePublication> {
@@ -1836,38 +1857,62 @@ export class WorkbookKernelSession {
         const guard = task ?? new RangeTask(areas, undefined, () => this.check());
         await guard.checkpoint();
         const { targets, dependencies } = this.formulas.rangeInputs(areas);
-        if (task) this.formulaReads.set(task, { revision: this.formulas.topologyRevision, dependencies, changed: false });
+        const read: RangeFormulaRead = { revision: this.formulas.topologyRevision, dependencies, changed: false, pendingWrites: [] };
+        if (task) this.formulaReads.set(task, read);
         await guard.checkpoint();
         const replacements = new Map<string, ColumnarTile>();
         const required = new Set<string>(targets.map(at => workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5)));
         for (const op of ops) if (op.payload.kind === "map-set" && (op.payload.key === "cell" || op.payload.key === "cells") && ids.has(op.chunkId))
             required.add(op.chunkId);
-        for (const area of dependencies) {
-            for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
-                for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++)
-                    required.add(workbookTileId(area.sheetId, r, c));
-        }
-        // Physical clocks and pending cell writes can be replayed lazily.
-        // Only the formula dependency closure needs an unpublished tile.
-        const outside = [...required].filter(id => !ids.has(id) && (this.manifest.chunkIndex[id] || this.journal.has(id)));
-        if (outside.length) await this.ensureChunksLoaded(outside);
-        const inside = [...required].filter(id => ids.has(id));
-        for (let start = 0; start < inside.length; start += 8) {
-            await guard.checkpoint();
-            await Promise.all(inside.slice(start, start + 8).map(async id => {
-                const tile = await this.readRangeBase(id, undefined, ops);
-                await journal.project(this.engine, id, tile);
-                replacements.set(id, tile);
-                // Only a formula moved into the affected range can be missing
-                // from the captured closure. Never republish unrelated formulas
-                // merely because they happen to share the projected tile.
-                for (const offset of tile.cachedValues?.keys() ?? []) {
-                    const at = { sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
-                    if (areas.some(area => area.sheetId === at.sheetId && containsPoint(area, at))) targets.push(at);
+        // The old locations are needed for removals. Follow each permutation
+        // as well, even when a destination tile never contained a formula.
+        if (targets.length) {
+            const moved = targets.slice();
+            for (const entry of entries) {
+                const rows = journal.sortDestinations(entry);
+                if (!rows) continue;
+                const { range } = entry.data;
+                for (let i = 0; i < moved.length; i++) {
+                    const at = moved[i]!;
+                    if (at.sheetId !== range.sheetId || !containsPoint(range, at)) continue;
+                    const row = rows[at.row - range.from.row]!;
+                    moved[i] = { ...at, row };
+                    required.add(workbookTileId(at.sheetId, row >>> 8, at.column >>> 5));
                 }
-            }));
+            }
         }
-        const formulas = await this.formulas.prepareRange(replacements, targets, guard);
+        const project = async (needed: Iterable<string>) => {
+            const inside = [...needed].filter(id => ids.has(id) && !replacements.has(id));
+            for (let start = 0; start < inside.length; start += 8) {
+                await guard.checkpoint();
+                await Promise.all(inside.slice(start, start + 8).map(async id => {
+                    const tile = await this.readRangeBase(id, undefined, ops);
+                    await journal.project(this.engine, id, tile);
+                    replacements.set(id, tile);
+                }));
+            }
+        };
+        await project(required);
+        for (const [id, tile] of replacements) {
+            for (const offset of tile.cachedValues?.keys() ?? []) {
+                const at = { sheetId: id.slice(0, id.lastIndexOf(".t")), row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
+                if (areas.some(area => area.sheetId === at.sheetId && containsPoint(area, at))) targets.push(at);
+            }
+        }
+        const formulas = await this.formulas.prepareRange(replacements, targets, guard, async inputs => {
+            // Watch rewritten references before yielding to any dependency I/O.
+            if (read.pendingWrites?.some(write => inputs.some(area => intersects(area, write)))) read.changed = true;
+            delete read.pendingWrites;
+            for (const area of inputs) dependencies.push(area);
+            for (const area of dependencies) {
+                for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
+                    for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++)
+                        required.add(workbookTileId(area.sheetId, r, c));
+            }
+            await project(required);
+            const outside = [...required].filter(id => !ids.has(id) && (this.manifest.chunkIndex[id] || this.journal.has(id)));
+            if (outside.length) await this.ensureChunksLoaded(outside);
+        });
         guard.guard();
         return { journal, ids, replacements, formulas, sourceClock };
     }
