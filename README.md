@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="docs/api-migration.md">API 迁移</a>
+  <a href="#快速开始">快速开始</a> · <a href="#文档">文档</a> · <a href="docs/api-migration.md">API 迁移</a> · <a href="CHANGELOG.md">变更日志</a>
 </p>
 
 doffi 是独立的 TypeScript Office SDK。应用可以导入 DOCX、XLSX 和 PPTX，在浏览器里编辑、批注和审阅，导出可继续编辑的原生文件，也可以在 Node 中生成 PDF 或 PNG。
@@ -26,7 +26,7 @@ doffi 是独立的 TypeScript Office SDK。应用可以导入 DOCX、XLSX 和 PP
 
 ## 快速开始
 
-本仓库是私有 pnpm 工作区，各包版本为 `0.0.0`。请使用 Node.js 24 和 pnpm 10.28.2 在仓库根目录运行。
+当前工作区版本为 `0.1.0`，各包暂保持 `private: true`（先通过 GitHub Release 分发源码与打包产物，暂未发布至公共 npm）。请使用 Node.js 24 和 pnpm 10.28.2 在仓库根目录运行。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -61,7 +61,7 @@ export async function reopenDocx(bytes: Uint8Array, documentId: string) {
 | 理解 SDK | [架构](docs/architecture.md) · [公共契约](docs/contracts.md) · [数据模型](docs/data-model.md) · [分块包格式](docs/document-format.md) |
 | 交互与协作 | [会话](docs/document-session.md) · [工作台](docs/workbench.md) · [编辑协议](docs/editing-protocol.md) · [Agent 集成](docs/dagent-integration.md) |
 | 文件与输出 | [Office 编解码](docs/office-codecs.md) · [渲染与打印](docs/rendering.md) · [中文字体](docs/fonts.md) |
-| 开发与交付 | [开发指南](docs/development.md) · [测试与性能](docs/testing-performance.md) · [迁移表](docs/api-migration.md) · [仓库约定](AGENTS.md) |
+| 开发与交付 | [开发指南](docs/development.md) · [测试与性能](docs/testing-performance.md) · [迁移表](docs/api-migration.md) · [变更日志](CHANGELOG.md) · [仓库约定](AGENTS.md) |
 
 历史计划、原生对照、失败记录和旧版指南收录在[归档目录](docs/archive/)。其中的源码位置、API 和机器数据对应当时的提交。
 
