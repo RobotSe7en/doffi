@@ -42,5 +42,5 @@ const status=await new Promise((yes,no)=>{const child=spawn(process.execPath,[re
 let evidence;try{evidence=JSON.parse(await readFile(result,"utf8"));console.log(JSON.stringify(evidence,null,2));}catch{}
 if(status!==0||!evidence?.passed)process.exitCode=1;
 else if(process.env.DOFFI_UPDATE_ACCEPTANCE==="1"){
- const path=resolve(root,"docs/v3-phase5-1-acceptance.md"),start="<!-- phase5-1-node-metrics:start -->",end="<!-- phase5-1-node-metrics:end -->",content=await readFile(path,"utf8"),block=start+"\n\n```json\n"+JSON.stringify(evidence,null,2)+"\n```\n\n"+end,a=content.search(/^<!-- phase5-1-node-metrics:start -->$/m),b=content.search(/^<!-- phase5-1-node-metrics:end -->$/m);await writeFile(path,a>=0&&b>a?content.slice(0,a)+block+content.slice(b+end.length):content.trimEnd()+"\n\n"+block+"\n");
+ const path=resolve(root,"docs/archive/v3-phase5-1-acceptance.md"),start="<!-- phase5-1-node-metrics:start -->",end="<!-- phase5-1-node-metrics:end -->",content=await readFile(path,"utf8"),block=start+"\n\n```json\n"+JSON.stringify(evidence,null,2)+"\n```\n\n"+end,a=content.search(/^<!-- phase5-1-node-metrics:start -->$/m),b=content.search(/^<!-- phase5-1-node-metrics:end -->$/m);await writeFile(path,a>=0&&b>a?content.slice(0,a)+block+content.slice(b+end.length):content.trimEnd()+"\n\n"+block+"\n");
 }

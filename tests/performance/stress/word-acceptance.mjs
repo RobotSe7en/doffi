@@ -115,7 +115,7 @@ async function main() {
     compatibility: "Chromium only; no OS IME, exact Chrome109/Firefox115 or native Office runtime claim", results, passed: results.every(result => result.passed) };
   await writeFile(resolve(directory, "metrics.json"), JSON.stringify(report, null, 2) + "\n");
   if (process.env.DOFFI_UPDATE_ACCEPTANCE === "1") {
-    const path = resolve(root, "docs/v3-phase2-4-acceptance.md"), text = await readFile(path, "utf8"), marker = "<!-- phase2-4-measurements -->", endMarker = "<!-- /phase2-4-measurements -->";
+    const path = resolve(root, "docs/archive/v3-phase2-4-acceptance.md"), text = await readFile(path, "utf8"), marker = "<!-- phase2-4-measurements -->", endMarker = "<!-- /phase2-4-measurements -->";
     const start = new RegExp("^" + marker + "$", "m").exec(text), end = new RegExp("^" + endMarker + "$", "m").exec(text);
     if (!start || !end || end.index <= start.index) throw new Error("The acceptance document needs bounded measurement markers.");
     await writeFile(path, text.slice(0, start.index + marker.length) + "\n\n```json\n" + JSON.stringify(report, null, 2) + "\n```\n\n" + text.slice(end.index));

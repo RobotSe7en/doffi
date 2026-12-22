@@ -63,9 +63,9 @@ it("retains executable destinations for every mapped macOS 1:1 regression family
 
 it("keeps each desktop Office checklist link paired with its actual test file", () => {
   const root = resolve(import.meta.dirname, "../../..");
-  const checklist = readFileSync(resolve(root, "docs/v3-office-parity-checklist.md"), "utf8");
+  const checklist = readFileSync(resolve(root, "docs/archive/v3-office-parity-checklist.md"), "utf8");
   const lines = readFileSync(resolve(root, "tests/fidelity/macos-1to1/manifest.ts"), "utf8").split("\n");
-  const rows = [...checklist.matchAll(/^\| \[(MAC-[\w-]+)\]\(\.\.\/tests\/fidelity\/macos-1to1\/manifest\.ts#L(\d+)\) .*?\]\(\.\.\/(tests\/fidelity\/[^)]+\.test\.ts)\)(.*)$/gm)];
+  const rows = [...checklist.matchAll(/^\| \[(MAC-[\w-]+)\]\(\.\.\/\.\.\/tests\/fidelity\/macos-1to1\/manifest\.ts#L(\d+)\) .*?\]\(\.\.\/\.\.\/(tests\/fidelity\/[^)]+\.test\.ts)\)(.*)$/gm)];
   expect(rows.map(row => row[1])).toEqual(macosParityCases.map(entry => entry.id));
   for (const [index, row] of rows.entries()) {
     const entry = macosParityCases[index]!;
