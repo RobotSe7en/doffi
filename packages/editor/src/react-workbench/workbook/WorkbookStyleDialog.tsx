@@ -18,8 +18,8 @@ import type { WordWebFont } from "@doffi/render";
 import { OfficeDialog } from "../OfficeDialog.js";
 import { createWorkbenchId } from "../contracts.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
-import { readWorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
-import type { WorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
+import { readWorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
+import type { WorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
 export interface WorkbookStyleDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;

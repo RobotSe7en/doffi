@@ -5,9 +5,9 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWorkbookKernelSession, DEFAULT_DOCUMENT_READ_LIMITS, InMemoryWorkbookChunkStore } from "@doffi/core";
 import { projectWorkbookV3Preview } from "@doffi/core/internal";
 import type { WorkbookDrawingAnchor, WorkbookKernelSession } from "@doffi/core";
-import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx-v3/codec.js";
-import * as drawingPatch from "../../../packages/office/src/xlsx-v3/drawing-patch.js";
-import { patchWorkbookStructure } from "../../../packages/office/src/xlsx-v3/structural-patch.js";
+import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
+import * as drawingPatch from "../../../packages/office/src/xlsx/chunk-codec/drawing-patch.js";
+import { patchWorkbookStructure } from "../../../packages/office/src/xlsx/chunk-codec/structural-patch.js";
 const source = (name: string) => unzipSync(new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url))));
 async function open(bytes: Uint8Array) {
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "drawing-edits", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });

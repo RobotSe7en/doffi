@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError, workbookV3SheetMetadata } from "@doffi/core";
 import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookRange, WorkbookTable } from "@doffi/core";
-import { WorkbookV3CellAddress } from "../../workbook-v3/state.js";
+import { WorkbookV3CellAddress } from "../../editors/workbook/state.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
 import { parseRange, rangeText } from "./workbook-ranges.js";

@@ -11,11 +11,11 @@ import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { formatWordDatePicture, evaluateWordTableFormulaFromNode } from "../../../packages/render/src/word-table-formulas.js";
 import { applyWordFieldSwitches, evaluateIfOrCompare, evaluateSymbolField, formatNumericPicture, evaluateCitationField, evaluateBibliographyField, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField } from "../../../packages/render/src/word-fields-eval.js";
-import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction } from "../../../packages/render/src/word-v3/field-eval.js";
+import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction } from "../../../packages/render/src/word/field-eval.js";
 import * as render from "@doffi/render";
-import { WordV3Fields } from "../../../packages/editor/src/word-v3/fields.js";
-import { WordLayoutIndex } from "../../../packages/render/src/word-v3/layout-index.js";
-import { wordV3NodePage } from "../../../packages/render/src/word-v3/page-projection.js";
+import { WordV3Fields } from "../../../packages/editor/src/editors/word/fields.js";
+import { WordLayoutIndex } from "../../../packages/render/src/word/layout-index.js";
+import { wordV3NodePage } from "../../../packages/render/src/word/page-projection.js";
 import { createMacosWordBrowser } from "../macos-1to1/word-browser.js";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -135,7 +135,7 @@ describe("Word v3 measured field integration", () => {
 let harness: Awaited<ReturnType<typeof createMacosWordBrowser>>;
 beforeAll(async () => {
   harness = await createMacosWordBrowser();
-  const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/render/src/word-v3/page-dom.ts"), name: "FieldPages", formats: ["iife"] } } });
+  const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/render/src/word/page-dom.ts"), name: "FieldPages", formats: ["iife"] } } });
   const result = Array.isArray(built) ? built[0]! : built; if (!("output" in result)) throw new Error("Unexpected fields test watcher."); const bundle = result.output.find(item => item.type === "chunk"); if (!bundle || bundle.type !== "chunk") throw new Error("Missing fields browser bundle."); await harness.page.addScriptTag({ content: bundle.code });
 });
 afterAll(async () => { await harness?.close(); });
@@ -152,7 +152,7 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const store = await imported(fixture(paragraph("前文") + formulaTable(sliced ? 40 : 3) + section()), 2, sliced ? 16 : 128);
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "formula", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
         const views = editor.canvas.layout.chunkIds.map(id => session.getChunk(id)!), field = views.flatMap(v => v.records).find(r => r.field === "fields" && String((r.value as Record<string, unknown>).instruction).startsWith("="))!.value as unknown as WordMetadata["fields"][number];
@@ -203,13 +203,13 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "suffix-seq", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
       const index = new w.wordV3.WordLayoutIndex(session.getStyles().word) as WordLayoutIndex;
-      const pool = new w.wordV3.OffscreenMeasurePool(document.getElementById("host"), session, index, { fonts: w.wordV3Fonts, reuseUnchangedSuffix: true, onMeasured: (result: { chunkId: string; metrics: import("../../../packages/render/src/word-v3/layout-index.js").WordChunkMetrics }) => index.updateChunkMetrics(result.chunkId, result.metrics) }) as import("../../../packages/render/src/word-v3/measure-pool.js").OffscreenMeasurePool;
+      const pool = new w.wordV3.OffscreenMeasurePool(document.getElementById("host"), session, index, { fonts: w.wordV3Fonts, reuseUnchangedSuffix: true, onMeasured: (result: { chunkId: string; metrics: import("../../../packages/render/src/word/layout-index.js").WordChunkMetrics }) => index.updateChunkMetrics(result.chunkId, result.metrics) }) as import("../../../packages/render/src/word/measure-pool.js").OffscreenMeasurePool;
       try {
         await pool.measureAll(); const firstId = index.chunkIds[0]!, lastId = index.chunkIds[1]!, first = session.getChunk(firstId)!.blocks[0]!, field = session.getChunk(lastId)!.records.filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(field => /^\s*SEQ\b/.test(field.instruction))!;
         const ids = new Set(field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId]);
         const fieldText = (): string => {
-          const text = (node: import("../../../packages/render/src/word-v3/chunk-dom.js").WordDomData): string => node.children.map(child => typeof child === "string" ? child : text(child)).join("");
-          const find = (node: import("../../../packages/render/src/word-v3/chunk-dom.js").WordDomData): string | undefined => { if (ids.has(node.attrs["data-node-id"] ?? "")) return text(node); for (const child of node.children) if (typeof child !== "string") { const found = find(child); if (found !== undefined) return found; } return undefined; };
+          const text = (node: import("../../../packages/render/src/word/chunk-dom.js").WordDomData): string => node.children.map(child => typeof child === "string" ? child : text(child)).join("");
+          const find = (node: import("../../../packages/render/src/word/chunk-dom.js").WordDomData): string | undefined => { if (ids.has(node.attrs["data-node-id"] ?? "")) return text(node); for (const child of node.children) if (typeof child !== "string") { const found = find(child); if (found !== undefined) return found; } return undefined; };
           return pool.get(lastId)!.fragments.map(fragment => find(fragment.data)).find(value => value !== undefined) ?? "";
         };
         const before = fieldText(), indexedStart = index.descriptor(lastId).seqStart!.Figure; w.__wordV3DigestCalls = 0;
@@ -233,7 +233,7 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const store = await imported(writeOpcZip(parts), 2);
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "headers", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll();
         const headerStory = session.getStyles().word.metadata.word!.stories.find(story => story.kind === "header")!, descriptors = session.getStyles().word.chunks.filter(chunk => chunk.storyIds.includes(headerStory.storyId));
@@ -251,7 +251,7 @@ describe("Word v3 fields on the shared browser canvas", () => {
           return owner ? [{ ownerId, spans: [...owner.querySelectorAll<HTMLElement>("[data-word-source-node]")].map(span => [span.dataset.wordSourceNode ?? "", span.dataset.wordFrom ?? "", span.dataset.wordTo ?? ""]) }] : [];
         });
         const rows: { page: number; section: number; sectionCount: number; header: string; footer: string; multiRun: string[]; identitiesBefore: ReturnType<typeof sourceIdentities>; identitiesAfter: ReturnType<typeof sourceIdentities>; paintedIdentities: ReturnType<typeof sourceIdentities>; emptyRunSourceSpans: number[] }[] = [];
-        const painter = new w.FieldPages.WordPagePainter(session, editor.canvas.layout, editor.canvas.measurePool) as import("../../../packages/render/src/word-v3/page-dom.js").WordPagePainter;
+        const painter = new w.FieldPages.WordPagePainter(session, editor.canvas.layout, editor.canvas.measurePool) as import("../../../packages/render/src/word/page-dom.js").WordPagePainter;
         for (let page = 0; page < editor.canvas.layout.pageCount(); page++) {
           const band = editor.canvas.layout.page(page), raw = originalStory(), identitiesBefore = sourceIdentities(raw);
           painter.fields(raw, band);
@@ -271,8 +271,8 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const store = await imported(fixture(paragraphs + section()), 2);
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), reads: string[] = [], originalRead = store.readChunk.bind(store); store.readChunk = async (id: string) => { reads.push(id); return originalRead(id); };
-      const session = w.wordV3.createWordKernelSession({ actorId: "cold-fields", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open(); const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }) as import("../../../packages/render/src/word-v3/virtualized-canvas.js").VirtualizedWordCanvas;
-      try { await canvas.ready; const target = session.getStyles().word.bookmarkTargets!.ColdMark!, field = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(f => f.instruction.trim().startsWith("PAGEREF"))!; const coldBefore = !session.getChunk(target.chunkId); for (const id of canvas.layout.chunkIds) { const descriptor = canvas.layout.descriptor(id), pitch = canvas.layout.pitchForChunk(id); canvas.layout.updateChunkMetrics(id, { estimated: false, heightPx: pitch * descriptor.topNodeIds.length, pageCount: descriptor.topNodeIds.length, blocks: descriptor.topNodeIds.map((blockId, index) => ({ blockId, relTopPx: index * pitch, heightPx: 20, startPage: index, endPage: index, splitOffsets: [] })) }); } const band = canvas.layout.page(0), painter = new w.FieldPages.WordPagePainter(session, canvas.layout, canvas.measurePool) as import("../../../packages/render/src/word-v3/page-dom.js").WordPagePainter, painted = await painter.page(document, band), before = reads.length; w.__wordV3DigestCalls = 0; painter.fields(painted.element, band); const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId], text = ids.map(id => painted.element.querySelector('[data-node-id="' + CSS.escape(id) + '"]')?.textContent ?? "").join(""); const result = { coldBefore, coldAfter: !session.getChunk(target.chunkId), reads: reads.slice(before), text, expected: String(w.wordV3.wordV3NodePage(canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId) + 1), digest: w.__wordV3DigestCalls }; painted.dispose(); painter.dispose(); return result; } finally { canvas.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
+      const session = w.wordV3.createWordKernelSession({ actorId: "cold-fields", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open(); const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }) as import("../../../packages/render/src/word/virtualized-canvas.js").VirtualizedWordCanvas;
+      try { await canvas.ready; const target = session.getStyles().word.bookmarkTargets!.ColdMark!, field = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(f => f.instruction.trim().startsWith("PAGEREF"))!; const coldBefore = !session.getChunk(target.chunkId); for (const id of canvas.layout.chunkIds) { const descriptor = canvas.layout.descriptor(id), pitch = canvas.layout.pitchForChunk(id); canvas.layout.updateChunkMetrics(id, { estimated: false, heightPx: pitch * descriptor.topNodeIds.length, pageCount: descriptor.topNodeIds.length, blocks: descriptor.topNodeIds.map((blockId, index) => ({ blockId, relTopPx: index * pitch, heightPx: 20, startPage: index, endPage: index, splitOffsets: [] })) }); } const band = canvas.layout.page(0), painter = new w.FieldPages.WordPagePainter(session, canvas.layout, canvas.measurePool) as import("../../../packages/render/src/word/page-dom.js").WordPagePainter, painted = await painter.page(document, band), before = reads.length; w.__wordV3DigestCalls = 0; painter.fields(painted.element, band); const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId], text = ids.map(id => painted.element.querySelector('[data-node-id="' + CSS.escape(id) + '"]')?.textContent ?? "").join(""); const result = { coldBefore, coldAfter: !session.getChunk(target.chunkId), reads: reads.slice(before), text, expected: String(w.wordV3.wordV3NodePage(canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId) + 1), digest: w.__wordV3DigestCalls }; painted.dispose(); painter.dispose(); return result; } finally { canvas.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
     }, await wordStoreData(store));
     expect(result.coldBefore).toBe(true); expect(result.coldAfter).toBe(true); expect(result.reads).toEqual([]); expect(result.text).toBe("60"); expect(result.text).toBe(result.expected); expect(result.digest).toBe(0);
   });
@@ -302,7 +302,7 @@ it("refreshes TOF/INDEX/TOA/BIBLIOGRAPHY through isolated measured candidates, o
   const store = await imported(directoryFixture(), 2);
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "directories", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
     try {
       await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
       const definitions = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]), ids = definitions.filter(field => /^(?:TOC|INDEX|TOA|BIBLIOGRAPHY)\b/.test(field.instruction.trim())).map(field => field.nodeId);

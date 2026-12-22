@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, decodeWorkbookTile, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, decodeWorkbookTile, encodeWorkbookTile, adjustWorkbookDecimalCode, workbookFillSeedCount } from "../../../packages/core/src/workbook/columnar/index.js";
 import { SourceStyleResolver } from "../../../packages/core/src/document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../../../packages/core/src/document/validation.js";
-import type { WorkbookSharedData, WorkbookKernelSession } from "../../../packages/core/src/workbook-v3/index.js";
+import type { WorkbookSharedData, WorkbookKernelSession } from "../../../packages/core/src/workbook/columnar/index.js";
 import { decodeOpLogFrame, encodeOpLogFrame } from "../../../packages/core/src/chunk-package/codec.js";
 import { decodeSyncFrame, encodeSyncFrame } from "../../../packages/core/src/chunk-package/sync-codec.js";
 const range = (row: number, column: number, endRow = row, endColumn = column) => ({ sheetId: "s", from: { row, column }, to: { row: endRow, column: endColumn } });

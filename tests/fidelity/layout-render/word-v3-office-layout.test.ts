@@ -15,7 +15,7 @@ import { wordStoreData } from "../shared/word-browser-harness.mjs";
 let harness: Awaited<ReturnType<typeof createWordV3EditorBrowser>>;
 beforeAll(async () => {
   harness = await createWordV3EditorBrowser();
-  const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/editor/src/word-v3/dom.ts"), name: "Reconcile", formats: ["iife"] } } });
+  const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/editor/src/editors/word/dom.ts"), name: "Reconcile", formats: ["iife"] } } });
   const result = Array.isArray(built) ? built[0]! : built; if (!("output" in result)) throw new Error("Unexpected reconciliation watcher."); const bundle = result.output.find(item => item.type === "chunk"); if (!bundle || bundle.type !== "chunk") throw new Error("Missing reconciliation bundle."); await harness.page.addScriptTag({ content: bundle.code });
 }, 120000);
 afterAll(async () => { await harness?.close(); });
@@ -39,7 +39,7 @@ async function inspect(bytes: Uint8Array, tableRowsPerChunk = 128, tight = false
     const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
     const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) });
     await editor.ready; await editor.canvas.measureAll(); await editor.idle();
-    const canvas = editor.canvas as import("../../../packages/render/src/word-v3/virtualized-canvas.js").VirtualizedWordCanvas, stage = canvas.stage;
+    const canvas = editor.canvas as import("../../../packages/render/src/word/virtualized-canvas.js").VirtualizedWordCanvas, stage = canvas.stage;
     const snapshot = () => [...stage.querySelectorAll<HTMLElement>(".word-v3-fragment")].map(node => {
       const page = node.closest<HTMLElement>(".word-v3-page")!.getBoundingClientRect(), rect = node.getBoundingClientRect();
       return [node.closest<HTMLElement>(".word-v3-page")!.dataset.wordPageIndex, node.dataset.wordBlockId, node.dataset.wordLayer, Math.round((rect.left - page.left) * 64) / 64, Math.round((rect.top - page.top) * 64) / 64, Math.round(rect.width * 64) / 64, node.textContent];

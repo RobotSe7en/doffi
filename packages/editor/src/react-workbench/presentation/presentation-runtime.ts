@@ -1,13 +1,13 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationObject, PresentationTextFormat } from "@doffi/core";
 import type { RefObject } from "react";
-import { mountPresentationEditor } from "../../presentation-v3/index.js";
+import { mountPresentationEditor } from "../../editors/presentation/index.js";
 import type {
   PresentationEditorController,
   PresentationV3EditorState,
-} from "../../presentation-v3/index.js";
-import { presentationV3TableCells } from "../../presentation-v3/state.js";
-import type { PresentationV3TableCellRef } from "../../presentation-v3/state.js";
+} from "../../editors/presentation/index.js";
+import { presentationV3TableCells } from "../../editors/presentation/state.js";
+import type { PresentationV3TableCellRef } from "../../editors/presentation/state.js";
 import type {
   PresentationWorkbenchProps,
   PresentationV3WorkbenchInstance,

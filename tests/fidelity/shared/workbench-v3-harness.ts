@@ -54,7 +54,7 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
           response.end(await readFile(resolve(directory, "dist", path.slice(1))));
           return;
         }
-        if (path === "/workbook-worker.js") { response.setHeader("Content-Type", "text/javascript"); response.end(await readFile(resolve(workbenchRepository, "packages/core/dist/workbook-v3/workbook-worker.js"))); return; }
+        if (path === "/workbook-worker.js") { response.setHeader("Content-Type", "text/javascript"); response.end(await readFile(resolve(workbenchRepository, "packages/core/dist/workbook/columnar/workbook-worker.js"))); return; }
         if (/^\/fonts\/[\w.-]+\.(woff2?|ttf|otf)$/.test(path)) { response.setHeader("Content-Type", "font/" + extname(path).slice(1)); response.end(await readFile(resolve(workbenchRepository, "apps/playground/src/assets/word-fonts", path.slice(7)))); return; }
         response.setHeader("Content-Type", "text/html; charset=utf-8"); response.end('<!doctype html><meta charset="utf-8"><body style="margin:0"><div id="host" style="width:100%;height:100vh"></div><script type="module" src="/runtime.js"></script>');
       })().catch(error => { response.statusCode = 500; response.end(String(error)); });

@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
-import { desktopWordStatistics, wordStatistics } from "../../../packages/editor/src/word-v3/statistics.js";
-import { WordV3Find } from "../../../packages/editor/src/word-v3/find.js";
+import { desktopWordStatistics, wordStatistics } from "../../../packages/editor/src/editors/word/statistics.js";
+import { WordV3Find } from "../../../packages/editor/src/editors/word/find.js";
 
 it("MAC-WORD-FIND retains the original wildcard and special-character matches, exact replacement and one-step Undo through the current Kernel", async () => {
   const text = "Order #102\tStatus: OK  Order #205\tStatus: DONE", { session } = await dailyWord('<p data-node-id="p0">' + text + '</p>');

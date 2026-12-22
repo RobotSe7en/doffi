@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createPresentationKernelSession } from "@doffi/core";
-import { PresentationV3SceneBuilder } from "../../../packages/render/src/presentation-v3/scene.js";
+import { PresentationV3SceneBuilder } from "../../../packages/render/src/presentation/stage/scene.js";
 import { presentationV3Fixture } from "../shared/presentation-v3-harness.mjs";
 it("projects one independent slide with shared inherited shapes and current CRDT geometry", async () => {
   const { store } = await presentationV3Fixture(3), session = createPresentationKernelSession({ actorId: "scene", store, clientOptions: { inlineFallback: true } }); await session.open();

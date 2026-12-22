@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { describeWorkbookNativeIcon, selectWorkbookNativeIcon, workbookNativeBarGeometry, workbookNativeIconCount } from "../../../packages/render/src/workbook-v3/native-visual-rules.js";
-import type { WorkbookCanvasNativeIconSet, WorkbookCanvasNativeVisualRule } from "../../../packages/render/src/workbook-v3/native-visual-rules.js";
-import { WorkbookCanvasCellPainter } from "../../../packages/render/src/workbook-v3/cell-painter.js";
+import { describeWorkbookNativeIcon, selectWorkbookNativeIcon, workbookNativeBarGeometry, workbookNativeIconCount } from "../../../packages/render/src/workbook/canvas/native-visual-rules.js";
+import type { WorkbookCanvasNativeIconSet, WorkbookCanvasNativeVisualRule } from "../../../packages/render/src/workbook/canvas/native-visual-rules.js";
+import { WorkbookCanvasCellPainter } from "../../../packages/render/src/workbook/canvas/cell-painter.js";
 
 const base = { ruleId: "native", sheetId: "s1", ranges: [], origin: { row: 0, column: 0 }, priority: 1, showValue: true, stopIfTrue: false, dialect: "legacy" as const };
 const bar: Extract<WorkbookCanvasNativeVisualRule, { kind: "dataBar" }> = { ...base, kind: "dataBar", minimum: 0, maximum: 100, minLength: 10, maxLength: 90, fillClass: "positive", gradient: true, border: false, direction: "context", axisPosition: "none", negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true };

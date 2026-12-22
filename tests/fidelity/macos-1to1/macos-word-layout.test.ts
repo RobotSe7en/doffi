@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
-import { createWordKernelSession } from "../../../packages/core/src/word-v3/word-session.js";
+import { createWordKernelSession } from "../../../packages/core/src/word/word-session.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { createMacosWordBrowser } from "./word-browser.js";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";

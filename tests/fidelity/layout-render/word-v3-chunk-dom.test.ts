@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@doffi/core/internal";
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
-import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord, WordLanguageProjectionCache } from "../../../packages/render/src/word-v3/chunk-dom.js";
+import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord, WordLanguageProjectionCache } from "../../../packages/render/src/word/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../../../packages/render/src/word-font-probe.js";
-import { wordV3FieldsFromRecords } from "../../../packages/render/src/word-v3/field-records.js";
-import { WordTaskScheduler } from "../../../packages/render/src/word-v3/task-scheduler.js";
+import { wordV3FieldsFromRecords } from "../../../packages/render/src/word/field-records.js";
+import { WordTaskScheduler } from "../../../packages/render/src/word/task-scheduler.js";
 const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
 describe("chunk-local Word bridge", () => {
   it("reuses immutable language projections without serializing text and rejects changed styling/order", () => {

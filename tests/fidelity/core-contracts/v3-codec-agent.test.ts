@@ -4,10 +4,10 @@ import { readFile } from "node:fs/promises";
 import { decodeChunkManifest, decodeOpLogFrame, decodeSyncFrame, DocumentError, createDocumentKernel, createWordKernelSession, createPresentationKernelSession, decodeChunkSnapshot, encodeOpLogFrame } from "@doffi/core";
 import type { OpEnvelope } from "@doffi/core";
 import * as digest from "../../../packages/core/dist/document/assets.js";
-import { detectOfficeKind, exportChunkedPackageToOffice, importOfficeToChunkedPackage } from "../../../packages/node/src/v3/codec.js";
-import { readDocumentOutline, readSemanticChunk, buildOpsFromAgentPatch } from "../../../packages/node/src/v3/agent-bridge.js";
-import type { SemanticNode } from "../../../packages/node/src/v3/agent-bridge.js";
-import { emptyChunkPackage, readChunkedPackageEnvelope, writeChunkedPackageEnvelope } from "../../../packages/node/src/v3/package-io.js";
+import { detectOfficeKind, exportChunkedPackageToOffice, importOfficeToChunkedPackage } from "../../../packages/node/src/chunked/codec.js";
+import { readDocumentOutline, readSemanticChunk, buildOpsFromAgentPatch } from "../../../packages/node/src/chunked/agent-bridge.js";
+import type { SemanticNode } from "../../../packages/node/src/chunked/agent-bridge.js";
+import { emptyChunkPackage, readChunkedPackageEnvelope, writeChunkedPackageEnvelope } from "../../../packages/node/src/chunked/package-io.js";
 import { nativeStore, appendOps } from "../shared/v3-fixtures.js";
 function flatten(nodes: readonly SemanticNode[]): SemanticNode[] { return nodes.flatMap(node => [node, ...flatten(node.children)]); }
 describe("Node v3 codecs and Agent bridge", () => {

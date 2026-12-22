@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { loadWordV3DefaultTemplate, saveWordV3DefaultTemplate, resetWordV3DefaultTemplate, WORD_V3_DEFAULT_TEMPLATE_KEY } from "../../../packages/editor/src/word-v3/default-template.js";
+import { loadWordV3DefaultTemplate, saveWordV3DefaultTemplate, resetWordV3DefaultTemplate, WORD_V3_DEFAULT_TEMPLATE_KEY } from "../../../packages/editor/src/editors/word/default-template.js";
 import { macosWordDocx, wordParagraph, wordRun } from "../macos-1to1/word-showcase-fixture.js";
 import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workbench-v3-harness.js";
 

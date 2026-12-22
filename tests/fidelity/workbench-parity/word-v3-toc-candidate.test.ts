@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { WordChunkView, WordSourceElement } from "@doffi/core";
-import { projectWordTocCandidate } from "../../../packages/editor/src/word-v3/fields.js";
+import { projectWordTocCandidate } from "../../../packages/editor/src/editors/word/fields.js";
 it("projects a 662-line TOC candidate without mutating source, ItemIds or unrelated nodes", () => {
   const field: WordSourceElement = { kind: "element", tagName: "span", attributes: { "data-node-id": "toc", "data-word-field": "simple" }, children: [{ kind: "text", text: "cached" }] };
   const paragraph = { nodeId: "p", kind: "paragraph", tagName: "p", attributes: { "data-node-id": "p" }, properties: {}, children: [], text: "\ufffc", runs: [{ from: 0, to: 1, text: "\ufffc", path: [], marks: {}, embed: { itemId: { actor: "source", seq: 1 }, kind: "field" as const, source: field, path: [] } }] };

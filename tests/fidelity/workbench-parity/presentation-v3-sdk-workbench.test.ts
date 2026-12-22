@@ -1,5 +1,5 @@
 import { checkMacOfficeChrome } from "../macos-1to1/workbench-chrome.js";
-import { presentationV3ReadTextFormat } from "../../../packages/editor/src/presentation-v3/state.js";
+import { presentationV3ReadTextFormat } from "../../../packages/editor/src/editors/presentation/state.js";
 import { readFile } from "node:fs/promises";
 import { readDocumentZip, writeDocumentZip } from "../../../packages/office/src/document-zip.js";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";

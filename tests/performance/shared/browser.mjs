@@ -19,14 +19,14 @@ export async function serve(outDir) {
         enforce: "pre",
         transform(code, id) {
           // React owns the thumbnail strip outside PresentationEditorController.
-          if (id.endsWith("/presentation-v3/thumbnail-strip.js")) {
+          if (id.endsWith("/presentation/stage/thumbnail-strip.js")) {
             const ready = "this.ready = this.refresh();";
             if (!code.includes(ready)) throw Error("Missing thumbnail strip probe");
             return code.replace(ready, ready + " globalThis.daily.strip=this;");
           }
           // The virtual canvas measures one more chunk every 40 ms. Attribute
           // those scheduled requests separately from foreground gestures.
-          if (id.endsWith("/word-v3/virtualized-canvas.js")) {
+          if (id.endsWith("/word/virtualized-canvas.js")) {
             const sweep = 'void pool.request(id, "background")';
             if (!code.includes(sweep)) throw Error("Missing Word background pagination probe");
             return code.replace(sweep, "globalThis.daily?.probe.background(id); " + sweep);
@@ -46,7 +46,7 @@ export async function serve(outDir) {
             );
         },
         configurePreviewServer(server) {
-          const worker = readFileSync("packages/core/dist/workbook-v3/workbook-worker.js");
+          const worker = readFileSync("packages/core/dist/workbook/columnar/workbook-worker.js");
           server.middlewares.use((req, res, next) => {
             if (req.url !== "/fixture" && req.url !== "/workbook-worker.js") return next();
             res.setHeader("Cache-Control", "no-store");

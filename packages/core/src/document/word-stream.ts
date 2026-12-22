@@ -16,7 +16,7 @@ import { validateManifest } from "./manifest.js";
 import { validatePackage } from "./package.js";
 import { checkLimit, invalid } from "./validation.js";
 import { WordMetadataSchema, WordNativeContentSchema, type WordMetadata } from "../contracts/word.js";
-import type { WordRecord } from "../word-v3/types.js";
+import type { WordRecord } from "../word/types.js";
 import { validateTableRecords, validateWord } from "./word.js";
 import { validateAnnotations } from "./annotations.js";
 

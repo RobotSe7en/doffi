@@ -23,8 +23,8 @@ export {
   importXlsxInWorker,
   exportXlsxInWorker,
   startXlsxCodecWorker,
-} from "./xlsx-v3/index.js";
-export type { XlsxChunkExportOptions, XlsxChunkImportOptions, XlsxChunkImportResult } from "./xlsx-v3/index.js";
+} from "./xlsx/chunk-codec/index.js";
+export type { XlsxChunkExportOptions, XlsxChunkImportOptions, XlsxChunkImportResult } from "./xlsx/chunk-codec/index.js";
 export { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "./pptx-chunk-codec.js";
 export type { PptxChunkImportResult } from "./pptx-chunk-codec.js";
 export { startDocxCodecWorker, importDocxInWorker, exportDocxInWorker } from "./docx-worker.js";

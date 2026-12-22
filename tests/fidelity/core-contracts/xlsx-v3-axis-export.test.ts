@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage, readDocumentZip, writeDocumentZip } from "@doffi/office";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/index.js";
 
 const part = "xl/worksheets/sheet1.xml", options = { documentId: "workbook-v3" };
 const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ".split("").concat(["AA", "AB", "AC", "AD", "AE", "AF"]);

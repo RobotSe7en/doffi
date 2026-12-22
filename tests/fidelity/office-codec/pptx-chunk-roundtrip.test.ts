@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { InMemoryChunkStore, readSlideTransition } from "@doffi/core";
 import { openDocument } from "@doffi/core/internal";
-import { createPresentationKernelSession } from "../../../packages/core/src/presentation-v3/index.js";
+import { createPresentationKernelSession } from "../../../packages/core/src/presentation/index.js";
 import { importPptx } from "../../../packages/office/src/pptx-import.js";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "../../../packages/office/src/pptx-chunk-codec.js";
 const directory = new URL("../../../examples/pptx/", import.meta.url);
@@ -58,7 +58,7 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["animation", "theme-defaults", "transition"]);
 });
 it("roundtrips embedded audio as a poster plus CAS playback relationship", async () => {
-    const { createPresentationSource } = await import("@doffi/core/internal"), { createPresentationChunkPlan, encodeChunkSnapshot } = await import("../../../packages/core/src/presentation-v3/index.js").then(async (m) => ({ ...m, ...(await import("../../../packages/core/src/chunk-package/codec.js")) }));
+    const { createPresentationSource } = await import("@doffi/core/internal"), { createPresentationChunkPlan, encodeChunkSnapshot } = await import("../../../packages/core/src/presentation/index.js").then(async (m) => ({ ...m, ...(await import("../../../packages/core/src/chunk-package/codec.js")) }));
     const source = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "pptx-v3" }), { kind: "presentation" })), target = new InMemoryChunkStore(source.manifest);
     await target.writeStyles(source.styles.tokens, source.styles.themeCss);
     for (const snap of source.snapshots)

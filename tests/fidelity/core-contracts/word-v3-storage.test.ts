@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { tinyPng } from "../shared/tiny-png.js";
-import { createWordDocumentSource } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word/create-document.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { decodeText, encode } from "../../../packages/core/src/document/package.js";
 import { decodeChunkManifest, decodeChunkSnapshot, encodeChunkSnapshot, encodeStyleTokens } from "../../../packages/core/src/chunk-package/codec.js";
@@ -9,7 +9,7 @@ import { InMemoryChunkStore, InMemorySyncRelay } from "../../../packages/core/sr
 import {
   createWordChunkPlan, createWordKernelSession, createWordNodeChunkIndex, materializeWordNodeChunks, readWordStyles,
   setWordStyles, validateWordNodeChunkIndex, wordChunkNodeBucket, wordNodeChunk, type WordKernelSession,
-} from "../../../packages/core/src/word-v3/index.js";
+} from "../../../packages/core/src/word/index.js";
 
 function plan(html = '<p data-node-id="p0">first</p><p data-node-id="p1">second</p>') {
   const files = new Map(createWordDocumentSource({ documentId: "word-checkpoints" }));

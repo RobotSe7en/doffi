@@ -1,7 +1,7 @@
 import {useEffect, useState} from "react";
 import type {ReactElement} from "react";
 import type {WorkbookV3CommentEdit,WorkbookV3CommentThread} from "@doffi/core";
-import {WorkbookV3CellAddress} from "../../workbook-v3/state.js";
+import {WorkbookV3CellAddress} from "../../editors/workbook/state.js";
 import type {WorkbookController} from "./workbook-controller.js";
 
 type Thread=WorkbookV3CommentThread;

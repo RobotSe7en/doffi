@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { projectWordRevisionView } from "../../../packages/core/src/word-v3/index.js";
+import { projectWordRevisionView } from "../../../packages/core/src/word/index.js";
 import {wordStoreData} from "../shared/word-browser-harness.mjs";
 import {createWordV3EditorBrowser} from "../../performance/stress/word-editor-benchmark.mjs";
 import {dailyWord} from "../shared/word-v3-parity-fixture.js";

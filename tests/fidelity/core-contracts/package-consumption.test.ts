@@ -94,10 +94,10 @@ test("all five tarballs carry canonical licenses and exclude retired files and p
       expect(readFileSync(join(consumer, "node_modules/@doffi", name, notice), "utf8")).toBe(readFileSync(join(repository, notice), "utf8"));
     }
     expect(entries.some(path => /(?:^|\/)(?:\.cache|fonts\/local)(?:\/|$)/.test(path))).toBe(false);
-    for (const prefix of retired[name]!) expect(entries.filter(path => path.startsWith(prefix))).toEqual([]);
+    for (const prefix of [...retired[name]!, "dist/word-v3/", "dist/workbook-v3/", "dist/presentation-v3/", "dist/xlsx-v3/", "dist/pptx-v3/", "dist/v3/"]) expect(entries.filter(path => path.startsWith(prefix))).toEqual([]);
     for (const entry of entries) {
       const emitted = /^dist\/(.+)\.(?:js|d\.ts)(?:\.map)?$/.exec(entry);
-      const generated = name === "core" ? ["worker/kernel-worker", "workbook-v3/workbook-worker"] : name === "render" ? ["browser-script", "kernel-worker", "workbook-worker"] : [];
+      const generated = name === "core" ? ["worker/kernel-worker", "workbook/columnar/workbook-worker"] : name === "render" ? ["browser-script", "kernel-worker", "workbook-worker"] : [];
       if (!emitted || generated.includes(emitted[1]!)) continue;
       const base = join(repository, "packages", name, "src", emitted[1]!);
       expect(existsSync(base + ".ts") || existsSync(base + ".tsx"), "Retired output in tarball: " + name + "/" + entry).toBe(true);

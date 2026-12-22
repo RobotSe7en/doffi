@@ -3,8 +3,8 @@ import { expect, it } from "vitest";
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import type { WorkbookKernelSession, WorkbookSheet } from "@doffi/core";
-import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx-v3/codec.js";
-import { patchWorkbookStyles } from "../../../packages/office/src/xlsx-v3/styles-patch.js";
+import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
+import { patchWorkbookStyles } from "../../../packages/office/src/xlsx/chunk-codec/styles-patch.js";
 import { xml, elements, child, S, attr } from "../../../packages/office/src/ooxml/xml.js";
 const source = (name: string) => new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url)));
 async function open(bytes: Uint8Array) { const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "daily-native", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); await importXlsxToChunkedPackage(bytes, store, { documentId: "daily-native" }); const session = createWorkbookKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } }); await session.open(); return { store, session }; }

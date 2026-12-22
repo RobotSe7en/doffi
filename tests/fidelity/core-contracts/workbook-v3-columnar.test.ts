@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, CellValueType, BitSet, FenwickTree, createColumnarTile, encodeWorkbookTile, decodeWorkbookTile, WorkbookFormulaBridge, InMemoryWorkbookChunkStore, createWorkbookKernelSession } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, CellValueType, BitSet, FenwickTree, createColumnarTile, encodeWorkbookTile, decodeWorkbookTile, WorkbookFormulaBridge, InMemoryWorkbookChunkStore, createWorkbookKernelSession } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook/columnar/index.js";
 import { InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
 import * as assets from "../../../packages/core/src/document/assets.js";
 const shared = (count = 600): WorkbookSharedData => ({ sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: count, columnCount: 20, tileIds: ["s1.t0.0", "s1.t1.0", "s1.t2.0"] }], strings: [""], styles: [null], dateSystem: "1900" });

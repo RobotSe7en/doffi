@@ -5,7 +5,7 @@ import type { KernelValue, OpEnvelope } from "../../../packages/core/src/kernel/
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
     type WorkbookSharedData,
-} from "../../../packages/core/src/workbook-v3/index.js";
+} from "../../../packages/core/src/workbook/columnar/index.js";
 
 const range = (row: number, column: number) => ({ sheetId: "s", from: { row: 0, column: 0 }, to: { row, column } });
 const sheet = (rowCount: number, columnCount: number) => ({ sheetId: "s", name: "Source", rowCount, columnCount, tileIds: [] });
@@ -201,7 +201,7 @@ it("preserves #REF! after delete and reinsert with zero net movement, including 
 });
 
 it.each(["sort", "axis"])("keeps historical %s preimages across confirmed Node compaction", async kind => {
-    const { compactChunkSnapshot } = await import("../../../packages/node/src/v3/compaction.js");
+    const { compactChunkSnapshot } = await import("../../../packages/node/src/chunked/compaction.js");
     const engine = source(257, 2, { sheets: [sheet(257, 2), { ...sheet(2, 2), sheetId: "other", name: "Other" }] });
     engine.setCell("other", 0, 0, { value: 1 });
     engine.setCell("s", 0, 0, { value: 1 });

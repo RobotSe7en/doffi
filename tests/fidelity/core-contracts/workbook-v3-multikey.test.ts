@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
-import { ColumnarWorkbookStore } from "../../../packages/core/src/workbook-v3/columnar-store.js";
-import { RangeTask, rowPermutation, scanTiles } from "../../../packages/core/src/workbook-v3/range-task.js";
+import { ColumnarWorkbookStore } from "../../../packages/core/src/workbook/columnar/columnar-store.js";
+import { RangeTask, rowPermutation, scanTiles } from "../../../packages/core/src/workbook/columnar/range-task.js";
 
 function sheet(rows: number) {
     const store = new ColumnarWorkbookStore({

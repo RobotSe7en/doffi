@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, createWorkbookSessionWorkerServer,
     encodeWorkbookTile, InMemoryWorkbookChunkStore, WorkbookFormulaBridge,
-} from "../../../packages/core/src/workbook-v3/index.js";
+} from "../../../packages/core/src/workbook/columnar/index.js";
 import type { KernelMessageEndpoint } from "../../../packages/core/src/worker/protocol.js";
 
 async function source() {

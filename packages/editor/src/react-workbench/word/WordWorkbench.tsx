@@ -1,5 +1,5 @@
 import { wordNodeChunk } from "@doffi/core";
-import { desktopWordStatistics } from "../../word-v3/statistics.js";
+import { desktopWordStatistics } from "../../editors/word/statistics.js";
 import { WordChartDialog } from "./WordChartDialog.js";
 import { WordEquationDialog } from "./WordEquationDialog.js";
 import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
@@ -17,11 +17,11 @@ import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import type { WordChunkView } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
-import { WordV3DrawingInteraction } from "../../word-v3/drawing-interaction.js";
-import { mountWordEditor } from "../../word-v3/editor.js";
-import type { WordEditorController } from "../../word-v3/editor.js";
-import { wordV3TableCells, wordV3TableContext } from "../../word-v3/state.js";
-import type { WordV3EditorState } from "../../word-v3/state.js";
+import { WordV3DrawingInteraction } from "../../editors/word/drawing-interaction.js";
+import { mountWordEditor } from "../../editors/word/editor.js";
+import type { WordEditorController } from "../../editors/word/editor.js";
+import { wordV3TableCells, wordV3TableContext } from "../../editors/word/state.js";
+import type { WordV3EditorState } from "../../editors/word/state.js";
 import { createWorkbenchCommandRegistry } from "../command-registry.js";
 import type {
   WorkbenchCommandRegistry,

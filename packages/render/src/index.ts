@@ -63,7 +63,7 @@ export {
   previewWordEquation,
   renderWordChart,
   wordNumberingLabels,
-} from "./word-v3/index.js";
+} from "./word/index.js";
 export type {
   WordBlockMetrics,
   WordChunkMetrics,
@@ -84,7 +84,7 @@ export type {
   ParsedXeEntry,
   ParsedTaEntry,
   WordV3FieldContext,
-} from "./word-v3/index.js";
+} from "./word/index.js";
 export {
   CanvasWorkbookSurface,
   mountCanvasWorkbookSurface,
@@ -99,7 +99,7 @@ export {
   workbookNativeBarGeometry,
   paintWorkbookNativeIcon,
   paintWorkbookNativeVisual,
-} from "./workbook-v3/index.js";
+} from "./workbook/canvas/index.js";
 export type {
   CanvasWorkbookSurfaceOptions,
   WorkbookCanvasSelection,
@@ -116,7 +116,7 @@ export type {
   WorkbookCanvasVisualRulesResponse,
   WorkbookNativeIconDrawing,
   WorkbookNativeBarGeometry,
-} from "./workbook-v3/index.js";
+} from "./workbook/canvas/index.js";
 export {
   PresentationV3Stage,
   mountPresentationV3Stage,
@@ -134,7 +134,7 @@ export {
   renderPresentationV3TextContent,
   isPresentationV3GeneratedNode,
   presentationV3FieldSourceText,
-} from "./presentation-v3/index.js";
+} from "./presentation/stage/index.js";
 export type {
   PresentationV3StageOptions,
   PresentationMediaSchedulerOptions,
@@ -146,4 +146,4 @@ export type {
   PresentationV3ChartThumbnailPlan,
   PresentationV3PrintOptions,
   PresentationV3PrintDocument,
-} from "./presentation-v3/index.js";
+} from "./presentation/stage/index.js";

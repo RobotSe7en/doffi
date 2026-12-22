@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { presentationV3TableCells } from "../../presentation-v3/state.js";
+import { presentationV3TableCells } from "../../editors/presentation/state.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 
 interface Match {

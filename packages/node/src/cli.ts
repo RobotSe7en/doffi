@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { runV3Command, V3_CLI_HELP } from "./v3/cli.js";
+import { runV3Command, V3_CLI_HELP } from "./chunked/cli.js";
 const args = process.argv.slice(2);
 if (!args.length || args.includes("--help")) process.stdout.write(V3_CLI_HELP);
 else {

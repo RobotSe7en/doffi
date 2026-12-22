@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
-import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
-import { WordV3Commands } from "../../../packages/editor/src/word-v3/commands.js";
+import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
+import { WordV3Commands } from "../../../packages/editor/src/editors/word/commands.js";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 async function setup(count = 501) {
   const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "selection" }));

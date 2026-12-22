@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { assembleWorkbookForRender } from "../../../packages/node/src/v3/assembly.js";
-import { renderToPdfPng } from "../../../packages/node/src/v3/render-pdf-png.js";
+import { assembleWorkbookForRender } from "../../../packages/node/src/chunked/assembly.js";
+import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 const fixtures = [["xlsx", "xlsx/08-images-shapes.xlsx"], ["pptx", "pptx/07-images.pptx"]] as const;
 it.each(fixtures)("rejects oversized %s media pointers before invoking the host range reader or Chromium", async (kind, fixture) => {

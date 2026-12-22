@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { WordBuildingBlockSchema } from "@doffi/core";
-import { loadWordV3AutoText, resetWordV3AutoText, saveWordV3AutoText, wordV3AutoTextBuildingBlock, WORD_V3_AUTOTEXT_KEY } from "../../../packages/editor/src/word-v3/auto-text.js";
-import type { WordV3AutoTextEntry } from "../../../packages/editor/src/word-v3/auto-text.js";
+import { loadWordV3AutoText, resetWordV3AutoText, saveWordV3AutoText, wordV3AutoTextBuildingBlock, WORD_V3_AUTOTEXT_KEY } from "../../../packages/editor/src/editors/word/auto-text.js";
+import type { WordV3AutoTextEntry } from "../../../packages/editor/src/editors/word/auto-text.js";
 
 it("macOS AutoText preferences preserve plain Unicode text and escape it into current pre-wrap building blocks", () => {
   const records = new Map<string, string>([["other-preference", "keep"]]);

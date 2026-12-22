@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { unzipSync,zipSync,strFromU8,strToU8 } from "fflate";
 import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
-import type { StreamingSheet } from "../../../packages/office/src/xlsx-v3/stream-sheet.js";
+import type { StreamingSheet } from "../../../packages/office/src/xlsx/chunk-codec/stream-sheet.js";
 import { DenseRowReader } from "../../../packages/office/src/xlsx/scan.js";
-import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx-v3/index.js";
+import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/index.js";
 
 const file = new Uint8Array(readFileSync(new URL("../../../examples/xlsx/15-ten-thousand-rows.xlsx",import.meta.url)));
 const part = "xl/worksheets/sheet1.xml", options = {documentId:"workbook-v3"};

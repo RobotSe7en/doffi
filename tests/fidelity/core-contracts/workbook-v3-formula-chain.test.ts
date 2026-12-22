@@ -5,8 +5,8 @@ import * as scalar from "../../../packages/core/src/workbook/scalar.js";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
     tileOffset, WorkbookFormulaBridge, type WorkbookSharedData, writeTileCell,
-} from "../../../packages/core/src/workbook-v3/index.js";
-import { RangeTask } from "../../../packages/core/src/workbook-v3/range-task.js";
+} from "../../../packages/core/src/workbook/columnar/index.js";
+import { RangeTask } from "../../../packages/core/src/workbook/columnar/range-task.js";
 import type { KernelValue } from "../../../packages/core/src/kernel/types.js";
 
 const at = (row: number, sheetId = "s") => ({ sheetId, row, column: 0 });

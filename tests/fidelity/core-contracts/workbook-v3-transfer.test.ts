@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const point = (row: number, column: number) => ({ row, column });

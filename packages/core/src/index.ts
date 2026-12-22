@@ -252,8 +252,8 @@ export { createOpaqueId } from "./identifiers.js";
 export { parseContract, getContractJsonSchema, contractSchemas, CONTRACT_NAMES } from "./schema-registry.js";
 export type { ContractSchemas, ContractName, ContractValue, ContractJsonSchema } from "./schema-registry.js";
 export { DEFAULT_DOCUMENT_READ_LIMITS } from "./document-model.js";
-export { createPresentation } from "./presentation.js";
-export type { CreatePresentationOptions } from "./presentation.js";
+export { createPresentation } from "./presentation/create-presentation.js";
+export type { CreatePresentationOptions } from "./presentation/create-presentation.js";
 export { DEFAULT_WORKBOOK_READ_LIMITS } from "./workbook/model.js";
 export { resolveWorkbookCommentMention } from "./workbook/comment-mentions.js";
 export type { NumberDisplayPart as WorkbookNumberDisplayPart } from "./workbook/format-numeric.js";
@@ -386,8 +386,8 @@ export type {
   WorkbookRangeChange,
   WorkbookStructureMapping,
 } from "./runtime.js";
-export { createWordDocument } from "./word.js";
-export type { CreateWordDocumentOptions } from "./word.js";
+export { createWordDocument } from "./word/create-document.js";
+export type { CreateWordDocumentOptions } from "./word/create-document.js";
 export {
   WORD_ART_PAGE_BORDER_STYLES,
   WordPageBorderSchema,
@@ -628,7 +628,7 @@ export {
   WORD_V3_SEPARATOR,
   WORD_V3_OBJECT,
   DEFAULT_WORD_BLOCKS_PER_CHUNK,
-} from "./word-v3/index.js";
+} from "./word/index.js";
 export type {
   WordKernelSessionOptions,
   WordNodeTarget,
@@ -683,7 +683,7 @@ export type {
   WordPasteMode,
   WordClipboardPoint,
   WordClipboardRange,
-} from "./word-v3/index.js";
+} from "./word/index.js";
 export type { ChunkPackageStore } from "./chunk-package/store.js";
 export { BoundedSyncHistory, vectorSeq, opEnd } from "./chunk-package/sync-history.js";
 export {
@@ -750,7 +750,7 @@ export {
   workbookSeriesUnit,
   workbookFillSeedCount,
   prepareWorkbookV3Fill,
-} from "./workbook-v3/index.js";
+} from "./workbook/columnar/index.js";
 export type {
   WorkbookRuleEdit,
   WorkbookFindQuery,
@@ -809,7 +809,7 @@ export type {
   WorkbookNamedCellStyleName,
   WorkbookV3FormatOptions,
   WorkbookV3FillOptions,
-} from "./workbook-v3/index.js";
+} from "./workbook/columnar/index.js";
 export {
   parseSlideTransition,
   projectSlideTransition,
@@ -838,7 +838,7 @@ export {
   PRESENTATION_TEXT_END,
   presentationValue,
   presentationItem,
-} from "./presentation-v3/index.js";
+} from "./presentation/index.js";
 export type {
   PresentationSlideTransition,
   PresentationAppearance,
@@ -866,8 +866,8 @@ export type {
   SlideAnnotation,
   SlideChunkView,
   PresentationV3ObjectInput,
-} from "./presentation-v3/index.js";
-export { wordImageSize as readChunkImageDimensions } from "./word-v3/image-size.js";
+} from "./presentation/index.js";
+export { wordImageSize as readChunkImageDimensions } from "./word/image-size.js";
 export { DEFAULT_CHART_READ_LIMITS } from "./workbook/chart-source.js";
 export type {
   WorkbookChartReadLimits,

@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { detectOfficeKind } from "../../../packages/node/src/v3/codec.js";
+import { detectOfficeKind } from "../../../packages/node/src/chunked/codec.js";
 const cli = fileURLToPath(new URL("../../../packages/node/dist/cli.js", import.meta.url)), native = fileURLToPath(new URL("../../../examples/docx/08-comments-revisions.docx", import.meta.url));
 const run = (args: string[], input?: Uint8Array): Buffer => execFileSync(process.execPath, [cli, ...args], { ...(input ? { input } : {}), maxBuffer: 64 * 1024 * 1024 });
 describe("Node v3 bounded one-shot CLI", () => {

@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { AssetCacheManager } from "@doffi/core";
 import type { PresentationCasReference, PresentationKernelSession } from "@doffi/core";
-import { PresentationMediaScheduler } from "../../../packages/render/src/presentation-v3/media-scheduler.js";
-import { PresentationThumbnailCache } from "../../../packages/render/src/presentation-v3/thumbnail-strip.js";
+import { PresentationMediaScheduler } from "../../../packages/render/src/presentation/stage/media-scheduler.js";
+import { PresentationThumbnailCache } from "../../../packages/render/src/presentation/stage/thumbnail-strip.js";
 const ref: PresentationCasReference = { sha256: "a".repeat(64), mimeType: "audio/wav", path: "assets/a.wav", byteLength: 10 };
 function session(read: (ref: PresentationCasReference, offset: number, length: number) => Promise<Uint8Array> = async (_ref: PresentationCasReference, _offset: number, length: number) => new Uint8Array(length)): PresentationKernelSession { return { assetCache: new AssetCacheManager({ maxBytes: 1000 }), readMediaRange: vi.fn(read), resolvePlayableUrl: vi.fn(async () => undefined), getStyles: () => ({ presentation: { assets: {} } }) } as unknown as PresentationKernelSession; }
 describe("presentation v3 bounded media", () => {

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/index.js";
 
 it("resolves local name shadows, rewrites only bound references, and recalculates after undo and reopen", async () => {
     const store = new InMemoryWorkbookChunkStore();

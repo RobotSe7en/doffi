@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 const root=fileURLToPath(new URL("../../../",import.meta.url)),cache=resolve(root,".cache/phase5-1-node");await mkdir(cache,{recursive:true});
-const core=resolve(root,"packages/core/dist/index.js"),assets=resolve(root,"packages/core/dist/document/assets.js"),node=resolve(root,"packages/node/dist/v3/index.js"),result=resolve(cache,"node.json"),test=resolve(cache,"benchmark.test.mjs"),config=resolve(cache,"vitest.config.mjs");
+const core=resolve(root,"packages/core/dist/index.js"),assets=resolve(root,"packages/core/dist/document/assets.js"),node=resolve(root,"packages/node/dist/chunked/index.js"),result=resolve(cache,"node.json"),test=resolve(cache,"benchmark.test.mjs"),config=resolve(cache,"vitest.config.mjs");
 const executable = resolveLocalBrowserExecutable();
 const source=String.raw`
 import {it,expect,vi} from 'vitest';

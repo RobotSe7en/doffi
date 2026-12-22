@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 
 const range = (sheetId: string) => ({ sheetId, from: { row: 0, column: 0 }, to: { row: 1048575, column: 16383 } });

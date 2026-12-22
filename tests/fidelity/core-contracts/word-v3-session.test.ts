@@ -1,20 +1,20 @@
 import { checkTiming } from "../../performance/shared/timing-budget.js";
-import { reviewWordTableStructures } from "../../../packages/core/src/word-v3/table-review.js";
+import { reviewWordTableStructures } from "../../../packages/core/src/word/table-review.js";
 import { tinyPng } from "../shared/tiny-png.js";
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocumentSource } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word/create-document.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { encode, decodeText } from "../../../packages/core/src/document/package.js";
-import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../../../packages/core/src/word-v3/index.js";
+import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../../../packages/core/src/word/index.js";
 import { InMemoryChunkStore, InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
-import { readWordStyles } from "../../../packages/core/src/word-v3/storage.js";
+import { readWordStyles } from "../../../packages/core/src/word/storage.js";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
 import { decodeChunkManifest, encodeChunkSnapshot, encodeOpLogFrame } from "../../../packages/core/src/chunk-package/codec.js";
 import { AssetCacheManager } from "../../../packages/core/src/chunk-package/asset-cache.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
 import { createKernelWorkerServer } from "../../../packages/core/src/worker/kernel-worker-server.js";
 import type { KernelMessageEndpoint } from "../../../packages/core/src/worker/protocol.js";
-import type { WordChunkPlan, WordKernelSession, WordNodeView } from "../../../packages/core/src/word-v3/index.js";
+import type { WordChunkPlan, WordKernelSession, WordNodeView } from "../../../packages/core/src/word/index.js";
 function plan(count = 3, capacity = 64): WordChunkPlan {
   const files = new Map(createWordDocumentSource({ documentId: "word-v3" }));
   const html = decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: count }, (_, i) => `<p data-node-id="p${i}" data-word-style="Normal" class="word-normal" style="break-before:page"><span data-node-id="r${i}">中文ABC𠀀-${i}</span></p>`).join(""));
@@ -377,7 +377,7 @@ it("rejects malformed images before any CAS or manifest write and avoids redunda
 });
 
 it("bounds the sync resend window while retaining exact out-of-order identity intervals", async () => {
-  const { WordSyncHistory } = await import("../../../packages/core/src/word-v3/sync-history.js");
+  const { WordSyncHistory } = await import("../../../packages/core/src/word/sync-history.js");
   const history = new WordSyncHistory(), operation = (seq: number) => ({ opId: { actor: "actor", seq }, clock: seq, chunkId: "s0.c0", actorKind: "human" as const, branchId: "main" as const, payload: { kind: "text-insert" as const, left: null, right: null, text: "x" } });
   history.observe(operation(2)); expect(history.vector().actor).toBeUndefined();
   history.observe(operation(1)); expect(history.vector().actor).toBe(2);
@@ -533,7 +533,7 @@ it("exposes history and persists combined strike/underline/highlight through the
   expect(s.canUndo).toBe(false); expect(s.canRedo).toBe(false);
   await s.formatText("p0", 0, 2, { underline: true, strike: true, background: "#ffff00" });
   expect(s.canUndo).toBe(true);
-  const { wordNodeHtml } = await import("../../../packages/core/src/word-v3/block-projection.js");
+  const { wordNodeHtml } = await import("../../../packages/core/src/word/block-projection.js");
   const html = wordNodeHtml(paragraph(s));
   expect(html).toContain("text-decoration-line:underline line-through"); expect(html).toContain("background-color:#ffff00");
   await s.undo(); expect(s.canRedo).toBe(true); expect(wordNodeHtml(paragraph(s))).not.toContain("line-through");

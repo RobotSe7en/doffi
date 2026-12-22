@@ -27,7 +27,7 @@ export type {
   ChunkedRenderOptions,
   ChunkedRenderedOutput,
   ChunkedPackageEnvelope,
-} from "./v3/index.js";
+} from "./chunked/index.js";
 export {
   importOfficeToChunkedPackage,
   exportChunkedPackageToOffice,
@@ -42,4 +42,4 @@ export {
   emptyChunkPackage,
   readChunkedPackageEnvelope,
   writeChunkedPackageEnvelope,
-} from "./v3/index.js";
+} from "./chunked/index.js";

@@ -4,7 +4,7 @@ import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workben
 it("shrinks inherited source run boxes in preview and editing and restores them through undo", async () => {
   const h = await createWorkbenchV3Browser({ entry: `
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
-import { mountWordEditor } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/editor.ts")};
+import { mountWordEditor } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/editor.ts")};
 window.runStrut = async () => {
  const files = new Map(core.createWordDocumentSource({documentId:"font-strut"}));
  const html = new TextDecoder().decode(files.get("content.html")).replace(/<p data-node-id="paragraph-1"[^>]*><\\/p>/,'<p data-node-id="paragraph-1" style="font-size:12pt;line-height:1.15"><span data-node-id="large" style="font-size:48pt">ABCD</span></p>');

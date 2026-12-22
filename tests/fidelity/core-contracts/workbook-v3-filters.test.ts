@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookAutoFilter, WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const range = { from: { row: 0, column: 0 }, to: { row: 512, column: 35 } };

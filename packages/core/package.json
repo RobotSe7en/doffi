@@ -30,7 +30,7 @@
     "./schemas/annotations.json": "./dist/schemas/annotations.json",
     "./schemas/document-error.json": "./dist/schemas/document-error.json",
     "./worker": "./dist/worker/kernel-worker.js",
-    "./workbook-worker": "./dist/workbook-v3/workbook-worker.js"
+    "./workbook-worker": "./dist/workbook/columnar/workbook-worker.js"
   },
   "sideEffects": false,
   "scripts": {

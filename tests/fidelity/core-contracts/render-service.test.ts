@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
-import { renderToPdfPng } from "../../../packages/node/src/v3/render-pdf-png.js";
+import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 
 it("resolves the managed rendering bundle independently of the caller working directory", async () => {

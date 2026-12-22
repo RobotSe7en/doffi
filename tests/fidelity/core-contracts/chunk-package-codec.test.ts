@@ -4,9 +4,9 @@ import * as values from "../../../packages/core/src/chunk-package/kernel-value.j
 import { decodeSyncFrame, encodeSyncFrame, KernelSyncFrameSchema } from "../../../packages/core/src/chunk-package/sync-codec.js";
 import { KernelValueSchema, OpEnvelopeSchema, StyleTokensSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
-import { createWordDocumentSource } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word/create-document.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
-import { createWordChunkPlan, readWordStyles } from "../../../packages/core/src/word-v3/index.js";
+import { createWordChunkPlan, readWordStyles } from "../../../packages/core/src/word/index.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 
 const op = (value: unknown): OpEnvelope => ({ opId: { actor: "a", seq: 1 }, clock: 1, chunkId: "one", branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: "p", key: "origins", value: value as never } });
@@ -124,7 +124,7 @@ it("detaches opaque values at external local-op and snapshot ownership boundarie
 });
 
 it("returns independent CSS declaration views on cache hits", async () => {
-  const { wordCssProperties } = await import("../../../packages/core/src/word-v3/chunk-model.js"), style = "color:red;--word-font-eastAsia:宋体";
+  const { wordCssProperties } = await import("../../../packages/core/src/word/chunk-model.js"), style = "color:red;--word-font-eastAsia:宋体";
   const first = wordCssProperties(style), second = wordCssProperties(style);
   first.color = "blue";
   expect(second.color).toBe("red");

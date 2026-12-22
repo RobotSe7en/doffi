@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { unzipSync,strFromU8,zipSync,strToU8 } from "fflate";
 import { it,expect } from "vitest";
 import { InMemoryWorkbookChunkStore,createWorkbookKernelSession,workbookCommentThreads } from "@doffi/core";
-import { importXlsxToChunkedPackage,exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx-v3/codec.js";
+import { importXlsxToChunkedPackage,exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 
 const fixture=(name:string)=>new Uint8Array(readFileSync(new URL("../../../examples/xlsx/"+name+".xlsx",import.meta.url)));
 async function open(bytes:Uint8Array) {

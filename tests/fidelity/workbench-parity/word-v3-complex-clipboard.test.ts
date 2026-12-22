@@ -7,8 +7,8 @@ import {
 } from "@doffi/core";
 import { exportChunkedPackageToDocx } from "@doffi/office";
 import { dailyWord as dailyFixture } from "../shared/word-v3-parity-fixture.js";
-import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
-import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/word-v3/clipboard.js";
+import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
+import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/editors/word/clipboard.js";
 import { strFromU8, unzipSync } from "../macos-1to1/word-zip.js";
 import { tinyPng } from "../shared/tiny-png.js";
 

@@ -624,7 +624,7 @@ it("edits validation and conditional rules in the workbench and guards real form
 });
 
 const objectsEntry = entry + `
-import { importXlsxToChunkedPackage } from "${workbenchRepository}/packages/office/src/xlsx-v3/codec.ts";
+import { importXlsxToChunkedPackage } from "${workbenchRepository}/packages/office/src/xlsx/chunk-codec/codec.ts";
 window.openObjectWorkbook = async (bytes, freeze) => {
  const store = new core.InMemoryWorkbookChunkStore();
  await importXlsxToChunkedPackage(Uint8Array.from(bytes),store,{documentId:"workbook-v3"});

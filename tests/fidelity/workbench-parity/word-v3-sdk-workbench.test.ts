@@ -10,9 +10,9 @@ ${reactWorkbenchTestHelpers}
 
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
-import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/state.ts")};
+import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/state.ts")};
 
-import { parseWordV3Clipboard, wordV3ClipboardContent } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/clipboard.ts")};
+import { parseWordV3Clipboard, wordV3ClipboardContent } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/clipboard.ts")};
 import { printWordV3Session } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word-print.ts")};
 window.wordSDK = { ...core, WordWorkbench, printWordV3Session, wordV3SelectionFormat, parseWordV3Clipboard, wordV3ClipboardContent };
 window.flushSync = flushSync; window.setReactControlValue = setReactControlValue;

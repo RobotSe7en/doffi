@@ -6,7 +6,7 @@ import { expect, it } from "vitest";
 import {
     CellValueType, createColumnarTile, createWorkbookKernelSession, encodeWorkbookTile,
     InMemoryWorkbookChunkStore, tileOffset, workbookTileId,
-} from "../../../packages/core/src/workbook-v3/index.js";
+} from "../../../packages/core/src/workbook/columnar/index.js";
 
 async function sheets(rows: number) {
     const ids = Array.from({ length: Math.ceil(rows / 256) }, (_, r) => workbookTileId("s", r, 0));
@@ -206,7 +206,7 @@ it("keeps Worker viewport and input responsive during half-million-row operation
         "const {parentPort}=require('node:worker_threads');",
         "let peak=0; setInterval(()=>{const {heapUsed,external}=process.memoryUsage();",
         "if(heapUsed+external>peak){peak=heapUsed+external;parentPort.postMessage({peak});}},5);",
-        "import(" + JSON.stringify(new URL("../../../packages/core/dist/workbook-v3/worker.js", import.meta.url).href) + ").then(({createWorkbookSessionWorkerServer})=>{",
+        "import(" + JSON.stringify(new URL("../../../packages/core/dist/workbook/columnar/worker.js", import.meta.url).href) + ").then(({createWorkbookSessionWorkerServer})=>{",
         "const listeners=new Map();createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),",
         "addEventListener:(_,fn)=>{const f=data=>fn({data});listeners.set(fn,f);parentPort.on('message',f);},",
         "removeEventListener:(_,fn)=>parentPort.off('message',listeners.get(fn))});});",

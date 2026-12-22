@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { RibbonGroup, RibbonStack, RibbonTool } from "../RibbonPrimitives.js";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { wordV3TableCells } from "../../editors/word/state.js";
 import { OfficeColorMenu } from "../OfficeColorMenu.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import type { RibbonCatalogSection } from "../ribbon-catalog.js";

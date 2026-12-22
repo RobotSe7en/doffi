@@ -8,7 +8,7 @@ import {
 } from "@doffi/core";
 import type { WorkbookCellValue, WorkbookSharedData } from "@doffi/core";
 import type { WordWebFont } from "@doffi/render";
-import type { WorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
+import type { WorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 import { OfficeComboBox } from "../OfficeComboBox.js";
 import { createWorkbenchId } from "../contracts.js";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planPresentationV3ChartThumbnail } from "../../../packages/render/src/presentation-v3/chart-thumbnail.js";
+import { planPresentationV3ChartThumbnail } from "../../../packages/render/src/presentation/stage/chart-thumbnail.js";
 const data = { dataSetId: "data", categories: ["甲", "乙", "丙"], series: [{ seriesId: "a", name: "A", values: [10, 20, 30] }, { seriesId: "b", name: "B", values: [30, 10, 20] }] };
 const chart = { chartId: "chart", nodeId: "object", dataSetId: "data", legend: "none" as const, showLabels: false };
 describe("presentation v3 chart-family thumbnails", () => {

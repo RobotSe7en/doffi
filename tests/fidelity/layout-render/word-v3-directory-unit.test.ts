@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import { createWordTocResult, type WordNodeView, type WordSourceElement, type WordStyles } from "@doffi/core";
-import { appendDirectoryFragment, directoryUnit, wordNodeCost } from "../../../packages/render/src/word-v3/directory-unit.js";
-import { applyWordTheme, type WordDomData } from "../../../packages/render/src/word-v3/chunk-dom.js";
-import type { WordPageFragment } from "../../../packages/render/src/word-v3/measure-pool.js";
+import { appendDirectoryFragment, directoryUnit, wordNodeCost } from "../../../packages/render/src/word/directory-unit.js";
+import { applyWordTheme, type WordDomData } from "../../../packages/render/src/word/chunk-dom.js";
+import type { WordPageFragment } from "../../../packages/render/src/word/measure-pool.js";
 
 function paragraph(count: number): WordNodeView {
   const span: WordSourceElement = { kind: "element", tagName: "span", attributes: {}, children: [] };

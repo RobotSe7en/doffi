@@ -2,7 +2,7 @@ import { useMemo,useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError,workbookV3SheetMetadata } from "@doffi/core";
 import type { OpEnvelope,WorkbookRange,WorkbookStructureCommand } from "@doffi/core";
-import { WorkbookV3CellAddress } from "../../workbook-v3/state.js";
+import { WorkbookV3CellAddress } from "../../editors/workbook/state.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
 
 type Branch=`sug:${string}`;

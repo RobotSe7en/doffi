@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { conversionEnvironment } from "./environment.js";
 import { ConversionError } from "./render.js";
 import type { ConversionErrorCode, ConverterOptions } from "./render.js";
-import type { ChunkedPackageEnvelope } from "./v3/package-io.js";
+import type { ChunkedPackageEnvelope } from "./chunked/package-io.js";
 
 const VALID_CONVERSION_CODES = new Set<string>([...DocumentErrorCodeSchema.options, "Cancelled", "Timeout", "Busy", "InvalidRequest"]);
 

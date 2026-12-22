@@ -1,11 +1,11 @@
 import { WordNavigationTabs, WordPageList } from "./WordNavigation.js";
-import {expandWordV3FindSpecials} from "../../word-v3/find-pattern.js";
+import {expandWordV3FindSpecials} from "../../editors/word/find-pattern.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WordNodeView } from "@doffi/core";
-import { wordStatistics, type WordStatistics } from "../../word-v3/statistics.js";
-import type { WordV3FindResult } from "../../word-v3/find.js";
+import { wordStatistics, type WordStatistics } from "../../editors/word/statistics.js";
+import type { WordV3FindResult } from "../../editors/word/find.js";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
 import { wordParityCatalogControl } from "./WordParity.js";

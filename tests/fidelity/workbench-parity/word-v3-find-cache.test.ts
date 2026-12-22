@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
-import { WordV3Find } from "../../../packages/editor/src/word-v3/find.js";
+import { WordV3Find } from "../../../packages/editor/src/editors/word/find.js";
 
 it("bounds cold find reads and rehydrates released chunks while preserving pinned and edited text", async () => {
   const { session } = await dailyWord(Array.from({length: 98}, (_,i) => `<p data-node-id="p${i}">word ${i}</p>`).join(""));

@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { DocumentError, type WordNodeView } from "@doffi/core";
 import { evaluateWordTableFormulaFromNode } from "@doffi/render";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { wordV3TableCells } from "../../editors/word/state.js";
 import type { WorkbenchCommandSpec } from "../command-registry.js";
 import { WordDialogFrame } from "./WordParagraphDialogs.js";
 import { wordOptions, WordField, WordFlag } from "./WordFields.js";

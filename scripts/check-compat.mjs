@@ -112,7 +112,7 @@ export function checkJavaScriptCompatibility(source, file = "inline.ts") {
 function sourceFiles(directory) { return readdirSync(directory, { withFileTypes: true }).flatMap(entry => { const path = resolve(directory, entry.name); return entry.isDirectory() ? sourceFiles(path) : /\.(?:[cm]?[jt]sx?|css)$/.test(entry.name) ? [path] : []; }); }
 export function checkCompatibility(root = repositoryRoot) {
   const files = ["core", "render", "editor", "office"].flatMap(name => sourceFiles(resolve(root, "packages", name, "src")));
-  for (const artifact of ["packages/render/dist/browser-script.js", "packages/core/dist/worker/kernel-worker.js"]) if (existsSync(resolve(root, artifact))) files.push(resolve(root, artifact));
+  for (const artifact of ["packages/render/dist/browser-script.js", "packages/core/dist/worker/kernel-worker.js", "packages/core/dist/workbook/columnar/workbook-worker.js"]) if (existsSync(resolve(root, artifact))) files.push(resolve(root, artifact));
   return files.flatMap(file => { const source = readFileSync(file, "utf8"), name = relative(root, file); return file.endsWith(".css") ? checkCssCompatibility(source, name) : checkJavaScriptCompatibility(source, name); });
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

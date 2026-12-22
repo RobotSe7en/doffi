@@ -2,7 +2,7 @@ import { PresentationObjectTools } from "./PresentationObjectTools.js";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { ReactElement } from "react";
 import { DocumentError, type SlideNodeView } from "@doffi/core";
-import type { PresentationV3EditorState, PresentationV3ObjectSummary } from "../../presentation-v3/index.js";
+import type { PresentationV3EditorState, PresentationV3ObjectSummary } from "../../editors/presentation/index.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 const useSafeLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
 interface PropertyFieldProps {

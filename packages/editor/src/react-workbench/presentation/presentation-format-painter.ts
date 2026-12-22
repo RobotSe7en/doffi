@@ -4,8 +4,8 @@ import type {
   PresentationParagraphProperties,
   PresentationTextFormat,
 } from "@doffi/core";
-import type { PresentationEditorController, PresentationV3EditorState, PresentationV3TextFormatState } from "../../presentation-v3/index.js";
-import { quotePresentationFont } from "../../presentation-v3/state.js";
+import type { PresentationEditorController, PresentationV3EditorState, PresentationV3TextFormatState } from "../../editors/presentation/index.js";
+import { quotePresentationFont } from "../../editors/presentation/state.js";
 
 type BrushMode = "once" | "sticky";
 interface Sample {

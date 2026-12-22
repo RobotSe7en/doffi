@@ -13,7 +13,7 @@ export async function createWordV3EditorBrowser() {
   const harness = await createWordV3Browser(), directory = resolve(root, ".cache/phase2-3-editor-" + process.pid + "-" + Math.random().toString(36).slice(2));
   try {
     await mkdir(directory, { recursive: true });
-    await build({ configFile: false, logLevel: "error", build: { target: "es2019", minify: false, outDir: directory, lib: { entry: resolve(root, "packages/editor/src/word-v3/index.ts"), formats: ["iife"], name: "WordEditorController", fileName: () => "editor.js" } } });
+    await build({ configFile: false, logLevel: "error", build: { target: "es2019", minify: false, outDir: directory, lib: { entry: resolve(root, "packages/editor/src/editors/word/index.ts"), formats: ["iife"], name: "WordEditorController", fileName: () => "editor.js" } } });
     await harness.page.addScriptTag({ content: await readFile(resolve(directory, "editor.js"), "utf8") });
     return { ...harness, async close() { await harness.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await harness.close(); await rm(directory, { recursive: true, force: true }); throw error; }

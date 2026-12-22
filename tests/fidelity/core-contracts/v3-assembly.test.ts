@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles } from "@doffi/core";
 import { openDocument } from "@doffi/core/internal";
-import { assembleWorkbookForRender } from "../../../packages/node/src/v3/assembly.js";
-import { readSemanticChunk } from "../../../packages/node/src/v3/agent-bridge.js";
+import { assembleWorkbookForRender } from "../../../packages/node/src/chunked/assembly.js";
+import { readSemanticChunk } from "../../../packages/node/src/chunked/agent-bridge.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 describe("Node v3 complete current-source render assembly", () => {
     it.each(["01-values-text", "02-styles-dates", "03-structure", "05-native-table", "06-rules-validation", "07-three-charts", "08-images-shapes", "09-classic-notes", "10-modern-threads", "11-print-layout", "12-multi-sheet-filter"])("retains native %s source contracts without Office reimport", async (name) => { const store = await nativeStore("xlsx", "xlsx/" + name + ".xlsx"), shared = (await store.readStyles()).tokens.workbook!.data as {

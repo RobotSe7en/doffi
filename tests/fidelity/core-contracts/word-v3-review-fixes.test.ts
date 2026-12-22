@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemorySyncRelay, setWordStyles, wordCssMarks, wordNodeHtml } from "../../../packages/core/src/index.js";
-import type { WordInlineOrigin } from "../../../packages/core/src/word-v3/types.js";
-import * as tables from "../../../packages/core/src/word-v3/table-presence.js";
+import type { WordInlineOrigin } from "../../../packages/core/src/word/types.js";
+import * as tables from "../../../packages/core/src/word/table-presence.js";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
 
 const plain = Array.from({ length: 30 }, (_, i) => '<p data-node-id="p' + i + '">text</p>').join("");

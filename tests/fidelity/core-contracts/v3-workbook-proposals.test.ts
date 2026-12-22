@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createWorkbookKernelSession, decodeSyncFrame } from "@doffi/core";
-import { buildOpsFromAgentPatch, readDocumentOutline, readSemanticChunk, validateAgentPatchForCommit } from "../../../packages/node/src/v3/agent-bridge.js";
+import { buildOpsFromAgentPatch, readDocumentOutline, readSemanticChunk, validateAgentPatchForCommit } from "../../../packages/node/src/chunked/agent-bridge.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 
 it("keeps structure changes review-only, with host-granted sheet context and atomic undo", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore } from "../../../packages/core/src/workbook-v3/columnar-store.js";
-import type { WorkbookSharedData } from "../../../packages/core/src/workbook-v3/types.js";
+import { ColumnarWorkbookStore } from "../../../packages/core/src/workbook/columnar/columnar-store.js";
+import type { WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/types.js";
 
 function store(rows = 1048576): ColumnarWorkbookStore {
   return new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: rows, columnCount: 16384, tileIds: [], defaultRowHeight: 20, defaultColumnWidth: 64, metadata: { frozen: { rows: 2, columns: 1 }, rowDimensions: [], columnDimensions: [] } }], strings: [""], styles: [null], dateSystem: "1900" } as WorkbookSharedData);
@@ -76,7 +76,7 @@ it("updates implicit axes in place while retaining live sizes, zero widths, meas
 });
 
 it("preserves edited dimensions across measurement, history, flush and reopen", async () => {
-  const {InMemoryWorkbookChunkStore,createWorkbookKernelSession} = await import("../../../packages/core/src/workbook-v3/index.js");
+  const {InMemoryWorkbookChunkStore,createWorkbookKernelSession} = await import("../../../packages/core/src/workbook/columnar/index.js");
   const shared = {sheets:[{sheetId:"s",name:"S",rowCount:10,columnCount:10,tileIds:[],defaultRowHeight:20,defaultColumnWidth:64}],strings:[""],styles:[null],dateSystem:"1900" as const};
   const host = new InMemoryWorkbookChunkStore({formatVersion:2,documentId:"live-axes",kind:"workbook",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
   await host.writeStyles({colors:{},fonts:{},styles:{},numbering:{},workbook:{format:"doffi-workbook-chunks",version:1,data:shared}},"");

@@ -6,7 +6,7 @@ import { WordBreaksMenu, PageSettingsDialog } from "./WordPageSetup.js";
 import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
+import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../editors/word/default-template.js";
 import { TablePropertiesDialog, TableFormulaDialog, wordTableSpecs } from "./WordAdvancedTable.js";
 import { DocumentError, wordCssMarks } from "@doffi/core";
 import { OutlineArranger } from "./WordOutlineArranger.js";

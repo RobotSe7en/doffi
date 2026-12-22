@@ -1,12 +1,12 @@
-import { readWordV3PageBoundary } from "./word-v3/page-projection.js";
-import { paintWorkbookV3PrintVisuals } from "./workbook-v3/print-visuals.js";
+import { readWordV3PageBoundary } from "./word/page-projection.js";
+import { paintWorkbookV3PrintVisuals } from "./workbook/canvas/print-visuals.js";
 import { DocumentError, createWordKernelSession, createPresentationKernelSession, decodeChunkManifest } from "@doffi/core";
 import { openDocument } from "@doffi/core/internal";
 import type { WordKernelSession, WordPackageStore, PresentationKernelSession } from "@doffi/core";
-import { renderWordV3Print } from "./word-v3/print-v3.js";
-import type { WordV3PrintDocument } from "./word-v3/print-v3.js";
-import { renderPresentationV3Print } from "./presentation-v3/print-v3.js";
-import type { PresentationV3PrintDocument } from "./presentation-v3/print-v3.js";
+import { renderWordV3Print } from "./word/print.js";
+import type { WordV3PrintDocument } from "./word/print.js";
+import { renderPresentationV3Print } from "./presentation/stage/print.js";
+import type { PresentationV3PrintDocument } from "./presentation/stage/print.js";
 import type { WordRenderReport, PresentationRenderReport, BrowserWordV3Package } from "./contracts.js";
 import type { BridgeWebFont, BrowserRenderBridge, BrowserRenderResult } from "./contracts.js";
 import type { WordWebFont } from "./fonts.js";

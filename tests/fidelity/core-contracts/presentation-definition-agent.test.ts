@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createPresentationKernelSession, readPresentationStyles } from "@doffi/core";
-import { buildOpsFromAgentPatch,readSemanticChunk,validateAgentPatchForCommit } from "../../../packages/node/src/v3/agent-bridge.js";
+import { buildOpsFromAgentPatch,readSemanticChunk,validateAgentPatchForCommit } from "../../../packages/node/src/chunked/agent-bridge.js";
 import { nativeStore, appendOps } from "../shared/v3-fixtures.js";
 const options = {actorId:"helper",agentRunId:"design",allowDefinitionEdits:true,concurrency:"scoped"} as const;
 

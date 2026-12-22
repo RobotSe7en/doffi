@@ -5,7 +5,7 @@ import { createWordV3Browser } from "../shared/word-browser-harness.mjs";
 let harness: Awaited<ReturnType<typeof createWordV3Browser>>;
 beforeAll(async () => {
   harness = await createWordV3Browser();
-  const bundle = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/render/src/word-v3/toc-labels.ts"), name: "TocLabels", formats: ["iife"] } } });
+  const bundle = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/render/src/word/toc-labels.ts"), name: "TocLabels", formats: ["iife"] } } });
   const built = Array.isArray(bundle) ? bundle[0]! : bundle;
   if (!("output" in built)) throw new Error("Unexpected watcher in TOC test build.");
   const output = built.output.find(item => item.type === "chunk");

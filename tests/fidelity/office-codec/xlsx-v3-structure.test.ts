@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
 import type { WorkbookKernelSession, WorkbookSheet } from "@doffi/core";
-import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx-v3/codec.js";
+import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 const source = (name = "01-values-text") => new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url)));
 async function opened(bytes: Uint8Array = source()) {
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "native-structure", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });

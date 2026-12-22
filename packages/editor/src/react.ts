@@ -1,8 +1,8 @@
 import { createElement, useEffect, useRef } from "react";
 import type { ReactElement } from "react";
-import { mountWordEditor } from "./word-v3/index.js";
-import { mountWorkbookEditor } from "./workbook-v3/index.js";
-import { mountPresentationEditor } from "./presentation-v3/index.js";
+import { mountWordEditor } from "./editors/word/index.js";
+import { mountWorkbookEditor } from "./editors/workbook/index.js";
+import { mountPresentationEditor } from "./editors/presentation/index.js";
 import type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
 export type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
 

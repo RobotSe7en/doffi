@@ -1,4 +1,4 @@
-import { quotePresentationFont } from "../../presentation-v3/state.js";
+import { quotePresentationFont } from "../../editors/presentation/state.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { DocumentError } from "@doffi/core";
@@ -7,7 +7,7 @@ import type {
   PresentationTextFormat,
   PresentationTextBoxProperties,
 } from "@doffi/core";
-import type { PresentationV3TextFormatState } from "../../presentation-v3/index.js";
+import type { PresentationV3TextFormatState } from "../../editors/presentation/index.js";
 import {
   CJK_FONTS,
   officeSizePresets,

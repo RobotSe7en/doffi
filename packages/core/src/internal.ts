@@ -19,16 +19,16 @@ export type {
   LegacyWorkbookCell,
   LegacyWorkbookWindow,
 } from "./runtime.js";
-export { createWordChunkStream, createWordChunkPlan, assembleWordPackage } from "./word-v3/index.js";
-export type { WordChunkPlan } from "./word-v3/index.js";
+export { createWordChunkStream, createWordChunkPlan, assembleWordPackage } from "./word/index.js";
+export type { WordChunkPlan } from "./word/index.js";
 export {
   projectWorkbookV3Preview,
   WorkbookFormulaBridge,
   WorkbookFilterEngine,
   WorkbookVisualRuleEngine,
-} from "./workbook-v3/index.js";
-export { createPresentationChunkPlan, assemblePresentationPackage } from "./presentation-v3/index.js";
-export type { PresentationChunkPlan } from "./presentation-v3/index.js";
+} from "./workbook/columnar/index.js";
+export { createPresentationChunkPlan, assemblePresentationPackage } from "./presentation/index.js";
+export type { PresentationChunkPlan } from "./presentation/index.js";
 export { createWorkbookChartSource } from "./workbook/chart-source.js";
 export type { WorkbookChartSource } from "./workbook/chart-source.js";
 export { openContentModelFromTree, openContentModelFromCas } from "./document/state.js";
@@ -44,5 +44,5 @@ export { validateManifest } from "./document/manifest.js";
 export { resolveReference } from "./document/package.js";
 export { validateHtmlAttribute, bodyTags, structuralTags } from "./document/html.js";
 export type { WordLocalRecords, WordStreamValidation } from "./document/word.js";
-export { createWordDocumentSource } from "./word.js";
-export { createPresentationSource } from "./presentation.js";
+export { createWordDocumentSource } from "./word/create-document.js";
+export { createPresentationSource } from "./presentation/create-presentation.js";

@@ -1,12 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, WorkbookFormulaBridge, createWorkbookKernelSession, encodeWorkbookTile } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, WorkbookFormulaBridge, createWorkbookKernelSession, encodeWorkbookTile } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookAutoFilter } from "../../../packages/core/src/contracts/workbook.js";
 import * as discovery from "../../../packages/core/src/workbook/expression-dependencies.js";
 import * as scalar from "../../../packages/core/src/workbook/scalar.js";
 import { encodeChunkManifest } from "../../../packages/core/src/chunk-package/codec.js";
-import { markTransferredWorkbookSnapshot } from "../../../packages/core/src/workbook-v3/snapshot-ownership.js";
-import { decodeWorkbookTile } from "../../../packages/core/src/workbook-v3/codec.js";
+import { markTransferredWorkbookSnapshot } from "../../../packages/core/src/workbook/columnar/snapshot-ownership.js";
+import { decodeWorkbookTile } from "../../../packages/core/src/workbook/columnar/codec.js";
 
 const shared = (): WorkbookSharedData => ({ dateSystem: "1900", sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 512, columnCount: 5, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null] });
 const at = (row: number, column: number) => ({ sheetId: "s", row, column });

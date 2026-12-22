@@ -19,7 +19,7 @@ export async function createWordV3Browser() {
   const dir = resolve(root, ".cache/phase2-2-browser-" + process.pid + "-" + Math.random().toString(36).slice(2));
   await mkdir(dir, { recursive: true });
   const entry = resolve(dir, "entry.ts");
-  await writeFile(entry, `import * as sdk from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))}; import * as source from ${JSON.stringify(resolve(root, "packages/core/src/internal.ts"))}; const core = { ...sdk, ...source };\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/chunk-dom.ts"))};\nimport * as measure from ${JSON.stringify(resolve(root, "packages/render/src/word-v3/measure-pool.ts"))};\nObject.assign(window,{wordV3:{...core,...render,...dom,...measure}});`);
+  await writeFile(entry, `import * as sdk from ${JSON.stringify(resolve(root, "packages/core/src/index.ts"))}; import * as source from ${JSON.stringify(resolve(root, "packages/core/src/internal.ts"))}; const core = { ...sdk, ...source };\nimport * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};\nimport * as dom from ${JSON.stringify(resolve(root, "packages/render/src/word/chunk-dom.ts"))};\nimport * as measure from ${JSON.stringify(resolve(root, "packages/render/src/word/measure-pool.ts"))};\nObject.assign(window,{wordV3:{...core,...render,...dom,...measure}});`);
   let instrumented = false;
   await build({ configFile: false, logLevel: "error", plugins: [{ name: "word-v3-digest-counter", transform(code, id) {
     if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) {

@@ -1,4 +1,4 @@
-import type { WordV3PageBoundary } from "./word-v3/page-projection.js";
+import type { WordV3PageBoundary } from "./word/page-projection.js";
 import { DocumentError } from "@doffi/core";
 import type { WorkbookV3ResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 

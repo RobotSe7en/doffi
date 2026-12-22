@@ -120,15 +120,15 @@ import type {
   PresentationKernelSession,
   WorkbookKernelSession,
 } from "@doffi/core";
-import type { WordEditorController, WordV3EditorOptions } from "../word-v3/index.js";
+import type { WordEditorController, WordV3EditorOptions } from "../editors/word/index.js";
 import type {
   WorkbookEditorController,
   WorkbookV3EditorOptions,
-} from "../workbook-v3/index.js";
+} from "../editors/workbook/index.js";
 import type {
   PresentationEditorController,
   PresentationV3EditorOptions,
-} from "../presentation-v3/index.js";
+} from "../editors/presentation/index.js";
 export interface WordV3WorkbenchInstance extends WorkbenchInstance<WordEditorController> {}
 export interface WorkbookV3WorkbenchInstance extends WorkbenchInstance<WorkbookEditorController> {
   settled(): Promise<void>;

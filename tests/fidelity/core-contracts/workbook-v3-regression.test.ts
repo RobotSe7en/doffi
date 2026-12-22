@@ -1,9 +1,9 @@
 import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookV3NativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookV3NativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
-import * as codec from "../../../packages/core/src/workbook-v3/codec.js";
+import * as codec from "../../../packages/core/src/workbook/columnar/codec.js";
 import { InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeSyncFrame, decodeSyncFrame } from "../../../packages/core/src/chunk-package/sync-codec.js";
 async function fixture() {

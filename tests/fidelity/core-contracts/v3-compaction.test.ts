@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, decodeWorkbookTile, encodeWorkbookTile, InMemoryWorkbookChunkStore, createInitialChunkSnapshotBuilder, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
 import type { WorkbookSharedData } from "@doffi/core";
 import * as digest from "../../../packages/core/dist/document/assets.js";
-import { mergeOpLogs, compactChunkSnapshot } from "../../../packages/node/src/v3/compaction.js";
-import { buildOpsFromAgentPatch, readSemanticChunk, readDocumentOutline } from "../../../packages/node/src/v3/agent-bridge.js";
+import { mergeOpLogs, compactChunkSnapshot } from "../../../packages/node/src/chunked/compaction.js";
+import { buildOpsFromAgentPatch, readSemanticChunk, readDocumentOutline } from "../../../packages/node/src/chunked/agent-bridge.js";
 import { nativeStore, appendOps } from "../shared/v3-fixtures.js";
 describe("Node v3 pure merge and confirmed compaction", () => {
     it("carries the compacted base clock to the store without changing the public merge shape", async () => {

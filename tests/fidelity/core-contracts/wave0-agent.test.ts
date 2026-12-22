@@ -3,9 +3,9 @@ import { createPresentationKernelSession, createWordKernelSession, createWorkboo
 import type { ChunkPackageStore } from "@doffi/core";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 import { syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
-import { readSemanticChunk, readDocumentOutline, buildOpsFromAgentPatch, validateAgentPatchForCommit } from "../../../packages/node/src/v3/agent-bridge.js";
-import type { SemanticNode } from "../../../packages/node/src/v3/agent-bridge.js";
-import { DetachedChunkStore } from "../../../packages/node/src/v3/detached-store.js";
+import { readSemanticChunk, readDocumentOutline, buildOpsFromAgentPatch, validateAgentPatchForCommit } from "../../../packages/node/src/chunked/agent-bridge.js";
+import type { SemanticNode } from "../../../packages/node/src/chunked/agent-bridge.js";
+import { DetachedChunkStore } from "../../../packages/node/src/chunked/detached-store.js";
 import { appendOps, nativeStore } from "../shared/v3-fixtures.js";
 
 const clientOptions = { inlineFallback: true }, scoped = { concurrency: "scoped" } as const;

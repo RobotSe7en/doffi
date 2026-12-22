@@ -1,4 +1,4 @@
-import { pictureCrop } from "../../presentation-v3/picture.js";
+import { pictureCrop } from "../../editors/presentation/picture.js";
 import { useRef, type ReactElement } from "react";
 import type {
   PresentationChart,

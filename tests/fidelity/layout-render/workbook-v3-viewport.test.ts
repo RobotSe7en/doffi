@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ColumnarWorkbookStore } from "@doffi/core";
-import { DecodedWorkbookViewport } from "../../../packages/render/src/workbook-v3/viewport-decoder.js";
-import { workbookScrollbarThumb } from "../../../packages/render/src/workbook-v3/logical-scroller.js";
+import { DecodedWorkbookViewport } from "../../../packages/render/src/workbook/canvas/viewport-decoder.js";
+import { workbookScrollbarThumb } from "../../../packages/render/src/workbook/canvas/logical-scroller.js";
 function frame(): Uint8Array { const store = new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: 1048576, columnCount: 16384, tileIds: [] }], styles: [null], strings: [""], dateSystem: "1900" }); store.setCell("s", 0, 0, { value: 42 }); store.setCell("s", 0, 1, { value: "中文😀" }); store.setCell("s", 1, 0, { value: true }); store.setCell("s", 1, 1, { value: "#REF!", error: true }); return store.projectViewport({ sheetId: "s", row: 0, column: 0, rows: 3, columns: 2 }).frame; }
 describe("DWV2 Canvas viewport", () => {
   it("uses the original transferred bytes and decodes number/string/boolean/error/blank", () => {

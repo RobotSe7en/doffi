@@ -12,7 +12,7 @@ window.setReactControlValue = setReactControlValue;
 import {DocumentError as DialogError} from "@doffi/core";
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
 import {WorkbookWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
-import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx-v3/codec.ts")};
+import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx/chunk-codec/codec.ts")};
 import {WorkbookFormatDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookFormatDialog.tsx")};
 import {resolvePreviewFontsInScope} from ${JSON.stringify(workbenchRepository + "/packages/render/src/index.ts")};
 import {WorkbookSheetDialog} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookSheetDialog.tsx")};
@@ -362,7 +362,7 @@ it("loads a hosted alias once before the standalone WorkbookWorkbench first pain
   ${reactWorkbenchTestHelpers}
   import * as core from '@doffi/core';
   import {WorkbookWorkbench} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
-  import {importXlsxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx-v3/codec.ts")};
+  import {importXlsxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/xlsx/chunk-codec/codec.ts")};
 
   window.startTest = async ()=>{
    const store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId:'daily-ui',kind:'workbook',outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});

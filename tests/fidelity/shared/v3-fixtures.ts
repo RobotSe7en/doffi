@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { decodeChunkManifest, encodeChunkManifest, encodeOpLogFrame, opEnd } from "@doffi/core";
 import type { ChunkPackageStore, OpEnvelope } from "@doffi/core";
-import { emptyChunkPackage } from "../../../packages/node/src/v3/package-io.js";
-import { importOfficeToChunkedPackage } from "../../../packages/node/src/v3/codec.js";
+import { emptyChunkPackage } from "../../../packages/node/src/chunked/package-io.js";
+import { importOfficeToChunkedPackage } from "../../../packages/node/src/chunked/codec.js";
 export async function nativeStore(kind: "docx" | "xlsx" | "pptx", fixture?: string): Promise<ChunkPackageStore> { const file = fixture ?? ({ docx: "docx/08-comments-revisions.docx", xlsx: "xlsx/06-rules-validation.xlsx", pptx: "pptx/01-rich-text.pptx" } as const)[kind], store = emptyChunkPackage(kind === "docx" ? "document" : kind === "xlsx" ? "workbook" : "presentation", "node-" + kind); await importOfficeToChunkedPackage(new Uint8Array(await readFile(new URL("../../../examples/" + file, import.meta.url))), store, { documentId: "node-" + kind }); return store; }
 /** Native source rules are deliberately injected into a valid independent ZIP;
  * the ordinary Office v3 importer, not a test-side second model, admits them. */

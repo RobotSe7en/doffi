@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, validateWordClipboardContent, decodeChunkManifest } from "@doffi/core";
 import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import type { WordClipboardContent, ChunkPackageStore } from "@doffi/core";
-import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
-import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/word-v3/clipboard.js";
+import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
+import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/editors/word/clipboard.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
-import { DetachedChunkStore } from "../../../packages/node/src/v3/detached-store.js";
+import { DetachedChunkStore } from "../../../packages/node/src/chunked/detached-store.js";
 import { tinyPng } from "../shared/tiny-png.js";
 async function fixture(html = '<p data-node-id="p0">prefix suffix</p><p data-node-id="p1">tail</p>') {
   const files = new Map(createWordDocumentSource({ documentId: "clipboard" })), encoder = new TextEncoder(), decoder = new TextDecoder();

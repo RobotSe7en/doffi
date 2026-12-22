@@ -1,7 +1,7 @@
 import { readdirSync } from "node:fs";
 import { expect, it } from "vitest";
 import { readDocumentZip } from "@doffi/office";
-import { exportChunkedPackageToOffice } from "../../../packages/node/src/v3/codec.js";
+import { exportChunkedPackageToOffice } from "../../../packages/node/src/chunked/codec.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 
 // Same independent inputs used in the desktop acceptance. This gate ends at SDK reopen.

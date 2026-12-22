@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { createWordDocumentSource } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word/create-document.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { encode, decodeText } from "../../../packages/core/src/document/package.js";
-import { createWordChunkPlan, createWordKernelSession } from "../../../packages/core/src/word-v3/index.js";
+import { createWordChunkPlan, createWordKernelSession } from "../../../packages/core/src/word/index.js";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/codec.js";
 import * as digest from "../../../packages/core/src/document/assets.js";

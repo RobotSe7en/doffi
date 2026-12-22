@@ -1,9 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_MAX_ZIP_BYTES, DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
-import { exportChunkedPackageToOffice, importOfficeToChunkedPackage } from "../../../packages/node/src/v3/codec.js";
-import type { OfficeChunkImportOptions } from "../../../packages/node/src/v3/codec.js";
-import { emptyChunkPackage } from "../../../packages/node/src/v3/package-io.js";
+import { exportChunkedPackageToOffice, importOfficeToChunkedPackage } from "../../../packages/node/src/chunked/codec.js";
+import type { OfficeChunkImportOptions } from "../../../packages/node/src/chunked/codec.js";
+import { emptyChunkPackage } from "../../../packages/node/src/chunked/package-io.js";
 
 const fixtures = [
     ["docx", "document", "08-comments-revisions.docx"],

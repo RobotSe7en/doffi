@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPresentationSource } from "../../../packages/core/src/presentation.js";
+import { createPresentationSource } from "../../../packages/core/src/presentation/create-presentation.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
-import { createPresentationChunkPlan, createPresentationKernelSession, assemblePresentationPackage, presentationPositionBetween } from "../../../packages/core/src/presentation-v3/index.js";
+import { createPresentationChunkPlan, createPresentationKernelSession, assemblePresentationPackage, presentationPositionBetween } from "../../../packages/core/src/presentation/index.js";
 import { InMemoryChunkStore, InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot, decodeChunkManifest } from "../../../packages/core/src/chunk-package/codec.js";
 import { decodeSyncFrame } from "../../../packages/core/src/chunk-package/sync-codec.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
-import type { PresentationChunkPlan } from "../../../packages/core/src/presentation-v3/index.js";
+import type { PresentationChunkPlan } from "../../../packages/core/src/presentation/index.js";
 afterEach(() => vi.restoreAllMocks());
 function plan(slides = 3, firstText?: string): PresentationChunkPlan {
     const files = new Map(createPresentationSource({ documentId: "presentation-v3" }));
@@ -280,7 +280,7 @@ it.each([false, true])("uses transaction-local register values for set/remove co
 
 it("caches a cold slide once after its tail and shares the text index with projection", async () => {
   const target = await store(), first = session(target, "first"); await first.open(); await first.loadSlide(2); await first.moveObject({ chunkId: "slide.2", nodeId: "box-2" }, 66, 77); await first.dispose();
-  const s = session(target, "second"), projection = await import("../../../packages/core/src/presentation-v3/slide-projection.js"), project = vi.spyOn(projection, "projectSlideChunk");
+  const s = session(target, "second"), projection = await import("../../../packages/core/src/presentation/slide-projection.js"), project = vi.spyOn(projection, "projectSlideChunk");
   const cache = vi.spyOn(s as unknown as { cache(projection: unknown): unknown }, "cache");
   try {
     await s.open(); cache.mockClear(); project.mockClear(); await s.loadSlide(2);

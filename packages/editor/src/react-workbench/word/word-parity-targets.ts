@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DocumentSection } from "@doffi/core";
-import type { WordV3Point } from "../../word-v3/selection.js";
+import type { WordV3Point } from "../../editors/word/selection.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 
 /** Current source targets are captured before a dialog takes browser focus. */

@@ -30,11 +30,11 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
       { find: /^react-dom\/client$/, replacement: resolve(repository, "apps/playground/node_modules/react-dom/client.js") },
       { find: /^react-dom$/, replacement: resolve(repository, "apps/playground/node_modules/react-dom/index.js") },
     ] }, plugins: [{ name: "mounted-editor-lifecycle", enforce: "pre", resolveId(source, importer) {
-      if (importer === wrapper && /^\.\/(word|workbook|presentation)-v3\/index\.js$/.test(source)) return "\0react-v3-editor:" + source;
+      if (importer === wrapper && /^\.\/editors\/(word|workbook|presentation)\/index\.js$/.test(source)) return "\0react-v3-editor:" + source;
       return null;
     }, load(id) {
       if (!id.startsWith("\0react-v3-editor:")) return null;
-      const kind = /\/(word|workbook|presentation)-v3\//.exec(id)![1]!, name = kind[0]!.toUpperCase() + kind.slice(1);
+      const kind = /\/editors\/(word|workbook|presentation)\//.exec(id)![1]!, name = kind[0]!.toUpperCase() + kind.slice(1);
       return `export function mount${name}Editor(container, sessionOrOptions, options) {
         const marker = document.createElement("span"); marker.textContent = ${JSON.stringify(kind)}; container.append(marker);
         const editor = { container, options: options ?? sessionOrOptions, ready: Promise.resolve(), disposed: 0,
@@ -158,10 +158,10 @@ it("updates native React workbenches without rebuilding canvases and keeps props
 it("resets omitted busy props, ignores retired-session ready failures, releases throwing callbacks and survives StrictMode double effects", async () => {
   const { createWorkbenchV3Browser } = await import("../shared/workbench-v3-harness.js");
   const h = await createWorkbenchV3Browser({ reactMode: "development", plugins: [{ name: "editor-lifetime-observer", enforce: "pre", resolveId(source, importer) {
-    if (importer?.includes("/react-workbench/") && /\/(word|workbook|presentation)-v3\/(editor|index)\.js$/.test(source)) return "\0workbench-editor-lifetime:" + /\/(word|workbook|presentation)-v3\//.exec(source)![1]; return null;
+    if (importer?.includes("/react-workbench/") && /\/editors\/(word|workbook|presentation)\/(editor|index)\.js$/.test(source)) return "\0workbench-editor-lifetime:" + /\/editors\/(word|workbook|presentation)\//.exec(source)![1]; return null;
   }, load(id) {
     if (!id.startsWith("\0workbench-editor-lifetime:")) return null;
-    const kind = id.split(":").pop()!, name = kind[0]!.toUpperCase() + kind.slice(1), actual = JSON.stringify(resolve(repository, "packages/editor/src/" + kind + "-v3/editor.ts"));
+    const kind = id.split(":").pop()!, name = kind[0]!.toUpperCase() + kind.slice(1), actual = JSON.stringify(resolve(repository, "packages/editor/src/editors/" + kind + "/editor.ts"));
     return `export * from ${actual};import {mount${name}Editor as nativeMount} from ${actual};export function mount${name}Editor(...args){const editor=nativeMount(...args),nativeReady=editor.ready,nativeDispose=editor.dispose.bind(editor);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const record={editor,nativeReady,resolve:()=>nativeReady.then(resolve,reject),reject,disposed:0};nativeReady.catch(()=>{});Object.defineProperty(editor,"ready",{configurable:true,value:ready});editor.dispose=(...values)=>{record.disposed++;return nativeDispose(...values)};(window.editorLifetimes??=[]).push(record);return editor;}`;
   } }], entry: realWorkbenchEntry });
   try {

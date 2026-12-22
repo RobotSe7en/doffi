@@ -1,6 +1,6 @@
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { describe, expect, it } from "vitest";
-import { renderToPdfPng } from "../../../packages/node/src/v3/render-pdf-png.js";
+import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
 import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { nativeStore, nativeVisualStore, pngColorCount } from "../shared/v3-fixtures.js";

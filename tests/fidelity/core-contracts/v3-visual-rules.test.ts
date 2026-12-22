@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWorkbookKernelSession, readWorkbookV3Styles } from "@doffi/core";
 import * as assets from "../../../packages/core/dist/document/assets.js";
-import { prepareWorkbookPrintVisuals } from "../../../packages/node/src/v3/workbook-print-visuals.js";
+import { prepareWorkbookPrintVisuals } from "../../../packages/node/src/chunked/workbook-print-visuals.js";
 import { nativeVisualStore } from "../shared/v3-fixtures.js";
 const settings = { maxPixels: 1024 * 1024, maxNodes: 10000, scale: 2 };
 it("projects dynamic canonical data bars/icons only for actual printed coordinates without hashes or source writes", async () => {

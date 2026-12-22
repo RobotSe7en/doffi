@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import { DEFAULT_CHART_READ_LIMITS } from "../../../packages/core/src/workbook/chart-source.js";
 import type { WorkbookChartReadResponse } from "../../../packages/core/src/workbook/chart-source.js";
 import { WorkbookSheetSchema } from "../../../packages/core/src/contracts/workbook.js";
@@ -60,7 +60,7 @@ it.each([["SUM", 12, 14], ["AVERAGE", 6, 7]] as const)("evaluates %s over newly 
 it("cancels active and queued chart reads in the real Worker without blocking viewport RPC", async () => {
   const initial = await fixture(false, true, { formulaIndex: [{ sheetId: "s1", row: 300, column: 1, expression: "=SUM(A601:A602)" }] }); await initial.session.dispose();
   const listeners = new Map<Function, (data: unknown) => void>();
-  const worker = new Worker(`const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../../../packages/core/dist/workbook-v3/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,f)=>parentPort.on('message',data=>f({data})),removeEventListener:()=>{}}));`, { eval: true });
+  const worker = new Worker(`const {parentPort}=require('node:worker_threads');import(${JSON.stringify(new URL("../../../packages/core/dist/workbook/columnar/worker.js", import.meta.url).href)}).then(({createWorkbookSessionWorkerServer})=>createWorkbookSessionWorkerServer({postMessage:(m,t)=>parentPort.postMessage(m,t),addEventListener:(_,f)=>parentPort.on('message',data=>f({data})),removeEventListener:()=>{}}));`, { eval: true });
   const endpoint: KernelMessageEndpoint = { postMessage: (message, buffers) => worker.postMessage(message, buffers as ArrayBuffer[]), addEventListener(_, listener) { const fn = (data: unknown) => listener({ data }); listeners.set(listener, fn); worker.on("message", fn); }, removeEventListener(_, listener) { worker.off("message", listeners.get(listener)!); }, terminate: () => { void worker.terminate(); } };
   const session = createWorkbookKernelSession({ store: initial.store, actorId: "cancel-worker", clientOptions: { createWorker: () => endpoint } });
   let release!: () => void, started!: () => void;

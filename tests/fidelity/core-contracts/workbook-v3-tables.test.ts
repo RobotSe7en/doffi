@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook-v3/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 
 const at = (row: number, column: number) => ({ row, column });

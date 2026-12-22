@@ -5,7 +5,7 @@ import {
   readSemanticChunk,
   buildOpsFromAgentPatch,
   validateAgentPatchForCommit,
-} from "../../../packages/node/src/v3/agent-bridge.js";
+} from "../../../packages/node/src/chunked/agent-bridge.js";
 import { appendOps } from "../shared/v3-fixtures.js";
 
 it("scopes a drawing proposal to its root record, preserving unrelated text and rejecting a competing rename", async () => {

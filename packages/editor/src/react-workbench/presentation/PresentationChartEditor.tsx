@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type ReactElement, type NamedExoticComponent } from "react";
 import { createOpaqueId, DocumentError, PresentationDataSetSchema, type PresentationMetadata } from "@doffi/core";
-import type { PresentationEditorController, PresentationV3EditorState } from "../../presentation-v3/index.js";
+import type { PresentationEditorController, PresentationV3EditorState } from "../../editors/presentation/index.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 type ChartData = Omit<PresentationMetadata["dataSets"][number], "dataSetId">;
 export interface ChartSource {

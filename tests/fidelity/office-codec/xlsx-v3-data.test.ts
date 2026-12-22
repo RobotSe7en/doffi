@@ -3,7 +3,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { it, expect } from "vitest";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookV3SheetMetadata } from "@doffi/core";
 import { projectWorkbookV3Preview } from "@doffi/core/internal";
-import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx-v3/codec.js";
+import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 
 async function open(input: string | Uint8Array) {
     const bytes = typeof input === "string" ? new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + input + ".xlsx", import.meta.url))) : input;

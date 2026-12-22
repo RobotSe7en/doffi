@@ -4,7 +4,7 @@ import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@do
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
 import { strFromU8, unzipSync } from "../macos-1to1/word-zip.js";
-import { WordV3Pins } from "../../../packages/editor/src/word-v3/table-resize.js";
+import { WordV3Pins } from "../../../packages/editor/src/editors/word/table-resize.js";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";

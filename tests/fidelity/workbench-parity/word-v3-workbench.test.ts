@@ -2,10 +2,10 @@ import { expect, it, vi } from "vitest";
 import { SourceStyleResolver, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
 import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import type { KernelOpPayload, WordKernelSession } from "@doffi/core";
-import { WordV3Find } from "../../../packages/editor/src/word-v3/find.js";
-import { WordV3Commands } from "../../../packages/editor/src/word-v3/commands.js";
-import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
-import { WordV3StateReader, wordV3SelectionFormat, wordV3TableCells, wordV3TableContext } from "../../../packages/editor/src/word-v3/state.js";
+import { WordV3Find } from "../../../packages/editor/src/editors/word/find.js";
+import { WordV3Commands } from "../../../packages/editor/src/editors/word/commands.js";
+import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
+import { WordV3StateReader, wordV3SelectionFormat, wordV3TableCells, wordV3TableContext } from "../../../packages/editor/src/editors/word/state.js";
 import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 

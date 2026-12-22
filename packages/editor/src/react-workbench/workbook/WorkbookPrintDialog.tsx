@@ -4,7 +4,7 @@ import {defaultWorkbookPrint,DocumentError,workbookV3SheetMetadata} from "@doffi
 import type {WorkbookPrint} from "@doffi/core";
 import {OfficeDialog} from "../OfficeDialog.js";
 import {parseRange,rangeText} from "./workbook-ranges.js";
-import {WorkbookV3CellAddress} from "../../workbook-v3/state.js";
+import {WorkbookV3CellAddress} from "../../editors/workbook/state.js";
 import type {WorkbookPanelProps} from "./WorkbookPanels.js";
 
 const mm=(w:number,h:number)=>({widthPt:w*72/25.4,heightPt:h*72/25.4});

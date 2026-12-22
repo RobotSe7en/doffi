@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createPresentationSource } from "../../../packages/core/src/presentation.js";
+import { createPresentationSource } from "../../../packages/core/src/presentation/create-presentation.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
-import { createPresentationChunkPlan, createPresentationKernelSession, slideNodeHtml } from "../../../packages/core/src/presentation-v3/index.js";
-import type { PresentationAtomicEdit } from "../../../packages/core/src/presentation-v3/index.js";
+import { createPresentationChunkPlan, createPresentationKernelSession, slideNodeHtml } from "../../../packages/core/src/presentation/index.js";
+import type { PresentationAtomicEdit } from "../../../packages/core/src/presentation/index.js";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/codec.js";
 import * as digest from "../../../packages/core/src/document/assets.js";

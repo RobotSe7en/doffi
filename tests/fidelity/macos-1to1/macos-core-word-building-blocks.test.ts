@@ -1,7 +1,7 @@
 import { expect,it } from "vitest";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
-import { wordBuildingBlockContent } from "../../../packages/core/src/word-v3/parity-content.js";
-import { wordNativeText,wordNodeHtml } from "../../../packages/core/src/word-v3/block-projection.js";
+import { wordBuildingBlockContent } from "../../../packages/core/src/word/parity-content.js";
+import { wordNativeText,wordNodeHtml } from "../../../packages/core/src/word/block-projection.js";
 
 const richBuildingBlock = '<div><table data-word-style="PartTable" style="width:300pt;border-collapse:collapse;border:1pt solid #123456"><tbody><tr><td rowspan="2" style="background-color:#eef4ff;padding:3pt;vertical-align:top"><p data-word-style="PartBody" style="margin-bottom:5pt"><span data-word-style="PartChar">字符样式</span><s>删除线</s><sub>2</sub><sup>3</sup><br>换行</p><p style="text-align:right">第二段</p></td><td colspan="2" style="background-color:#ffeedd"><p>合并列</p></td></tr><tr><th style="text-align:center">表头</th><td><p>末格</p><p></p></td></tr></tbody></table></div>';
 

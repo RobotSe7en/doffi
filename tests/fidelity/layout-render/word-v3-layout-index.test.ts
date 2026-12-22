@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@doffi/core/internal";
-import { wordV3NodePage } from "../../../packages/render/src/word-v3/page-projection.js";
-import { WordLayoutIndex } from "../../../packages/render/src/word-v3/layout-index.js";
+import { wordV3NodePage } from "../../../packages/render/src/word/page-projection.js";
+import { WordLayoutIndex } from "../../../packages/render/src/word/layout-index.js";
 
 function index(count = 100): WordLayoutIndex {
   const shared = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "layout" }), { kind: "document" })).styles.word;

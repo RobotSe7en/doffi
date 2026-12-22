@@ -6,7 +6,7 @@ import type {
   WorkbookRange,
   WorkbookV3FillOptions,
 } from "@doffi/core";
-import type { WorkbookEditorController } from "../../workbook-v3/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 export interface WorkbookFillSeriesDialogProps {
   readonly open: boolean;

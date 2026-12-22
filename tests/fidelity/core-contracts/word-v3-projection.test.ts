@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
-import { projectWordChunk, samePathElement, wordChunkHtml } from "../../../packages/core/src/word-v3/block-projection.js";
+import { projectWordChunk, samePathElement, wordChunkHtml } from "../../../packages/core/src/word/block-projection.js";
 import type { ChunkProjectionSnapshot, KernelValue } from "../../../packages/core/src/kernel/types.js";
-import type { WordStyles, WordSourceElement } from "../../../packages/core/src/word-v3/types.js";
+import type { WordStyles, WordSourceElement } from "../../../packages/core/src/word/types.js";
 
 const element = (id: string, tagName = "span", css = "original"): WordSourceElement => ({ kind: "element", tagName, attributes: { "data-node-id": id, class: css }, children: [] });
 it("compares only own path attributes regardless of order or prototype", () => {

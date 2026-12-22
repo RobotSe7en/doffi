@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import {expect,it} from "vitest";
 import {createWorkbookKernelSession,InMemoryWorkbookChunkStore,workbookV3SheetMetadata,defaultWorkbookPrint} from "@doffi/core";
-import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "../../../packages/office/src/xlsx-v3/codec.js";
+import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 import {unzipSync,strFromU8} from "fflate";
 async function open(bytes:Uint8Array) {
     const store=new InMemoryWorkbookChunkStore();

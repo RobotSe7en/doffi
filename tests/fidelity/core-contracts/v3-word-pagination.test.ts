@@ -7,7 +7,7 @@ import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
 import type { WordRenderReport } from "@doffi/render/contracts";
 import type { NodeWebFont } from "../../../packages/node/src/render.js";
-import { renderToPdfPng } from "../../../packages/node/src/v3/render-pdf-png.js";
+import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
 import { createWordV3Browser, wordStoreData } from "../shared/word-browser-harness.mjs";
 

@@ -1,6 +1,6 @@
 import { presentationSystemOutline } from "../../../packages/render/src/presentation/typography.js";
 import { describe, expect, it } from "vitest";
-import { nextPresentationV3FontScale, growPresentationV3TextBox, songAdvanceAdjustment } from "../../../packages/render/src/presentation-v3/text-layout.js";
+import { nextPresentationV3FontScale, growPresentationV3TextBox, songAdvanceAdjustment } from "../../../packages/render/src/presentation/stage/text-layout.js";
 describe("presentation v3 bounded native text fitting", () => {
   it("reserves synthetic outlines for single-weight Mac CJK faces without a registered replacement", () => {
     for (const face of ["仿宋", "simhei", "kaiti", "新宋体"]) {

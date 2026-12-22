@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 
 async function fixture() {
   const shared: WorkbookSharedData = { sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: 1000, columnCount: 26, tileIds: ["s1.t0.0", "s1.t1.0"] }, { sheetId: "s2", name: "Sheet2", rowCount: 1000, columnCount: 26, tileIds: ["s2.t0.0", "s2.t1.0", "s2.t2.0"] }], strings: [""], styles: [null], dateSystem: "1900" };

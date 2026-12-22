@@ -15,14 +15,14 @@ import type {
 } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
 import type { FontResolution } from "@doffi/render";
-import { mountWorkbookEditor } from "../../workbook-v3/editor.js";
-import type { WorkbookEditorController } from "../../workbook-v3/editor.js";
+import { mountWorkbookEditor } from "../../editors/workbook/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import type {
   WorkbookV3EditorState,
   WorkbookV3ActiveCellSnapshot,
   WorkbookV3FindMatch,
-} from "../../workbook-v3/index.js";
-import type { WorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
+} from "../../editors/workbook/index.js";
+import type { WorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
 import { createWorkbenchCommandRegistry } from "../command-registry.js";
 import type {
   WorkbenchCommandRegistry,

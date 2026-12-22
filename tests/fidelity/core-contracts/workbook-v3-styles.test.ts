@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { readWorkbookV3Styles } from "../../../packages/core/src/workbook-v3/workbook-session.js";
+import { readWorkbookV3Styles } from "../../../packages/core/src/workbook/columnar/workbook-session.js";
 import { StyleTokensSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import type { ChunkStyleTokens } from "../../../packages/core/src/chunk-package/schema.js";
-import { InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook-v3/storage.js";
+import { InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/storage.js";
 
 const shared = { dateSystem: "1900", sheets: [{ sheetId: "s", name: "Actual 500k", rowCount: 500000, columnCount: 20, tileIds: Array.from({ length: 1954 }, (_, index) => "s.t" + index + ".0") }], strings: ["", ...Array.from({ length: 10000 }, (_, index) => "中文" + index)], styles: [null] };
 const tokens = (): ChunkStyleTokens => ({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: shared } });

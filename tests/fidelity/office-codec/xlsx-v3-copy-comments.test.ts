@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { it, expect } from "vitest";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookCommentThreads } from "@doffi/core";
-import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx-v3/codec.js";
+import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 
 it.each(["09-classic-notes", "10-modern-threads"])("copies %s with independent comment identities across native reopen", async name => {
     const fixture = new Uint8Array(readFileSync(new URL("../../../examples/xlsx/" + name + ".xlsx", import.meta.url)));

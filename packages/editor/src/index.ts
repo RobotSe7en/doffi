@@ -1,4 +1,4 @@
-export { WordEditorController, mountWordEditor } from "./word-v3/index.js";
+export { WordEditorController, mountWordEditor } from "./editors/word/index.js";
 export type {
   WordV3ChromeOptions,
   WordV3EditorOptions,
@@ -24,8 +24,8 @@ export type {
   WordV3DefaultTemplate,
   WordV3TemplateStorage,
   WordV3AutoTextEntry,
-} from "./word-v3/index.js";
-export { WorkbookEditorController, mountWorkbookEditor } from "./workbook-v3/index.js";
+} from "./editors/word/index.js";
+export { WorkbookEditorController, mountWorkbookEditor } from "./editors/workbook/index.js";
 export type {
   WorkbookV3EditorOptions,
   WorkbookV3CellEdit,
@@ -40,8 +40,8 @@ export type {
   WorkbookV3ActiveCellSnapshot,
   WorkbookV3ClipboardSnapshot,
   WorkbookV3SelectionFormat,
-} from "./workbook-v3/index.js";
-export { PresentationEditorController, mountPresentationEditor } from "./presentation-v3/index.js";
+} from "./editors/workbook/index.js";
+export { PresentationEditorController, mountPresentationEditor } from "./editors/presentation/index.js";
 export type {
   PresentationV3EditorOptions,
   PresentationTextInputOptions,
@@ -53,4 +53,4 @@ export type {
   PresentationV3TableCellRef,
   PresentationV3TextFormatState,
   PresentationV3TextFormatValues,
-} from "./presentation-v3/index.js";
+} from "./editors/presentation/index.js";

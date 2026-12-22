@@ -6,7 +6,7 @@ import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { writeChunkedPackageEnvelope } from "../../../packages/node/src/v3/package-io.js";
+import { writeChunkedPackageEnvelope } from "../../../packages/node/src/chunked/package-io.js";
 import { nativeStore } from "../shared/v3-fixtures.js";
 it("renders one PNG through the one-shot CLI and exits after closing Chromium", async () => { const dir = await mkdtemp(join(tmpdir(), "doffi-node-v3-cli-render-")); try {
     const input = join(dir, "package.json"), output = join(dir, "page.png"), store = await nativeStore("docx");

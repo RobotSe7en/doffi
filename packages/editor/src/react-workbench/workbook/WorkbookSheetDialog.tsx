@@ -2,7 +2,7 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import type { WorkbookKernelSession } from "@doffi/core";
-import type { WorkbookEditorController } from "../../workbook-v3/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 export interface WorkbookSheetDialogProps {
   readonly open: boolean;

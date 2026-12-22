@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WorkbenchContextMenuItem } from "../contracts.js";
 import { OfficeMenu } from "../OfficeMenu.js";
-import { wordV3DomPoint } from "../../word-v3/selection.js";
+import { wordV3DomPoint } from "../../editors/word/selection.js";
 import { firstWordWorkbenchParagraph } from "./WordPanels.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 export interface WordContextMenuProps {

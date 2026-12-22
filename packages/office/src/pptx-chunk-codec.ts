@@ -1,7 +1,7 @@
 import { withNativeLimits } from "./native-limits.js";
-import { attachPptxMediaInParts, detachPptxMediaFromOpc, mediaOwner } from "./pptx-v3/media-codec.js";
+import { attachPptxMediaInParts, detachPptxMediaFromOpc, mediaOwner } from "./pptx/parts/media-codec.js";
 import { encodeUtf8, decodeUtf8 } from "./ooxml/codecs.js";
-import { replayPptxNativeResidualsInParts } from "./pptx-v3/native-residual.js";
+import { replayPptxNativeResidualsInParts } from "./pptx/parts/native-residual.js";
 import { createDocumentKernel, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
 import { assemblePresentationPackage, createPresentationChunkPlan, openContentModelFromCas } from "@doffi/core/internal";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, PresentationCasReference, PresentationNativeResidual, SlideChunkView } from "@doffi/core";
