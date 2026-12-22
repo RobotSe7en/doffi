@@ -32,4 +32,4 @@ pnpm test:fidelity:smoke
 
 ## 交付
 
-按[架构边界](architecture.md)修改实现与测试，维护[迁移表](api-migration.md)。包保持私有，工作区版本为 `0.0.0`。不要提交缓存、构建目录、私有文件、字体或临时压缩包。性能验证按[测试指南](testing-performance.md)串行运行。
+按[架构边界](architecture.md)修改实现与测试，维护[迁移表](api-migration.md)与[变更日志](../CHANGELOG.md)。各包当前版本为 `0.1.0` 并暂保持 `private: true`；发版产物使用 `pnpm pack:packages` 生成 5 个 `.tgz` 归档。不要提交缓存、构建目录、私有文件、字体或临时压缩包。性能验证按[测试指南](testing-performance.md)串行运行。
