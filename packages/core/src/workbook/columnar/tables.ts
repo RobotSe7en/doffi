@@ -8,9 +8,9 @@ import { rewriteFormula, copyFormula, type FormulaReferenceChange } from "../for
 import { printStructuredReference } from "../structured-reference.js";
 import { assertName, nameBindings } from "./names.js";
 import { containsPoint, overlap } from "./range-content.js";
-import { workbookV3SheetMetadata, workbookV3ShiftMetadata, type WorkbookV3Catalog } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftMetadata, type WorkbookCatalog } from "./structure.js";
 import type { WorkbookCell } from "./types.js";
-import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
+import type { WorkbookCellOperationValue } from "./cell-operations.js";
 import type { RangePlan } from "./range-plan.js";
 
 const formula = z.string().max(8192).startsWith("=").nullable().optional();
@@ -33,7 +33,7 @@ export const tableEditSchema = z.discriminatedUnion("kind", [
 ]);
 export type WorkbookTableEdit = z.infer<typeof tableEditSchema>;
 const fail = (message: string): never => { throw new DocumentError("InvalidOperation", message); };
-type Cell = WorkbookV3CellOperationValue;
+type Cell = WorkbookCellOperationValue;
 type Read = (sheetId: string, row: number, column: number) => Promise<WorkbookCell>;
 
 function tableTotal(table: WorkbookTable, column: WorkbookTableColumn): WorkbookCell {
@@ -47,8 +47,8 @@ function tableTotal(table: WorkbookTable, column: WorkbookTableColumn): Workbook
 
 /** Resolve structured names once against the unmodified directory. Retarget
  * incoming cell, name and rule formulas before installing the new definition. */
-export function tableReferences(before: WorkbookV3Catalog, changes: readonly FormulaReferenceChange[]) {
-    const sheets = before.sheets.map(workbookV3SheetMetadata), names = before.definedNames as unknown as WorkbookDefinedName[];
+export function tableReferences(before: WorkbookCatalog, changes: readonly FormulaReferenceChange[]) {
+    const sheets = before.sheets.map(workbookSheetMetadata), names = before.definedNames as unknown as WorkbookDefinedName[];
     const normal = nameBindings(sheets, names), nested = nameBindings(sheets, names, true);
     const tables = sheets.flatMap(sheet => (sheet.tables ?? []).map(table => ({ sheet: sheet.name, name: table.name, range: table.range,
         header: table.header, totals: table.totals, columns: table.columns.map(column => column.name) })));
@@ -65,9 +65,9 @@ export function tableReferences(before: WorkbookV3Catalog, changes: readonly For
         if (!cell.formula || !changes.length) return entry;
         return { ...entry, cell: { ...cell, formula: rewrite(cell.formula, entry.sheetId, entry) } };
     };
-    const apply = (catalog: WorkbookV3Catalog) => {
+    const apply = (catalog: WorkbookCatalog) => {
         if (!changes.length) return catalog;
-        const metadata = (value: KernelValue, sheet: string) => workbookV3ShiftMetadata(value, undefined, (expression, origin) => rewrite(expression, sheet, origin));
+        const metadata = (value: KernelValue, sheet: string) => workbookShiftMetadata(value, undefined, (expression, origin) => rewrite(expression, sheet, origin));
         return { ...catalog, sheets: catalog.sheets.map(sheet => sheet.metadata ?
             { ...sheet, metadata: metadata(sheet.metadata, sheet.sheetId), rulesChanged: true } : sheet),
             visualRules: catalog.visualRules.map(rule => metadata(rule as unknown as KernelValue, rule.sheetId) as unknown as typeof rule),
@@ -93,10 +93,10 @@ function checkRegion(sheet: WorkbookSheet, current: WorkbookTable | undefined, a
         sheet.autoFilter && overlap(sheet.autoFilter.range, area)) fail("智能表不能和合并单元格、其他智能表或筛选区域重叠。");
 }
 
-export async function planTable(catalog: WorkbookV3Catalog, sheetId: string, edit: WorkbookTableEdit,
+export async function planTable(catalog: WorkbookCatalog, sheetId: string, edit: WorkbookTableEdit,
     read: Read, allocate: () => string, supplied: readonly Cell[] = []) {
     const sheet = catalog.sheets.find(item => item.sheetId === sheetId)!;
-    const metadata = workbookV3SheetMetadata(sheet);
+    const metadata = workbookSheetMetadata(sheet);
     const old = edit.kind === "create" ? undefined : metadata.tables?.find(table => table.tableId === edit.tableId);
     const versions = sheet.tableVersions ?? {};
     if (edit.kind !== "create" && (!old || edit.version !== undefined && edit.version !== (versions[edit.tableId] ?? null)))
@@ -118,7 +118,7 @@ export async function planTable(catalog: WorkbookV3Catalog, sheetId: string, edi
             to.row >= sheet.rowCount || to.column >= sheet.columnCount) fail("请在当前工作表内选择至少一行数据，并为标题和汇总行留出空间。");
         checkRegion(metadata, old, area);
         const used = new Set((catalog.definedNames as unknown as WorkbookDefinedName[]).map(entry => entry.name.toUpperCase()));
-        for (const item of catalog.sheets) for (const table of workbookV3SheetMetadata(item).tables ?? [])
+        for (const item of catalog.sheets) for (const table of workbookSheetMetadata(item).tables ?? [])
             if (table.tableId !== tableId) used.add(table.name.toUpperCase());
         let number = 1;
         while (used.has("TABLE" + number)) number++;
@@ -199,11 +199,11 @@ export async function planTable(catalog: WorkbookV3Catalog, sheetId: string, edi
         }
     }
     const refs = tableReferences(catalog, changes), versionId = allocate();
-    const change = (input: WorkbookV3Catalog): WorkbookV3Catalog => {
+    const change = (input: WorkbookCatalog): WorkbookCatalog => {
         const next = refs.apply(input);
         return { ...next, sheets: next.sheets.map(item => {
             if (item.sheetId !== sheetId) return item;
-            const current = workbookV3SheetMetadata(item);
+            const current = workbookSheetMetadata(item);
             current.tables = (current.tables ?? []).flatMap(t => t.tableId !== tableId ? [t] : table ? [table] : []);
             if (!old && table) current.tables.push(table);
             const tableVersions = { ...item.tableVersions };

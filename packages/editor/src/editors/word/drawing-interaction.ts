@@ -2,7 +2,7 @@ import { WordDrawingCanvas } from "./drawing-canvas.js";
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordDrawing, WordDrawingChanges, WordDrawingMeasurements } from "@doffi/core";
 import type { WordEditorController } from "./editor.js";
-import { wordV3DomPoint } from "./selection.js";
+import { wordDomPoint } from "./selection.js";
 
 // The dragged corner moves in page coordinates. Keep its opposite corner
 // fixed as the rectangle changes size around its rotated centre.
@@ -27,7 +27,7 @@ function wordResizeDelta(drawing: DeepReadonly<WordDrawing>, corner: string, dx:
 /** Selection, gestures and text-story entry over the current Kernel drawings.
  * The overlay and in-progress transforms are disposable paint. Only pointer-up
  * commits geometry; Escape and pointercancel preserve both source and history. */
-export class WordV3DrawingInteraction {
+export class WordDrawingInteraction {
   readonly element: HTMLElement;
   readonly tools:WordDrawingCanvas;
   private selected: readonly string[] = [];
@@ -101,7 +101,7 @@ export class WordV3DrawingInteraction {
     const id=span.dataset.wordSourceNode!,session=this.editor.session,chunkId=session.loadedChunkIds.find(chunk=>session.getChunk(chunk)?.nodes.has(id));
     if(!chunkId)return;
     root.dataset.wordChunkId=chunkId;root.contentEditable="true";this.textRoot=root;this.textObject=frame.dataset.sdkWordObject;
-    const document=root.ownerDocument as Document&{caretRangeFromPoint?(x:number,y:number):Range|null},hit=event && document.caretRangeFromPoint?.(event.clientX,event.clientY),point=hit&&root.contains(hit.startContainer)?wordV3DomPoint(this.editor.canvas.stage,hit.startContainer,hit.startOffset):undefined;
+    const document=root.ownerDocument as Document&{caretRangeFromPoint?(x:number,y:number):Range|null},hit=event && document.caretRangeFromPoint?.(event.clientX,event.clientY),point=hit&&root.contains(hit.startContainer)?wordDomPoint(this.editor.canvas.stage,hit.startContainer,hit.startOffset):undefined;
     this.editor.selection.set(point??{chunkId,nodeId:id,offset:Number(span.dataset.wordFrom??0)});this.editor.canvas.stage.focus({preventScroll:true});this.editor.input.restore();this.editor.changedSelection();this.paint();
   };
   private endText():void {if(this.textRoot)this.textRoot.contentEditable="false";this.textRoot=undefined;this.textObject=undefined;}

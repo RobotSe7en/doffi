@@ -1,5 +1,5 @@
 import { wordParagraphContentEnd } from "@doffi/core";
-import { wordV3DomPoint, type WordV3Range, type WordV3Selection } from "./selection.js";
+import { wordDomPoint, type WordRange, type WordSelection } from "./selection.js";
 
 const arrow = "<svg xmlns='http://www.w3.org/2000/svg' width='20' height='23'><path d='M18 2L18 17L14 13L11 20L8 18L11 12L5 12Z' fill='white' stroke='#212832' stroke-width='1.2'/></svg>";
 const cursor = 'url("data:image/svg+xml,' + encodeURIComponent(arrow) + '") 18 2, default';
@@ -18,7 +18,7 @@ export function wordMarginPage(event: MouseEvent): HTMLElement | undefined {
 
 // Use painted line bands, so soft wraps, zoom and page fragments all resolve
 // to the same UTF-16 positions used by the editor's normal selection.
-function hitLine(stage: HTMLElement, page: Element, y: number): WordV3Range | undefined {
+function hitLine(stage: HTMLElement, page: Element, y: number): WordRange | undefined {
   const body = page.querySelector(".word-v3-body");
   if (!body) return;
   const block = [...body.querySelectorAll("p,h1,h2,h3,h4,h5,h6,li,blockquote")].find(node => {
@@ -59,21 +59,21 @@ function hitLine(stage: HTMLElement, page: Element, y: number): WordV3Range | un
     };
     const from = bound(false), to = bound(true);
     if (from >= to) continue;
-    anchor ??= wordV3DomPoint(stage, node, from);
-    focus = wordV3DomPoint(stage, node, to);
+    anchor ??= wordDomPoint(stage, node, from);
+    focus = wordDomPoint(stage, node, to);
   }
   return anchor && focus ? { anchor, focus } : undefined;
 }
 
-export function bindWordMargin(stage: HTMLElement, selection: WordV3Selection, enabled: () => boolean, changed: () => void, onError: (error: unknown) => void): () => void {
+export function bindWordMargin(stage: HTMLElement, selection: WordSelection, enabled: () => boolean, changed: () => void, onError: (error: unknown) => void): () => void {
   const controller = new AbortController(), options = { signal: controller.signal };
-  let hover: HTMLElement | undefined, drag: WordV3Range | undefined, paragraph = false;
+  let hover: HTMLElement | undefined, drag: WordRange | undefined, paragraph = false;
   const clear = () => { if (hover) hover.style.removeProperty("cursor"); hover = undefined; };
-  const whole = ({ anchor }: WordV3Range): WordV3Range => {
+  const whole = ({ anchor }: WordRange): WordRange => {
     const node = selection.session.getChunk(anchor.chunkId)!.nodes.get(anchor.nodeId)!;
     return { anchor: { ...anchor, offset: 0 }, focus: { ...anchor, offset: wordParagraphContentEnd(node) } };
   };
-  const extend = (start: WordV3Range, end: WordV3Range) => {
+  const extend = (start: WordRange, end: WordRange) => {
     if (selection.compare(end.anchor, start.anchor) < 0) selection.set(start.focus, end.anchor);
     else selection.set(start.anchor, end.focus);
     changed();

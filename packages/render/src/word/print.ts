@@ -5,9 +5,9 @@ import { renderLimits } from "../contracts.js";
 import type { WordWebFont } from "../fonts.js";
 import { WordLayoutIndex } from "./layout-index.js";
 import { OffscreenMeasurePool } from "./measure-pool.js";
-import { WORD_V3_CSS, WordPagePainter } from "./page-dom.js";
+import { WORD_CANVAS_CSS, WordPagePainter } from "./page-dom.js";
 import type { WordPaintedPage } from "./page-dom.js";
-export interface WordV3PrintOptions {
+export interface WordPrintOptions {
   readonly container?: HTMLElement;
   readonly document?: Document;
   readonly fonts?: readonly WordWebFont[];
@@ -20,7 +20,7 @@ export interface WordV3PrintOptions {
   readonly maxPrintNodes?: number;
   readonly onSlice?: (durationMs: number) => void;
 }
-export interface WordV3PrintDocument {
+export interface WordPrintDocument {
   readonly element: HTMLElement;
   readonly pages: readonly HTMLElement[];
   readonly layout: WordLayoutIndex;
@@ -29,7 +29,7 @@ export interface WordV3PrintDocument {
 }
 /** Full output deliberately materializes every physical page. It shares the
  * viewport's inert chunk factory, flow measurements and page projections. */
-export async function renderWordV3Print(session: WordKernelSession, options: WordV3PrintOptions = {}): Promise<WordV3PrintDocument> {
+export async function renderWordPrint(session: WordKernelSession, options: WordPrintOptions = {}): Promise<WordPrintDocument> {
   const document = options.document ?? options.container?.ownerDocument ?? globalThis.document;
   if (!document) throw new DocumentError("InvalidOperation", "Word print needs a browser document.");
   // Measurement and complete-output budgets have different lifetimes: the
@@ -40,7 +40,7 @@ export async function renderWordV3Print(session: WordKernelSession, options: Wor
   encodeThemeCss(session.getStyles().themeCss);
   const element = document.createElement("div"), root = element.attachShadow({ mode: "open" }), measureHost = document.createElement("div");
   const style = document.createElement("style");
-  style.textContent = WORD_V3_CSS + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
+  style.textContent = WORD_CANVAS_CSS + "@media print{.word-v3-page{box-shadow:none;margin:0!important}}";
   const theme = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; theme.textContent = session.getStyles().themeCss;
   root.append(style, theme, measureHost); (options.container ?? document.body).append(element);
   const layout = new WordLayoutIndex(session.getStyles().word), painted: WordPaintedPage[] = [];

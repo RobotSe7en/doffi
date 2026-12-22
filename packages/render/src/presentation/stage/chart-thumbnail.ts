@@ -3,7 +3,7 @@ import { chartThemePalette } from "../../chart.js";
 import { resolvedColor } from "../../drawing/appearance.js";
 import { chartCategoryAxis, chartValueFraction, chartValueScale } from "../../chart-axis.js";
 import { clipChartValueSegment } from "../../chart-clipping.js";
-export interface PresentationV3ChartThumbnailPlan {
+export interface PresentationChartThumbnailPlan {
   readonly kind: "column" | "line" | "pie";
   readonly bars: readonly { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly series: number }[];
   readonly lines: readonly { readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number; readonly series: number }[];
@@ -11,7 +11,7 @@ export interface PresentationV3ChartThumbnailPlan {
 }
 /** Low-resolution navigation geometry shares the chart renderer's first-party
  * scale, category placement and value clipping; it preserves the chart family. */
-export function planPresentationV3ChartThumbnail(chart: DeepReadonly<PresentationChart>, data: DeepReadonly<PresentationDataSet>, width: number, height: number): PresentationV3ChartThumbnailPlan {
+export function planPresentationChartThumbnail(chart: DeepReadonly<PresentationChart>, data: DeepReadonly<PresentationDataSet>, width: number, height: number): PresentationChartThumbnailPlan {
   const bars: { x: number; y: number; width: number; height: number; series: number }[] = [], lines: { x1: number; y1: number; x2: number; y2: number; series: number }[] = [], slices: { cx: number; cy: number; radius: number; from: number; to: number; index: number }[] = [];
   if (chart.kind === "pie") {
     const values = data.series[0]?.values ?? [], maximum = Math.max(0, ...values.map(value => Math.max(0, value ?? 0))), sum = maximum ? values.reduce<number>((total, value) => total + Math.max(0, value ?? 0) / maximum, 0) : 0; let angle = (chart.firstSliceAngle ?? 0) * Math.PI / 180 - Math.PI / 2;
@@ -51,7 +51,7 @@ export function thumbnailChartPalette(document: Document, chart: DeepReadonly<Pr
   if (chart.kind === "pie") return colors[0] ? [colors[0]] : accents;
   return colors.map((color, index) => color ?? accents[index % accents.length]!);
 }
-export function paintPresentationV3ChartThumbnail(context: CanvasRenderingContext2D, plan: PresentationV3ChartThumbnailPlan, width: number, height: number, palette: readonly string[]): void {
+export function paintPresentationChartThumbnail(context: CanvasRenderingContext2D, plan: PresentationChartThumbnailPlan, width: number, height: number, palette: readonly string[]): void {
   if (plan.kind !== "pie") { context.strokeStyle = "#777"; context.lineWidth = 1; context.beginPath(); context.moveTo(10, 5); context.lineTo(10, height - 10); context.lineTo(width - 5, height - 10); context.stroke(); }
   for (const bar of plan.bars) { context.fillStyle = palette[bar.series % palette.length]!; context.fillRect(bar.x, bar.y, bar.width, bar.height); }
   for (const line of plan.lines) { context.strokeStyle = palette[line.series % palette.length]!; context.lineWidth = 2; context.beginPath(); context.moveTo(line.x1, line.y1); context.lineTo(line.x2, line.y2); context.stroke(); }

@@ -17,8 +17,8 @@ it("MAC-FONT-LATE preserves active composition, logical selection and subsequent
   await browser.page.route("**/mac-late-font.woff2", async route => { requested(); await gate; await route.fulfill({ path: "apps/playground/src/assets/word-fonts/serif-regular.woff2", contentType: "font/woff2" }); });
   try {
     await browser.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "mac-font", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
-      await s.open(); const errors: string[] = [], fonts = [...w.wordV3Fonts, { family: "Mac Parity Late Serif", aliases: [], load: async () => (await fetch("/mac-late-font.woff2")).arrayBuffer() }], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { background: false, fonts }, onError: (error: Error) => errors.push(error.message) });
+      const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "mac-font", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
+      await s.open(); const errors: string[] = [], fonts = [...w.wordFonts, { family: "Mac Parity Late Serif", aliases: [], load: async () => (await fetch("/mac-late-font.woff2")).arrayBuffer() }], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { background: false, fonts }, onError: (error: Error) => errors.push(error.message) });
       await e.ready;
       const chunkId = s.loadedChunkIds.find((id: string) => s.getChunk(id).blocks.some((node: any) => node.textRange)), paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), first = { chunkId, nodeId: paragraph.nodeId }, text = paragraph.text;
       e.selection.set({ ...first, offset: 0 }, { ...first, offset: text.length }); e.input.restore();

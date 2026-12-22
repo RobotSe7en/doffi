@@ -1,10 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { ItemId, WordChunkView, WordKernelSession, WordNodeView } from "@doffi/core";
 
-export interface WordV3Point { readonly chunkId: string; readonly nodeId: string; readonly offset: number; readonly item?: ItemId; readonly side?: "before" | "after" }
-export interface WordV3Range { readonly anchor: WordV3Point; readonly focus: WordV3Point }
-export interface WordV3TextPart { readonly chunkId: string; readonly node: WordNodeView; readonly from: number; readonly to: number }
-export const wordV3Paragraphs = (view: WordChunkView, activeNodeId?: string): WordNodeView[] => {
+export interface WordPoint { readonly chunkId: string; readonly nodeId: string; readonly offset: number; readonly item?: ItemId; readonly side?: "before" | "after" }
+export interface WordRange { readonly anchor: WordPoint; readonly focus: WordPoint }
+export interface WordTextPart { readonly chunkId: string; readonly node: WordNodeView; readonly from: number; readonly to: number }
+export const wordParagraphs = (view: WordChunkView, activeNodeId?: string): WordNodeView[] => {
   const result: WordNodeView[] = [];
   const seen = new Set<string>();
   const visit = (node: WordNodeView): void => { if (seen.has(node.nodeId)) return; seen.add(node.nodeId); if (node.text !== undefined) result.push(node); else node.children.forEach(visit); };
@@ -18,10 +18,10 @@ export const wordV3Paragraphs = (view: WordChunkView, activeNodeId?: string): Wo
   } else stories.forEach(visit);
   return result;
 };
-const paragraphs = wordV3Paragraphs;
+const paragraphs = wordParagraphs;
 /** Kernel coordinates remain authoritative even when neither endpoint has DOM. */
-export class WordV3Selection {
-  private value: WordV3Range | undefined;
+export class WordSelection {
+  private value: WordRange | undefined;
   // Logical endpoints can outlive their mounted pages. No intermediate
   // source is required to resolve a permanent anchor or focus item.
   private readonly endpoints = new Set<string>();
@@ -29,15 +29,15 @@ export class WordV3Selection {
   private readonly order: Map<string, number>;
   private readonly paragraphOrder = new WeakMap<WordChunkView, Map<string, number>>();
   constructor(readonly session: WordKernelSession) { this.order = new Map(session.getStyles().word.chunks.map((d, i) => [d.chunkId, i])); }
-  get range(): WordV3Range | undefined { return this.value ? { anchor: this.resolve(this.value.anchor), focus: this.resolve(this.value.focus) } : undefined; }
-  private point(point: WordV3Point): WordV3Point {
+  get range(): WordRange | undefined { return this.value ? { anchor: this.resolve(this.value.anchor), focus: this.resolve(this.value.focus) } : undefined; }
+  private point(point: WordPoint): WordPoint {
     const loaded = this.session.loadedChunk(point.chunkId), node = loaded.view.nodes.get(point.nodeId);
     if (!node || node.from === undefined || !Number.isInteger(point.offset) || point.offset < 0 || point.offset > (node.text?.length ?? 0)) throw new DocumentError("InvalidOperation", "Selection is outside its source paragraph.");
     if (!node.text?.length) return { chunkId: point.chunkId, nodeId: point.nodeId, offset: 0, ...(node.textRange ? { item: node.textRange.start, side: "after" as const } : {}) };
     const end = point.offset === node.text.length;
     return { chunkId: point.chunkId, nodeId: point.nodeId, offset: point.offset, item: loaded.index.itemAt(node.from + point.offset - (end ? 1 : 0)), side: end ? "after" : "before" };
   }
-  private resolve(point: WordV3Point): WordV3Point {
+  private resolve(point: WordPoint): WordPoint {
     const loaded = this.session.loadedChunk(point.chunkId), location = point.item ? loaded.index.locate(point.item) : undefined;
     let node = loaded.view.nodes.get(point.nodeId);
     if (node?.textRange && point.item && point.item.actor === node.textRange.start.actor && point.item.seq === node.textRange.start.seq) return { ...point, offset: 0 };
@@ -48,21 +48,21 @@ export class WordV3Selection {
     return location && node?.from !== undefined ? { ...point, nodeId: node.nodeId, offset: Math.max(0, Math.min(node.text?.length ?? 0, location.offset - node.from + (point.side === "after" && !location.deleted ? 1 : 0))) } : point;
   }
 
-  set(anchor: WordV3Point, focus: WordV3Point = anchor): void {
+  set(anchor: WordPoint, focus: WordPoint = anchor): void {
     this.value = { anchor: this.point(anchor), focus: this.point(focus) };
     this.endpoints.clear();
     this.endpoints.add(anchor.chunkId);
     this.endpoints.add(focus.chunkId);
     this.releaseEndpoints ??= this.session.protectReadChunks?.(() => this.endpoints);
   }
-  extend(focus: WordV3Point): void { this.set(this.range?.anchor ?? focus, focus); }
+  extend(focus: WordPoint): void { this.set(this.range?.anchor ?? focus, focus); }
   clear(): void {
     this.value = undefined;
     this.endpoints.clear();
     this.releaseEndpoints?.();
     this.releaseEndpoints = undefined;
   }
-  compare(a: WordV3Point, b: WordV3Point): number {
+  compare(a: WordPoint, b: WordPoint): number {
     const chunk = (this.order.get(a.chunkId) ?? -1) - (this.order.get(b.chunkId) ?? -1);
     if (chunk) return chunk;
     const view = this.session.getChunk(a.chunkId)!;
@@ -70,7 +70,7 @@ export class WordV3Selection {
     if (!indices) { indices = new Map(paragraphs(view, "*").map((node, i) => [node.nodeId, i])); this.paragraphOrder.set(view, indices); }
     return (indices.get(a.nodeId) ?? -1) - (indices.get(b.nodeId) ?? -1) || a.offset - b.offset;
   }
-  ordered(): readonly [WordV3Point, WordV3Point] | undefined { const range = this.range; return range ? this.compare(range.anchor, range.focus) <= 0 ? [range.anchor, range.focus] : [range.focus, range.anchor] : undefined; }
+  ordered(): readonly [WordPoint, WordPoint] | undefined { const range = this.range; return range ? this.compare(range.anchor, range.focus) <= 0 ? [range.anchor, range.focus] : [range.focus, range.anchor] : undefined; }
   async selectAll(): Promise<void> {
     const active = this.range?.focus, view = active && this.session.getChunk(active.chunkId);
     if (active && view) {
@@ -82,7 +82,7 @@ export class WordV3Selection {
       }
     }
     const ids = this.session.getStyles().word.chunks.filter(d => d.sectionIndex !== undefined).map(d => d.chunkId);
-    let first: WordV3Point | undefined, last: WordV3Point | undefined;
+    let first: WordPoint | undefined, last: WordPoint | undefined;
     for (const id of ids) { await this.session.ensureChunksLoaded([id]); const node = paragraphs(this.session.getChunk(id)!)[0]; if (node) { first = { chunkId: id, nodeId: node.nodeId, offset: 0 }; break; } }
     for (let i = ids.length - 1; i >= 0; i--) { const id = ids[i]!; await this.session.ensureChunksLoaded([id]); const nodes = paragraphs(this.session.getChunk(id)!); const node = nodes[nodes.length - 1]; if (node) { last = { chunkId: id, nodeId: node.nodeId, offset: node.text!.length }; break; } }
     if (first && last) this.set(first, last);
@@ -97,9 +97,9 @@ export class WordV3Selection {
     }
     for (const id of ids) { if (cancelled() || this.value !== selected) return; await this.session.ensureChunksLoaded([id]); }
   }
-  async parts(): Promise<readonly WordV3TextPart[]> {
+  async parts(): Promise<readonly WordTextPart[]> {
     const ordered = this.ordered(); if (!ordered) return [];
-    const [start, end] = ordered, parts: WordV3TextPart[] = [], ids = this.session.getStyles().word.chunks;
+    const [start, end] = ordered, parts: WordTextPart[] = [], ids = this.session.getStyles().word.chunks;
     for (let i = this.order.get(start.chunkId)!; i <= this.order.get(end.chunkId)!; i++) {
       if (ids[i]!.sectionIndex === undefined && start.chunkId !== end.chunkId) continue;
       const id = ids[i]!.chunkId; await this.session.ensureChunksLoaded([id]);
@@ -146,11 +146,11 @@ export class WordV3Selection {
 }
 
 /** A transient mounted fragment coordinate; never persisted as semantic selection. */
-export function wordV3DomPage(node: Node | null): number | undefined {
+export function wordDomPage(node: Node | null): number | undefined {
   const element = node?.nodeType === 1 ? node as Element : node?.parentElement;
   const page = element?.closest<HTMLElement>("[data-word-page-index]"); return page ? Number(page.dataset.wordPageIndex) : undefined;
 }
-export function wordV3DomPoint(stage: HTMLElement, node: Node | null, offset: number): WordV3Point | undefined {
+export function wordDomPoint(stage: HTMLElement, node: Node | null, offset: number): WordPoint | undefined {
   if (!node) return undefined;
   const element = node.nodeType === 1 ? node as Element : node.parentElement;
   let span = element?.closest<HTMLElement>("[data-word-source-node]");
@@ -175,13 +175,13 @@ export function wordV3DomPoint(stage: HTMLElement, node: Node | null, offset: nu
   try { range.setEnd(node, offset); } catch { return undefined; }
   return { chunkId, nodeId: span.dataset.wordSourceNode!, offset: Math.min(Number(span.dataset.wordTo), Number(span.dataset.wordFrom) + range.toString().length) };
 }
-export function wordV3NativeSelection(stage: HTMLElement): Selection | null {
+export function wordNativeSelection(stage: HTMLElement): Selection | null {
   const root = stage.getRootNode() as ShadowRoot & { getSelection?(): Selection | null };
   return root.getSelection?.() ?? stage.ownerDocument.getSelection();
 }
-export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIndex?: number): { node: Node; offset: number } | undefined {
+export function wordDomBoundary(stage: HTMLElement, point: WordPoint, pageIndex?: number): { node: Node; offset: number } | undefined {
   const candidates = [...stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(point.nodeId) + '"]')];
-  if (pageIndex !== undefined) candidates.sort((a, b) => Number(wordV3DomPage(b) === pageIndex) - Number(wordV3DomPage(a) === pageIndex));
+  if (pageIndex !== undefined) candidates.sort((a, b) => Number(wordDomPage(b) === pageIndex) - Number(wordDomPage(a) === pageIndex));
   for (const span of candidates) {
     if (span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId !== point.chunkId) continue;
     const from = Number(span.dataset.wordFrom), to = Number(span.dataset.wordTo);
@@ -195,14 +195,14 @@ export function wordV3DomBoundary(stage: HTMLElement, point: WordV3Point, pageIn
   }
   if (point.offset === 0) {
     const elements = [...stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(point.nodeId) + '"]')];
-    if (pageIndex !== undefined) elements.sort((a, b) => Number(wordV3DomPage(b) === pageIndex) - Number(wordV3DomPage(a) === pageIndex));
+    if (pageIndex !== undefined) elements.sort((a, b) => Number(wordDomPage(b) === pageIndex) - Number(wordDomPage(a) === pageIndex));
     for (const element of elements) if (element.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId) return { node: element, offset: 0 };
   }
   return undefined;
 }
 /** One viewport-sized canvas paints projected ranges without adding per-run DOM.
  * The bitmap is bounded independently of document height and hardware DPR. */
-export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selection, layer: HTMLCanvasElement, viewport: HTMLElement): void {
+export function paintWordSelection(stage: HTMLElement, logical: WordSelection, layer: HTMLCanvasElement, viewport: HTMLElement): void {
   const width = Math.max(1, viewport.clientWidth), height = Math.max(1, viewport.clientHeight), ratio = viewport.ownerDocument.defaultView!.devicePixelRatio;
   const scale = Math.min(2, Number.isFinite(ratio) ? Math.max(1, ratio) : 1, 4096 / Math.max(width, height));
   const pixelWidth = Math.max(1, Math.ceil(width * scale)), pixelHeight = Math.max(1, Math.ceil(height * scale));
@@ -227,8 +227,8 @@ export function paintWordV3Selection(stage: HTMLElement, logical: WordV3Selectio
     const start = { chunkId, nodeId: span.dataset.wordSourceNode!, offset: Number(span.dataset.wordFrom) }, end = { ...start, offset: Number(span.dataset.wordTo) };
     if (logical.compare(end, ordered[0]) <= 0 || logical.compare(start, ordered[1]) >= 0) continue;
     const range = stage.ownerDocument.createRange(); range.selectNodeContents(span);
-    const from = logical.compare(start, ordered[0]) < 0 ? wordV3DomBoundary(stage, ordered[0]) : undefined;
-    const to = logical.compare(end, ordered[1]) > 0 ? wordV3DomBoundary(stage, ordered[1]) : undefined;
+    const from = logical.compare(start, ordered[0]) < 0 ? wordDomBoundary(stage, ordered[0]) : undefined;
+    const to = logical.compare(end, ordered[1]) > 0 ? wordDomBoundary(stage, ordered[1]) : undefined;
     if (from) range.setStart(from.node, from.offset); if (to) range.setEnd(to.node, to.offset);
     for (const rect of range.getClientRects()) {
       const x = Math.max(left, rect.left), y = Math.max(top, rect.top), endX = Math.min(right, rect.right), endY = Math.min(bottom, rect.bottom);

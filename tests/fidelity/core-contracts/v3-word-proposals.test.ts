@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createWordKernelSession } from "@doffi/core";
-import { syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
+import { syntheticWordEditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
 import {
   readSemanticChunk,
   buildOpsFromAgentPatch,
@@ -9,7 +9,7 @@ import {
 import { appendOps } from "../shared/v3-fixtures.js";
 
 it("scopes a drawing proposal to its root record, preserving unrelated text and rejecting a competing rename", async () => {
-  const store = await syntheticWordV3EditorStore(50),
+  const store = await syntheticWordEditorStore(50),
     clientOptions = { inlineFallback: true };
   const session = createWordKernelSession({
     store,
@@ -70,7 +70,7 @@ it("scopes a drawing proposal to its root record, preserving unrelated text and 
 });
 
 it("anchors a reviewed Word comment to the original characters after concurrent typing", async () => {
-  const store = await syntheticWordV3EditorStore(50),
+  const store = await syntheticWordEditorStore(50),
     clientOptions = { inlineFallback: true };
   const session = createWordKernelSession({
     store,
@@ -116,7 +116,7 @@ it("anchors a reviewed Word comment to the original characters after concurrent 
 });
 
 it("authorizes an inline Word control by its permanent ID and accepts both value and display in one review", async () => {
-  const store = await syntheticWordV3EditorStore(4),
+  const store = await syntheticWordEditorStore(4),
     clientOptions = { inlineFallback: true };
   const author = createWordKernelSession({
     store,

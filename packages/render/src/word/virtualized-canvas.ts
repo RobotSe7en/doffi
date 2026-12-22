@@ -9,7 +9,7 @@ import { wordPageSetup } from "../word-grid.js";
 import { WordLayoutIndex, wordPx, type WordChunkSlice } from "./layout-index.js";
 import { OffscreenMeasurePool } from "./measure-pool.js";
 import type { WordMeasuredChunk, WordPageFragment } from "./measure-pool.js";
-import { WORD_V3_CSS, WordPagePainter } from "./page-dom.js";
+import { WORD_CANVAS_CSS, WordPagePainter } from "./page-dom.js";
 import type { WordPaintedPage } from "./page-dom.js";
 
 export interface WordCanvasPin { readonly id: number }
@@ -169,7 +169,7 @@ export class VirtualizedWordCanvas {
     this.element = document.createElement("div"); this.element.dataset.wordV3Canvas = "";
     this.element.style.cssText = "height:100%;overflow:auto;position:relative;background:#e8ebef;overflow-anchor:none";
     this.root = this.element.attachShadow({ mode: "open" });
-    const sheet = document.createElement("style"); sheet.textContent = WORD_V3_CSS;
+    const sheet = document.createElement("style"); sheet.textContent = WORD_CANVAS_CSS;
     const theme = this.themeStyle = document.createElement("style"); theme.dataset.sdkSourceStyles = ""; applyWordTheme(theme, session.getStyles()); this.appliedThemeCss = session.getStyles().themeCss;
     this.stage = document.createElement("div"); this.stage.className = "word-v3-stage";
     if (document.defaultView?.navigator.platform.startsWith("Mac")) this.stage.dataset.wordMacScreen = "";

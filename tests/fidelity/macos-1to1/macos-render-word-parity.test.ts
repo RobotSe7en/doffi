@@ -15,8 +15,8 @@ async function open(bytes: Uint8Array, blocksPerChunk = 64, measureAll = true, p
   await harness.page.evaluate(async ({data, measureAll, paintDirectoryPrefix}) => {
     const w = window as unknown as Record<string, any>;
     await w.macosParity?.editor.dispose(); await w.macosParity?.session.dispose();
-    const session = w.wordV3.createWordKernelSession({ actorId: "macos-parity", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+    const session = w.wordV3.createWordKernelSession({ actorId: "macos-parity", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) });
     if (paintDirectoryPrefix) {
       // Paint the first paragraph and INDEX while TOA is still being measured.
       const canvas = editor.canvas, options = canvas.measurePool.options, original = options.onProgress;
@@ -49,7 +49,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
         };
         const before = JSON.stringify(session.getStyles()), states = [inspect(editor.canvas.stage)];
         editor.setMode("edit"); await editor.idle(); states.push(inspect(editor.canvas.stage));
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); states.push(inspect(print.pages[0])); print.dispose();
+        const print = await w.wordV3.renderWordPrint(session, { fonts: w.wordFonts }); states.push(inspect(print.pages[0])); print.dispose();
         return { states, sameSource: before === JSON.stringify(session.getStyles()), undo: session.canUndo };
       });
       for (const state of results.states) {
@@ -72,7 +72,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
         const values = [inspect(editor.canvas.stage)]; editor.setMode("edit"); await editor.idle(); values.push(inspect(editor.canvas.stage));
         editor.setMode("readonly"); await editor.idle(); await editor.setLayoutMode("draft"); await editor.canvas.measureAll(); await editor.idle(); values.push(inspect(editor.canvas.stage));
         editor.setMode("edit"); await editor.idle(); values.push(inspect(editor.canvas.stage)); await editor.setLayoutMode("pages"); await editor.canvas.measureAll(); await editor.idle();
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); values.push(inspect(print.pages[0])); print.dispose(); return values;
+        const print = await w.wordV3.renderWordPrint(session, { fonts: w.wordFonts }); values.push(inspect(print.pages[0])); print.dispose(); return values;
       });
       for (const result of results) { expect(result.strike).toContain("linear-gradient"); expect(result.underlineColor).toBe("rgb(204, 0, 0)"); expect(result.hidden).toBe("none"); expect(result.hiddenWidth).toBe(0); expect(result.raisedTop).toBeLessThan(result.baseTop - 2); expect(result.emphasis).toContain("dot"); expect(result.border).toBe("solid"); expect(result.underline).toContain("underline"); expect(result.spaceUnderline).toBe("none"); expect(result.features).toContain("liga"); expect(result.features).toContain("onum"); }
     }
@@ -84,7 +84,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
       const w = window as unknown as Record<string, any>, { editor, session } = w.macosParity;
       const rows = () => [...editor.canvas.stage.querySelectorAll(".sdk-field-line")].map((node: Element) => node.textContent);
       const preview = rows(); editor.setMode("edit"); await editor.idle();
-      const edit = rows(), print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+      const edit = rows(), print = await w.wordV3.renderWordPrint(session, { fonts: w.wordFonts });
       const printed = [...print.pages[0].querySelectorAll(".sdk-field-line")].map((node: Element) => node.textContent); print.dispose(); return { preview, edit, printed, pages: editor.canvas.layout.pageCount(), undo: session.canUndo };
     });
     expect(result.pages).toBe(2); expect(result.undo).toBe(false);
@@ -99,7 +99,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
       if (!target) throw new Error("Missing current INDEX field source.");
       const before = target.outerHTML;
       let code: string | undefined;
-      try { w.wordV3.composeWordV3ChunkFields(document, scope, view, styles, descriptor, scope.querySelectorAll("*").length); } catch (error) { code = (error as { code: string }).code; }
+      try { w.wordV3.composeWordChunkFields(document, scope, view, styles, descriptor, scope.querySelectorAll("*").length); } catch (error) { code = (error as { code: string }).code; }
       return { code, rows: scope.querySelectorAll(".sdk-field-line").length, sameTarget: target.outerHTML === before, undo: session.canUndo };
     });
     expect(result).toMatchObject({ code: "ResourceLimitExceeded", rows: 0, sameTarget: true, undo: false });
@@ -122,7 +122,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
           return { formula: resultText(/^\s*=\s*2026\b/), template: resultText(/^\s*TEMPLATE\b/i), artTiles: art.filter(n => n.querySelector("svg pattern")).length, corners: !!top && !!left && parseFloat(left.style.top) >= parseFloat(top.style.top) + parseFloat(top.style.height) - .1, gradient: effect ? getComputedStyle(effect).backgroundImage : "", filter: effect ? getComputedStyle(effect).filter : "", indexColumns: [...scope.querySelectorAll<HTMLElement>(".sdk-field-display")].map(n => getComputedStyle(n).columnCount), leader: !!scope.querySelector(".sdk-toa-entry .sdk-toa-leader"), autofitColumns: scope.querySelectorAll("table > colgroup > col").length, pictureBullet: !!scope.querySelector<HTMLImageElement>("img.sdk-picture-bullet")?.src, text };
         };
         const states = [inspect(editor.canvas.stage)]; editor.setMode("edit"); await editor.idle(); states.push(inspect(editor.canvas.stage));
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); states.push(inspect(print.pages[0])); print.dispose();
+        const print = await w.wordV3.renderWordPrint(session, { fonts: w.wordFonts }); states.push(inspect(print.pages[0])); print.dispose();
         return { states, errors };
       });
       for (const state of result.states) {
@@ -202,7 +202,7 @@ async function measureStates(inspector: string): Promise<any[]> {
     const preview = inspect(editor.canvas.stage);
     editor.setMode("edit"); await editor.idle();
     const editing = inspect(editor.canvas.stage);
-    const print = await wordV3.renderWordV3Print(session, { fonts: wordV3Fonts });
+    const print = await wordV3.renderWordPrint(session, { fonts: wordFonts });
     const printed = inspect(print.pages[0]); print.dispose();
     return { states: [preview, editing, printed], errors };
   })()`);
@@ -424,7 +424,7 @@ it("locates imported and unsaved XE markers on the final fragment of a multipage
     const paragraph = session.getChunk("s0.c1").blocks[0];
     await session.insertField(paragraph.nodeId, paragraph.text.length, 'XE "Gamma"');
     await editor.idle();
-    const print = await (window as any).wordV3.renderWordV3Print(session, { fonts: (window as any).wordV3Fonts });
+    const print = await (window as any).wordV3.renderWordPrint(session, { fonts: (window as any).wordFonts });
     const page = print.pages.findIndex((item: HTMLElement) => item.textContent?.includes("PHYSICALEND")) + 1;
     const text = print.pages[0].textContent;
     print.dispose();

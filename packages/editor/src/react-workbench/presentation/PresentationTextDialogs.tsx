@@ -7,7 +7,7 @@ import type {
   PresentationTextFormat,
   PresentationTextBoxProperties,
 } from "@doffi/core";
-import type { PresentationV3TextFormatState } from "../../editors/presentation/index.js";
+import type { PresentationTextFormatState } from "../../editors/presentation/index.js";
 import {
   CJK_FONTS,
   officeSizePresets,
@@ -26,7 +26,7 @@ export interface PresentationTextDialogsProps {
   readonly request: PresentationTextDialogRequest | null;
   readonly onClose: () => void;
 }
-const noFormat: PresentationV3TextFormatState = {
+const noFormat: PresentationTextFormatState = {
   bold: false,
   italic: false,
   underline: false,
@@ -170,7 +170,7 @@ function FontDialog({
   request,
   onClose,
 }: FontDialogProps): ReactElement {
-  const [state] = useState<PresentationV3TextFormatState>(
+  const [state] = useState<PresentationTextFormatState>(
       () =>
         runtime.state?.textEditing ??
         runtime.state?.selectionTextFormat ??

@@ -1,6 +1,6 @@
 import type { ReactElement, RefObject } from "react";
 /** File bytes and example selection belong to the Playground host. */
-export interface V3HostControlsProps {
+export interface HostControlsProps {
   readonly fileInputRef: RefObject<HTMLInputElement | null>;
   readonly kind: "Word" | "Workbook" | "Presentation";
   readonly extension: "docx" | "xlsx" | "pptx";
@@ -10,12 +10,12 @@ export interface V3HostControlsProps {
   readonly onFile: (file: File) => void;
   readonly onExample: (path: string) => void;
 }
-export function V3HostFileInput(props: Pick<V3HostControlsProps, "fileInputRef" | "kind" | "extension" | "busy" | "onFile">): ReactElement {
+export function HostFileInput(props: Pick<HostControlsProps, "fileInputRef" | "kind" | "extension" | "busy" | "onFile">): ReactElement {
   return <input ref={props.fileInputRef} type="file" accept={"." + props.extension}
     disabled={props.busy} aria-label={`${props.kind} v3 打开 ${props.extension.toUpperCase()}`} hidden
     onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) props.onFile(file); }} />;
 }
-export function V3HostControls(props: V3HostControlsProps): ReactElement {
+export function HostControls(props: HostControlsProps): ReactElement {
   return (
     <div
       className="v3-host-controls"

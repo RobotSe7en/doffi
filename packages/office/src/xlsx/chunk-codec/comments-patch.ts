@@ -1,7 +1,7 @@
 import { nativeXmlParser } from "./native-xml.js";
 import { VML, VML_EXCEL } from "../vml-notes.js";
 import { createOpaqueId, DocumentError, workbookCommentThreads } from "@doffi/core";
-import type { WorkbookV3CommentThread as Thread, WorkbookSharedData, DocumentReadLimits } from "@doffi/core";
+import type { WorkbookCommentThread as Thread, WorkbookSharedData, DocumentReadLimits } from "@doffi/core";
 import { openOpcFiles } from "../../ooxml/package.js";
 import { relativePart, relationshipPartPath } from "../../ooxml/opc-paths.js";
 import { attr, child, elements, text, S, PKG, R, xml } from "../../ooxml/xml.js";

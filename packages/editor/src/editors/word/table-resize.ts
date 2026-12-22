@@ -1,16 +1,16 @@
 import type { WordKernelSession, WordNodeTarget } from "@doffi/core";
 import type { VirtualizedWordCanvas, WordCanvasPin } from "@doffi/render";
-import type { WordV3Point } from "./selection.js";
+import type { WordPoint } from "./selection.js";
 
 interface PinLease { readonly layout: VirtualizedWordCanvas["layout"]; readonly handles: readonly WordCanvasPin[]; readonly chunkId: string; readonly nodeId: string; readonly page: number; readonly start: number; readonly end: number }
 /** Independent leases prevent blur from releasing an active IME or drag pin. */
-export class WordV3Pins {
+export class WordPins {
   private readonly leases = new Map<string, PinLease>();
   private focusMoved = false;
   constructor(readonly canvas: VirtualizedWordCanvas) {}
   has(reason: string): boolean { return this.leases.has(reason); }
   get count(): number { return [...this.leases.values()].reduce((n, lease) => n + lease.handles.length, 0); }
-  pageForPoint(point: WordV3Point, preferred: number | undefined = this.leases.get("focus")?.page): number {
+  pageForPoint(point: WordPoint, preferred: number | undefined = this.leases.get("focus")?.page): number {
     const spans = [...this.canvas.stage.querySelectorAll<HTMLElement>('[data-word-source-node="' + CSS.escape(point.nodeId) + '"]')].filter(span => span.closest<HTMLElement>("[data-word-chunk-id]")?.dataset.wordChunkId === point.chunkId && Number(span.dataset.wordFrom) <= point.offset && Number(span.dataset.wordTo) >= point.offset);
     // The previous page remains the exact fragment while this UTF-16 offset is
     // still in its source span. No geometry read or lease change is needed.
@@ -31,7 +31,7 @@ export class WordV3Pins {
     const layout = this.canvas.layout;
     return layout.hasChunk?.(chunkId) ?? layout.chunkIds.includes(chunkId);
   }
-  private currentPage(point: WordV3Point, preferred: number): number {
+  private currentPage(point: WordPoint, preferred: number): number {
     const layout = this.canvas.layout;
     if (!this.bodyChunk(point.chunkId)) return Math.max(0, Math.min(layout.pageCount() - 1, preferred));
     if (typeof layout.page !== "function") return preferred;
@@ -40,7 +40,7 @@ export class WordV3Pins {
   get focusPage(): number | undefined { return this.leases.get("focus")?.page; }
   /** Only a mounted focus can migrate. Never attach the offscreen endpoint
    * of a logical selection (e.g. Select All) to a former input lease. */
-  refreshFocus(point: WordV3Point | undefined): boolean {
+  refreshFocus(point: WordPoint | undefined): boolean {
     const previous = this.leases.get("focus");
     if (!previous) return false;
     if (!point || previous.chunkId !== point.chunkId || previous.nodeId !== point.nodeId) {
@@ -53,7 +53,7 @@ export class WordV3Pins {
     this.focusMoved = false;
     return moved;
   }
-  pin(reason: string, point: WordV3Point, pageIndex?: number): void {
+  pin(reason: string, point: WordPoint, pageIndex?: number): void {
     const previous = this.leases.get(reason), layout = this.canvas.layout;
     const preferred = pageIndex ?? this.pageForPoint(point, previous?.page);
     const page = this.currentPage(point, preferred);
@@ -75,15 +75,15 @@ export class WordV3Pins {
   release(reason: string): void { for (const pin of this.leases.get(reason)?.handles ?? []) this.canvas.unpin(pin); this.leases.delete(reason); }
   dispose(): void { for (const reason of [...this.leases.keys()]) this.release(reason); }
 }
-export interface WordV3Resize {
-  readonly target: WordNodeTarget; readonly point: WordV3Point; readonly pageIndex?: number;
+export interface WordResize {
+  readonly target: WordNodeTarget; readonly point: WordPoint; readonly pageIndex?: number;
   readonly axis: "column" | "row"; readonly index?: number; readonly widths?: readonly number[]; readonly height?: number;
 }
 /** A host may attach native pointer handles via begin(); no document globals survive end/dispose. */
-export class WordV3TableResize {
+export class WordTableResize {
   private cancelDrag: (() => void) | undefined;
-  constructor(readonly canvas: VirtualizedWordCanvas, readonly session: WordKernelSession, readonly pins: WordV3Pins, readonly changed: (ids: readonly string[]) => Promise<void>, readonly onError: (error: unknown) => void) {}
-  begin(event: PointerEvent, resize: WordV3Resize): void {
+  constructor(readonly canvas: VirtualizedWordCanvas, readonly session: WordKernelSession, readonly pins: WordPins, readonly changed: (ids: readonly string[]) => Promise<void>, readonly onError: (error: unknown) => void) {}
+  begin(event: PointerEvent, resize: WordResize): void {
     this.cancel(); event.preventDefault(); this.pins.pin("table-drag", resize.point, resize.pageIndex);
     const view = this.canvas.element.ownerDocument.defaultView!, origin = resize.axis === "column" ? event.clientX : event.clientY;
     let delta = 0, ended = false;

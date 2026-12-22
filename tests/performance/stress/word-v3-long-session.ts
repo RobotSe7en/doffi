@@ -3,14 +3,14 @@
  * --smoke checks instrumentation on 90 pages and never emits a 3000-page result.
  */
 import assert from "node:assert/strict";
-import { createWordV3AcceptanceBrowser } from "./word-acceptance.mjs";
-import { syntheticWordV3EditorStore } from "./word-editor-benchmark.mjs";
+import { createWordAcceptanceBrowser } from "./word-acceptance.mjs";
+import { syntheticWordEditorStore } from "./word-editor-benchmark.mjs";
 import { wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
 
 const smoke = process.argv.includes("--smoke"),
   pages = smoke ? 90 : 3000;
-const data = await wordStoreData(await syntheticWordV3EditorStore(pages));
-const browser = await createWordV3AcceptanceBrowser(),
+const data = await wordStoreData(await syntheticWordEditorStore(pages));
+const browser = await createWordAcceptanceBrowser(),
   { page } = browser;
 const errors: string[] = [];
 page.on("pageerror", (e: Error) => errors.push(e.message));
@@ -46,7 +46,7 @@ try {
   };
   await page.evaluate(async (source) => {
     const w = window as any,
-      store = await w.wordV3Store(source);
+      store = await w.wordStore(source);
     const reads = new Set<string>(),
       read = store.readChunk.bind(store);
     let peakDom = 0,
@@ -60,7 +60,7 @@ try {
       reads.add(id);
       return read(id);
     };
-    w.__wordV3DigestCalls = 0;
+    w.__wordDigestCalls = 0;
     const at = performance.now(),
       session = w.wordV3.createWordKernelSession({
         actorId: "word-long-session",
@@ -71,7 +71,7 @@ try {
     const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
       session,
       mode: "edit",
-      canvas: { background: false, fonts: w.wordV3Fonts },
+      canvas: { background: false, fonts: w.wordFonts },
       onError: (e: Error) => issues.push(e.message),
     });
     const { canvas } = editor,
@@ -98,7 +98,7 @@ try {
       await session.idle();
     };
     const focus = (nodeId: string, chunkId: string) => {
-      const boundary = w.WordEditorController.wordV3DomBoundary(stage, { chunkId, nodeId, offset: 0 });
+      const boundary = w.WordEditorController.wordDomBoundary(stage, { chunkId, nodeId, offset: 0 });
       if (!boundary) throw new Error("Missing native input boundary on " + nodeId);
       stage.focus({ preventScroll: true });
       const range = document.createRange(),
@@ -127,7 +127,7 @@ try {
           peakPaint,
           peakDom,
           pages: canvas.layout.pageCount(),
-          digestCalls: w.__wordV3DigestCalls,
+          digestCalls: w.__wordDigestCalls,
           issues,
         };
       },

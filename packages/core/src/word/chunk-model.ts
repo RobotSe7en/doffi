@@ -19,7 +19,7 @@ import type { SourceStyleNode } from "../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
 import { setWordStyles, wordValue } from "./storage.js";
-import { DEFAULT_WORD_BLOCKS_PER_CHUNK, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
+import { DEFAULT_WORD_BLOCKS_PER_CHUNK, WORD_OBJECT, WORD_SEPARATOR } from "./types.js";
 import type { WordChunkDescriptor, WordChunkModelOptions, WordChunkPlan, WordEmbed, WordInlineOrigin, WordRecord, WordSharedData, WordSourceElement, WordSourceNode, WordParagraphItemRange } from "./types.js";
 export const isWordDirectoryField = (instruction: string): boolean =>
   /^\s*(TOC|INDEX|TOA|BIBLIOGRAPHY)(?:\s|$)/i.test(instruction);
@@ -359,7 +359,7 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
           if (element(child)) {
             const embed = embedKind(child);
             if (embed)
-              flattened.push({ text: WORD_V3_OBJECT, path, sourceOrder: sourceOrder.get(child)!, node: child, embed });
+              flattened.push({ text: WORD_OBJECT, path, sourceOrder: sourceOrder.get(child)!, node: child, embed });
             else
               for (const nested of child.childNodes)
                 flatten(nested, [...path, ownElement(child)]);
@@ -369,7 +369,7 @@ function partitionWord(source: Source, tree: Tree.Document, options: WordChunkMo
         };
         for (const child of node.childNodes)
           flatten(child, []);
-        const text = WORD_V3_SEPARATOR + flattened.map(piece => piece.text).join("") + WORD_V3_SEPARATOR;
+        const text = WORD_SEPARATOR + flattened.map(piece => piece.text).join("") + WORD_SEPARATOR;
         const { startSeq, chunkTextOffset } = builder.appendText(text);
         const at = (index: number): ItemId => ({ actor: actorId, seq: startSeq + index });
         const anchors = anchored || !!targets?.size;

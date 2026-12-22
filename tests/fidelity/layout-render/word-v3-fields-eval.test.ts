@@ -11,11 +11,11 @@ import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { formatWordDatePicture, evaluateWordTableFormulaFromNode } from "../../../packages/render/src/word-table-formulas.js";
 import { applyWordFieldSwitches, evaluateIfOrCompare, evaluateSymbolField, formatNumericPicture, evaluateCitationField, evaluateBibliographyField, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField } from "../../../packages/render/src/word-fields-eval.js";
-import { buildWordV3CitationOrder, evaluateWordV3FieldInstruction } from "../../../packages/render/src/word/field-eval.js";
+import { buildWordCitationOrder, evaluateWordFieldInstruction } from "../../../packages/render/src/word/field-eval.js";
 import * as render from "@doffi/render";
-import { WordV3Fields } from "../../../packages/editor/src/editors/word/fields.js";
+import { WordFields } from "../../../packages/editor/src/editors/word/fields.js";
 import { WordLayoutIndex } from "../../../packages/render/src/word/layout-index.js";
-import { wordV3NodePage } from "../../../packages/render/src/word/page-projection.js";
+import { wordNodePage } from "../../../packages/render/src/word/page-projection.js";
 import { createMacosWordBrowser } from "../macos-1to1/word-browser.js";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main", R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -52,7 +52,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     expect(formatWordDatePicture(date, 'DATE \\@ "yyyy-MM-dd"', false)).toBe("2026-12-07");
     expect(formatWordDatePicture(date, 'TIME \\@ "HH:mm:ss"', true)).toBe("13:04:05");
     expect(formatWordDatePicture(date, 'TIME \\@ "hh:mm AM/PM"', true)).toBe("01:04 PM");
-    expect(evaluateWordV3FieldInstruction('DATE \\@ "yyyy-MM-dd"', { now: date })).toBe("2026-12-07"); expect(evaluateWordV3FieldInstruction('DATE \\@ "MMMM" \\* Upper', { now: date })).toBe("DECEMBER"); expect(evaluateWordV3FieldInstruction('TIME \\@ "hh:mm am/pm" \\* Upper', { now: date })).toBe("01:04 PM");
+    expect(evaluateWordFieldInstruction('DATE \\@ "yyyy-MM-dd"', { now: date })).toBe("2026-12-07"); expect(evaluateWordFieldInstruction('DATE \\@ "MMMM" \\* Upper', { now: date })).toBe("DECEMBER"); expect(evaluateWordFieldInstruction('TIME \\@ "hh:mm am/pm" \\* Upper', { now: date })).toBe("01:04 PM");
   });
   it("applies numeric, casing and numbering switches with bounded numeric precision", () => {
     expect(formatNumericPicture(1234.5, "#,##0.00")).toBe("1,234.50"); expect(formatNumericPicture(-12, "0.00;(0.00)")).toBe("(12.00)");
@@ -63,30 +63,30 @@ describe("Word v3 bounded pure field evaluation", () => {
   it("evaluates numeric/string/wildcard IF and COMPARE and rejects invalid SYMBOL scalars", () => {
     expect(evaluateIfOrCompare('IF 10 > 2 "大" "小"', false)).toBe("大"); expect(evaluateIfOrCompare('IF "Document" = "Doc*" "yes" "no"', false)).toBe("yes"); expect(evaluateIfOrCompare("COMPARE 2 >= 3", true)).toBe("0"); expect(evaluateIfOrCompare('IF 1 = 2 "yes" \\* Upper', false)).toBe("");
     expect(evaluateSymbolField("SYMBOL 0x1F600")).toBe("😀"); expect(evaluateSymbolField("SYMBOL 55357")).toBe(""); expect(evaluateSymbolField("SYMBOL 1114112")).toBe("");
-    expect(evaluateWordV3FieldInstruction('IF { COMPARE 3 > 2 } = 1 "YES" "NO"')).toBe("YES"); expect(evaluateWordV3FieldInstruction('IF { DOCPROPERTY Subject } = "multiple words" "YES" "NO"', { word: { ...word, properties: { subject: "multiple words" } } })).toBe("YES");
-    const withinBudget = Array.from({ length: 7 }).reduce<string>(instruction => 'QUOTE { ' + instruction + ' }', 'QUOTE "deep"'); expect(evaluateWordV3FieldInstruction(withinBudget)).toBe("deep");
+    expect(evaluateWordFieldInstruction('IF { COMPARE 3 > 2 } = 1 "YES" "NO"')).toBe("YES"); expect(evaluateWordFieldInstruction('IF { DOCPROPERTY Subject } = "multiple words" "YES" "NO"', { word: { ...word, properties: { subject: "multiple words" } } })).toBe("YES");
+    const withinBudget = Array.from({ length: 7 }).reduce<string>(instruction => 'QUOTE { ' + instruction + ' }', 'QUOTE "deep"'); expect(evaluateWordFieldInstruction(withinBudget)).toBe("deep");
     const deep = Array.from({ length: 10 }).reduce<string>(instruction => 'QUOTE { ' + instruction + ' }', 'QUOTE "deep"');
-    expect(evaluateWordV3FieldInstruction(deep)).toBeUndefined();
+    expect(evaluateWordFieldInstruction(deep)).toBeUndefined();
   });
   it("resolves current document properties and sequence values without introducing another source", () => {
     const metadata = { ...openDocument(createWordDocumentSource({ documentId: "field-properties" }), { kind: "document" }).snapshot().metadata, title: "Current Title", word: { ...word, properties: { creator: "Current Author", subject: "Current Subject", keywords: "current keywords" } } } as unknown as WordDocumentMetadata;
-    for (const [instruction, expected] of [["TITLE", "Current Title"], ["AUTHOR", "Current Author"], ["LASTSAVEDBY", "Current Author"], ["SUBJECT", "Current Subject"], ["KEYWORDS", "current keywords"], ["DOCPROPERTY Title", "Current Title"], ["DOCPROPERTY Creator", "Current Author"]]) expect(evaluateWordV3FieldInstruction(instruction!, { metadata })).toBe(expected);
-    expect(evaluateWordV3FieldInstruction("SEQ Figure", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("8");
-    expect(evaluateWordV3FieldInstruction("SEQ Figure \\h", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("");
+    for (const [instruction, expected] of [["TITLE", "Current Title"], ["AUTHOR", "Current Author"], ["LASTSAVEDBY", "Current Author"], ["SUBJECT", "Current Subject"], ["KEYWORDS", "current keywords"], ["DOCPROPERTY Title", "Current Title"], ["DOCPROPERTY Creator", "Current Author"]]) expect(evaluateWordFieldInstruction(instruction!, { metadata })).toBe(expected);
+    expect(evaluateWordFieldInstruction("SEQ Figure", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("8");
+    expect(evaluateWordFieldInstruction("SEQ Figure \\h", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("");
   });
   it("treats prototype property names as unresolved and matches adversarial wildcards without backtracking regexes", () => {
-    for (const name of ["toString", "constructor"]) expect(evaluateWordV3FieldInstruction("DOCPROPERTY " + name)).toBeUndefined();
+    for (const name of ["toString", "constructor"]) expect(evaluateWordFieldInstruction("DOCPROPERTY " + name)).toBeUndefined();
     const start = performance.now();
-    expect(evaluateWordV3FieldInstruction(`IF "${"a".repeat(20000)}" = "${"*a".repeat(1000)}*b" "yes" "no"`)).toBe("no");
+    expect(evaluateWordFieldInstruction(`IF "${"a".repeat(20000)}" = "${"*a".repeat(1000)}*b" "yes" "no"`)).toBe("no");
     checkTiming("Word wildcard evaluation", performance.now() - start, 100);
     expect(evaluateIfOrCompare('IF "AbCd" = "a?C*" "yes" "no"', false)).toBe("yes");
     expect(evaluateIfOrCompare('IF "abc" = "a?" "yes" "no"', false)).toBe("no");
   });
   it("builds citation order lazily once even for multiple nested operands", () => {
     const fields = [{ nodeId: "citation", instruction: "CITATION Ref2026", resultState: "cached" as const }]; let builds = 0;
-    const context = { word, fields, get citationOrder() { builds++; return buildWordV3CitationOrder(fields); } };
-    expect(evaluateWordV3FieldInstruction('IF 1 = 1 "yes" "no"', context)).toBe("yes"); expect(builds).toBe(0);
-    expect(evaluateWordV3FieldInstruction('IF "{ CITATION Ref2026 }" = "{ CITATION Ref2026 }" "same" "different"', context)).toBe("same"); expect(builds).toBe(1);
+    const context = { word, fields, get citationOrder() { builds++; return buildWordCitationOrder(fields); } };
+    expect(evaluateWordFieldInstruction('IF 1 = 1 "yes" "no"', context)).toBe("yes"); expect(builds).toBe(0);
+    expect(evaluateWordFieldInstruction('IF "{ CITATION Ref2026 }" = "{ CITATION Ref2026 }" "same" "different"', context)).toBe("same"); expect(builds).toBe(1);
   });
   it("reduces large MIN/MAX ranges without expanding them onto the call stack", () => {
     const rows = Array.from({ length: 150000 }, (_, index) => [cell("large" + index, String(index - 75000))]), full = table([...rows, [cell("large-result", "cache")]]);
@@ -95,7 +95,7 @@ describe("Word v3 bounded pure field evaluation", () => {
   });
   it("formats citations, bibliographies, XE/INDEX and TA/TOA from plain data", () => {
     expect(evaluateCitationField("CITATION Ref2026", word, new Map())).toContain("Lovelace"); expect(evaluateBibliographyField(word, ["Ref2026"])).toContain("Document Semantics");
-    expect(evaluateWordV3FieldInstruction("CITATION Ref2026", { word })).toContain("2026"); expect(evaluateWordV3FieldInstruction("BIBLIOGRAPHY", { word })).toContain("Example Press");
+    expect(evaluateWordFieldInstruction("CITATION Ref2026", { word })).toContain("2026"); expect(evaluateWordFieldInstruction("BIBLIOGRAPHY", { word })).toContain("Example Press");
     const xe = parseXeInstruction('XE "Alpha:Beta" \\b \\i')!; expect(xe).toMatchObject({ main: "Alpha", sub: "Beta", bold: true, italic: true });
     expect(formatIndexField([1, 2, 3].map(pageNumber => ({ ...xe, pageNumber, pageLabel: String(pageNumber) })), 'INDEX \\e ", " \\g "–"')).toBe("Alpha\n    Beta, 1–3");
     const ta = parseTaInstruction('TA \\l "Example v Case" \\s "Example" \\c 1')!; expect(ta).toMatchObject({ category: 1, longCitation: "Example v Case", shortCitation: "Example" });
@@ -104,7 +104,7 @@ describe("Word v3 bounded pure field evaluation", () => {
   it("uses complete logical table matrices for SUM(ABOVE), A1 arithmetic, merged cells and numeric pictures", () => {
     const target = cell("sum", "cache"), full = table([[cell("a", "0.1"), cell("b", "2")], [cell("c", "0.2"), cell("d", "3")], [target, cell("f", "4")]]);
     expect(evaluateWordTableFormulaFromNode("=SUM(ABOVE)", full, "sum")).toBe("0.3"); expect(evaluateWordTableFormulaFromNode("=A1+B2", full, "sum")).toBe("3.1");
-    expect(evaluateWordV3FieldInstruction('=SUM(ABOVE) \\# "0%"', { tableNode: full, cellNodeId: "sum" })).toBe("30%");
+    expect(evaluateWordFieldInstruction('=SUM(ABOVE) \\# "0%"', { tableNode: full, cellNodeId: "sum" })).toBe("30%");
     const merged = table([[cell("m", "2", { rowspan: "2" }), cell("n", "3")], [cell("o", "4")], [target, cell("p", "5")]]);
     expect(evaluateWordTableFormulaFromNode("=SUM(ABOVE)", merged, "sum")).toBe("2");
     expect(evaluateWordTableFormulaFromNode("=1/0", full, "sum")).toBe("!错误");
@@ -115,7 +115,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     const key = instruction === "INDEX" ? "formatIndexField" : instruction === "TOA" ? "formatToaField" : "evaluateBibliographyField", format = vi.spyOn(render, key).mockReturnValue("");
     try {
       const layout = new WordLayoutIndex(session.getStyles().word), canvas = { layout, measureAll: async () => {}, measurePool: { get: () => undefined } } as unknown as import("@doffi/render").VirtualizedWordCanvas;
-      const fields = new WordV3Fields(session, canvas, work => work());
+      const fields = new WordFields(session, canvas, work => work());
       const candidate = vi.spyOn(fields as unknown as { runIsolatedRefresh(options: { proposed: readonly unknown[] }): Promise<readonly unknown[]> }, "runIsolatedRefresh").mockImplementation(async options => options.proposed);
       const field = session.getChunk("s0.c0")!.records.find(record => record.field === "fields")!.value as unknown as WordMetadata["fields"][number];
       expect(await fields.refreshDirectoryField(field.nodeId)).toEqual([]); expect(format).toHaveBeenCalled(); expect(candidate).toHaveBeenCalledOnce();
@@ -125,7 +125,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     const shared = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "field-index" }), { kind: "document" })).styles.word, section0 = shared.metadata.sections[0]!;
     const index = new WordLayoutIndex({ ...shared, metadata: { ...shared.metadata, sections: [section0, { ...section0, sectionId: "s1", rootNodeId: "s1" }] }, chunks: [0, 1, 2].map(i => ({ ...shared.chunks[0]!, chunkId: "c" + i, sectionIndex: i < 2 ? 0 : 1, topNodeIds: ["p" + i] })) });
     for (const [id, pages] of [["c0", 2], ["c1", 3], ["c2", 4]] as const) index.updateChunkMetrics(id, { estimated: false, heightPx: index.pitchForChunk(id) * pages, pageCount: pages, blocks: [{ blockId: "p" + id.slice(1), relTopPx: 20, heightPx: 20, startPage: pages - 1, endPage: pages - 1, splitOffsets: [] }] });
-    expect(index.sectionPageCount(0)).toBe(5); expect(index.sectionPageCount(1)).toBe(4); expect(wordV3NodePage(index, "c1", "inline-bookmark", "p1")).toBe(4);
+    expect(index.sectionPageCount(0)).toBe(5); expect(index.sectionPageCount(1)).toBe(4); expect(wordNodePage(index, "c1", "inline-bookmark", "p1")).toBe(4);
     Object.defineProperty(index.shared.chunks, Symbol.iterator, { value() { throw new Error("Unexpected section rescan"); } });
     expect(index.sectionPageCount(0)).toBe(5); expect(index.sectionPageCount(1)).toBe(4);
   });
@@ -151,8 +151,8 @@ describe("Word v3 fields on the shared browser canvas", () => {
   it.each([false, true])("updates table formulas in readonly preview, editing and undo, including row-sliced tables: %s", async sliced => {
     const store = await imported(fixture(paragraph("前文") + formulaTable(sliced ? 40 : 3) + section()), 2, sliced ? 16 : 128);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "formula", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "formula", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordFonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
         const views = editor.canvas.layout.chunkIds.map(id => session.getChunk(id)!), field = views.flatMap(v => v.records).find(r => r.field === "fields" && String((r.value as Record<string, unknown>).instruction).startsWith("="))!.value as unknown as WordMetadata["fields"][number];
@@ -160,9 +160,9 @@ describe("Word v3 fields on the shared browser canvas", () => {
         const chunkId = session.getStyles().word.nodeChunks[fieldBlock.nodeId]!; await editor.canvas.jumpToNode(fieldBlock.nodeId, chunkId); await editor.refresh();
         const read = (): string => { const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId]; return ids.map(id => [...editor.canvas.stage.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]')].map(n => n.textContent ?? "").join("")).join(""); };
         const before = read(), source = views.flatMap(v => [...v.nodes.values()]).find(n => n.kind === "paragraph" && n.text === "0.1")!;
-        w.__wordV3DigestCalls = 0; editor.setMode("edit"); await session.replaceText(source.nodeId, 0, 3, "0.4"); await editor.refresh(); await editor.canvas.measureAll(); await editor.canvas.jumpToNode(fieldBlock.nodeId, chunkId); await editor.refresh(); const after = read();
+        w.__wordDigestCalls = 0; editor.setMode("edit"); await session.replaceText(source.nodeId, 0, 3, "0.4"); await editor.refresh(); await editor.canvas.measureAll(); await editor.canvas.jumpToNode(fieldBlock.nodeId, chunkId); await editor.refresh(); const after = read();
         await session.undo(); await editor.refresh(); await editor.canvas.measureAll(); await editor.canvas.jumpToNode(fieldBlock.nodeId, chunkId); await editor.refresh(); const undone = read();
-        return { before, after, undone, errors, digest: w.__wordV3DigestCalls, sliced: session.getStyles().word.chunks.some(v => !!v.tableRows) };
+        return { before, after, undone, errors, digest: w.__wordDigestCalls, sliced: session.getStyles().word.chunks.some(v => !!v.tableRows) };
       } finally { await editor.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
     }, await wordStoreData(store));
     expect(result.errors).toEqual([]); expect(result.before).toBe("30%"); expect(result.after).toBe("60%"); expect(result.undone).toBe("30%"); expect(result.digest).toBe(0); expect(result.sliced).toBe(sliced);
@@ -172,8 +172,8 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const body = '<w:p>' + simple("DOCPROPERTY toString", "PROP1") + simple("DOCPROPERTY constructor", "PROP2") + simple("PAGEREF toString", "PAGE1") + simple("PAGEREF constructor", "PAGE2") + '</w:p><w:p><w:pPr><w:pageBreakBefore/></w:pPr>' + simple("STYLEREF Heading1", "OTHER") + '</w:p>' + section();
     const store = await imported(fixture(body), 16);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-filter", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts });
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-filter", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordFonts });
       try {
         await canvas.ready; await canvas.measureAll();
         const painter = new w.FieldPages.WordPagePainter(session, canvas.layout, canvas.measurePool); let styleReads = 0;
@@ -187,8 +187,8 @@ describe("Word v3 fields on the shared browser canvas", () => {
   it("paints the shared negative-reset and repeat-before-reset SEQ semantics across chunk boundaries", async () => {
     const instructions = ["SEQ Fig \\r -1", "SEQ Fig \\r 5 \\c", "SEQ Fig", "SEQ Fig"], store = await imported(fixture(instructions.map(instruction => '<w:p>' + simple(instruction) + '</w:p>').join("") + section()), 1);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "shared-seq", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts });
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "shared-seq", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordFonts });
       try {
         await canvas.ready; await canvas.measureAll();
         const text = (node: any): string => node.children.map((child: any) => typeof child === "string" ? child : text(child)).join("");
@@ -201,9 +201,9 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const body = Array.from({ length: 18 }, (_, index) => index === 0 || index === 17 ? '<w:p>' + run("Figure ") + simple("SEQ Figure", index ? "2" : "1") + run(" caption " + index) + '</w:p>' : paragraph("Ordinary flow paragraph " + index)).join("");
     const store = await imported(fixture(body + section()), 9);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "suffix-seq", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "suffix-seq", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
       const index = new w.wordV3.WordLayoutIndex(session.getStyles().word) as WordLayoutIndex;
-      const pool = new w.wordV3.OffscreenMeasurePool(document.getElementById("host"), session, index, { fonts: w.wordV3Fonts, reuseUnchangedSuffix: true, onMeasured: (result: { chunkId: string; metrics: import("../../../packages/render/src/word/layout-index.js").WordChunkMetrics }) => index.updateChunkMetrics(result.chunkId, result.metrics) }) as import("../../../packages/render/src/word/measure-pool.js").OffscreenMeasurePool;
+      const pool = new w.wordV3.OffscreenMeasurePool(document.getElementById("host"), session, index, { fonts: w.wordFonts, reuseUnchangedSuffix: true, onMeasured: (result: { chunkId: string; metrics: import("../../../packages/render/src/word/layout-index.js").WordChunkMetrics }) => index.updateChunkMetrics(result.chunkId, result.metrics) }) as import("../../../packages/render/src/word/measure-pool.js").OffscreenMeasurePool;
       try {
         await pool.measureAll(); const firstId = index.chunkIds[0]!, lastId = index.chunkIds[1]!, first = session.getChunk(firstId)!.blocks[0]!, field = session.getChunk(lastId)!.records.filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(field => /^\s*SEQ\b/.test(field.instruction))!;
         const ids = new Set(field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId]);
@@ -212,11 +212,11 @@ describe("Word v3 fields on the shared browser canvas", () => {
           const find = (node: import("../../../packages/render/src/word/chunk-dom.js").WordDomData): string | undefined => { if (ids.has(node.attrs["data-node-id"] ?? "")) return text(node); for (const child of node.children) if (typeof child !== "string") { const found = find(child); if (found !== undefined) return found; } return undefined; };
           return pool.get(lastId)!.fragments.map(fragment => find(fragment.data)).find(value => value !== undefined) ?? "";
         };
-        const before = fieldText(), indexedStart = index.descriptor(lastId).seqStart!.Figure; w.__wordV3DigestCalls = 0;
+        const before = fieldText(), indexedStart = index.descriptor(lastId).seqStart!.Figure; w.__wordDigestCalls = 0;
         await session.insertField(first.nodeId, 0, "SEQ Figure", "0"); const liveStart = session.getStyles().word.chunks.find(chunk => chunk.chunkId === lastId)!.seqStart!.Figure;
         pool.invalidate([firstId, lastId]); await pool.measureAll(); const after = fieldText();
         await session.undo(); pool.invalidate([firstId, lastId]); await pool.measureAll();
-        return { before, after, undone: fieldText(), indexedStart, retainedIndexedStart: index.descriptor(lastId).seqStart!.Figure, liveStart, digest: w.__wordV3DigestCalls, secondChunkBlocks: session.getChunk(lastId)!.blocks.length };
+        return { before, after, undone: fieldText(), indexedStart, retainedIndexedStart: index.descriptor(lastId).seqStart!.Figure, liveStart, digest: w.__wordDigestCalls, secondChunkBlocks: session.getChunk(lastId)!.blocks.length };
       } finally { pool.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
     }, await wordStoreData(store));
     expect(result.before).toBe("2"); expect(result.after).toBe("3"); expect(result.undone).toBe("2"); expect(result.indexedStart).toBe(1); expect(result.retainedIndexedStart).toBe(1); expect(result.liveStart).toBe(2); expect(result.secondChunkBlocks).toBe(9); expect(result.digest).toBe(0);
@@ -232,8 +232,8 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const parts = new Map(readDocumentZip(bytes)); parts.set("docProps/core.xml", enc.encode('<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Field Title</dc:title><dc:creator>Field Author</dc:creator><dc:subject>Field Subject</dc:subject></cp:coreProperties>')); parts.set("_rels/.rels", enc.encode(dec.decode(parts.get("_rels/.rels")!).replace("</Relationships>", '<Relationship Id="core" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/></Relationships>'))); parts.set("[Content_Types].xml", enc.encode(dec.decode(parts.get("[Content_Types].xml")!).replace("</Types>", '<Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/></Types>')));
     const store = await imported(writeOpcZip(parts), 2);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "headers", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "headers", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordFonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll();
         const headerStory = session.getStyles().word.metadata.word!.stories.find(story => story.kind === "header")!, descriptors = session.getStyles().word.chunks.filter(chunk => chunk.storyIds.includes(headerStory.storyId));
@@ -270,9 +270,9 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const paragraphs = Array.from({ length: 60 }, (_, index) => index === 0 ? '<w:p>' + simple("PAGEREF ColdMark") + run(" FIRST") + '</w:p>' : index === 59 ? '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:bookmarkStart w:id="1" w:name="ColdMark"/>' + run("COLD TARGET") + '<w:bookmarkEnd w:id="1"/></w:p>' : paragraph("BODY " + index, '<w:pageBreakBefore/>')).join("");
     const store = await imported(fixture(paragraphs + section()), 2);
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), reads: string[] = [], originalRead = store.readChunk.bind(store); store.readChunk = async (id: string) => { reads.push(id); return originalRead(id); };
-      const session = w.wordV3.createWordKernelSession({ actorId: "cold-fields", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open(); const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }) as import("../../../packages/render/src/word/virtualized-canvas.js").VirtualizedWordCanvas;
-      try { await canvas.ready; const target = session.getStyles().word.bookmarkTargets!.ColdMark!, field = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(f => f.instruction.trim().startsWith("PAGEREF"))!; const coldBefore = !session.getChunk(target.chunkId); for (const id of canvas.layout.chunkIds) { const descriptor = canvas.layout.descriptor(id), pitch = canvas.layout.pitchForChunk(id); canvas.layout.updateChunkMetrics(id, { estimated: false, heightPx: pitch * descriptor.topNodeIds.length, pageCount: descriptor.topNodeIds.length, blocks: descriptor.topNodeIds.map((blockId, index) => ({ blockId, relTopPx: index * pitch, heightPx: 20, startPage: index, endPage: index, splitOffsets: [] })) }); } const band = canvas.layout.page(0), painter = new w.FieldPages.WordPagePainter(session, canvas.layout, canvas.measurePool) as import("../../../packages/render/src/word/page-dom.js").WordPagePainter, painted = await painter.page(document, band), before = reads.length; w.__wordV3DigestCalls = 0; painter.fields(painted.element, band); const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId], text = ids.map(id => painted.element.querySelector('[data-node-id="' + CSS.escape(id) + '"]')?.textContent ?? "").join(""); const result = { coldBefore, coldAfter: !session.getChunk(target.chunkId), reads: reads.slice(before), text, expected: String(w.wordV3.wordV3NodePage(canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId) + 1), digest: w.__wordV3DigestCalls }; painted.dispose(); painter.dispose(); return result; } finally { canvas.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
+      const w = window as unknown as Record<string, any>, store = await w.wordStore(data), reads: string[] = [], originalRead = store.readChunk.bind(store); store.readChunk = async (id: string) => { reads.push(id); return originalRead(id); };
+      const session = w.wordV3.createWordKernelSession({ actorId: "cold-fields", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open(); const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordFonts }) as import("../../../packages/render/src/word/virtualized-canvas.js").VirtualizedWordCanvas;
+      try { await canvas.ready; const target = session.getStyles().word.bookmarkTargets!.ColdMark!, field = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]).find(f => f.instruction.trim().startsWith("PAGEREF"))!; const coldBefore = !session.getChunk(target.chunkId); for (const id of canvas.layout.chunkIds) { const descriptor = canvas.layout.descriptor(id), pitch = canvas.layout.pitchForChunk(id); canvas.layout.updateChunkMetrics(id, { estimated: false, heightPx: pitch * descriptor.topNodeIds.length, pageCount: descriptor.topNodeIds.length, blocks: descriptor.topNodeIds.map((blockId, index) => ({ blockId, relTopPx: index * pitch, heightPx: 20, startPage: index, endPage: index, splitOffsets: [] })) }); } const band = canvas.layout.page(0), painter = new w.FieldPages.WordPagePainter(session, canvas.layout, canvas.measurePool) as import("../../../packages/render/src/word/page-dom.js").WordPagePainter, painted = await painter.page(document, band), before = reads.length; w.__wordDigestCalls = 0; painter.fields(painted.element, band); const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId], text = ids.map(id => painted.element.querySelector('[data-node-id="' + CSS.escape(id) + '"]')?.textContent ?? "").join(""); const result = { coldBefore, coldAfter: !session.getChunk(target.chunkId), reads: reads.slice(before), text, expected: String(w.wordV3.wordNodePage(canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId) + 1), digest: w.__wordDigestCalls }; painted.dispose(); painter.dispose(); return result; } finally { canvas.dispose(); await session.dispose(); document.getElementById("host")!.replaceChildren(); }
     }, await wordStoreData(store));
     expect(result.coldBefore).toBe(true); expect(result.coldAfter).toBe(true); expect(result.reads).toEqual([]); expect(result.text).toBe("60"); expect(result.text).toBe(result.expected); expect(result.digest).toBe(0);
   });
@@ -301,8 +301,8 @@ async function restoreBrowserStore(data: { manifest: string; styles: { tokens: i
 it("refreshes TOF/INDEX/TOA/BIBLIOGRAPHY through isolated measured candidates, one transaction and native reopen", async () => {
   const store = await imported(directoryFixture(), 2);
   const result = await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "directories", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
+    const w = window as unknown as Record<string, any>, store = await w.wordStore(data), session = w.wordV3.createWordKernelSession({ actorId: "directories", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/editors/word/editor.js").WordEditorController;
     try {
       await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
       const definitions = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]), ids = definitions.filter(field => /^(?:TOC|INDEX|TOA|BIBLIOGRAPHY)\b/.test(field.instruction.trim())).map(field => field.nodeId);

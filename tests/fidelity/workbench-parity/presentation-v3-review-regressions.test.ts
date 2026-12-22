@@ -1,10 +1,10 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "../shared/workbench-v3-harness.js";
 
 let h: WorkbenchBrowser;
 beforeAll(async () => {
-  h = await createWorkbenchV3Browser({ entry: `
+  h = await createWorkbenchBrowser({ entry: `
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { PresentationWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
 ${reactWorkbenchTestHelpers}

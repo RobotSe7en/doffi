@@ -1,5 +1,5 @@
 import { it, expect } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookAutoFilter, WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const range = { from: { row: 0, column: 0 }, to: { row: 512, column: 35 } };
@@ -56,7 +56,7 @@ it("retains worksheet criteria while changing a table filter and restores both m
     const hidden = (row: number) => session.store.filteredRows.get("s")!.get(row);
     await session.applyFilter("s", { range: { ...range, to: { row: 512, column: 0 } }, columns: [values(0, "20%")] });
     await session.applyFilter("s", { range: table.range, columns: [values(34, "ok")] }, table.tableId);
-    const state = () => workbookV3SheetMetadata(session.getStyles().workbook.sheets[0]!).tables![0]!.autoFilter;
+    const state = () => workbookSheetMetadata(session.getStyles().workbook.sheets[0]!).tables![0]!.autoFilter;
     expect(state()?.columns[0]!.column).toBe(34);
     expect([1, 2, 512].map(hidden)).toEqual([true, true, false]);
     await session.undo();

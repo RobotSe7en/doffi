@@ -2,23 +2,23 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { importDocxToChunkedPackage, readDocumentZip } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { createWordV3AcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { createWordAcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 
-let harness: Awaited<ReturnType<typeof createWordV3AcceptanceBrowser>>;
+let harness: Awaited<ReturnType<typeof createWordAcceptanceBrowser>>;
 let data: Awaited<ReturnType<typeof wordStoreData>>;
 beforeAll(async () => {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "toc-guards", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 12, revisions: 0, tableRows: 2, complexToc: true, tocRows: 6, preface: true }), store, { documentId: "toc-guards", blocksPerChunk: 4 });
-  data = await wordStoreData(store); harness = await createWordV3AcceptanceBrowser();
+  await importDocxToChunkedPackage(completeDocxFixture({ headings: 12, revisions: 0, tableRows: 2, complexToc: true, tocRows: 6, preface: true }), store, { documentId: "toc-guards", blocksPerChunk: 4 });
+  data = await wordStoreData(store); harness = await createWordAcceptanceBrowser();
 }, 120000);
 afterAll(async () => { await harness?.close(); });
 
 it.each(["source", "styles", "allocation"])("cleans a rejected %s candidate and permits a fresh exact refresh", async cause => {
   const result = await harness.page.evaluate(async ({ data, cause }) => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "toc-guards", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "toc-guards", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts } }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const canvas = editor.canvas, root = canvas.element.shadowRoot, initialListeners = session.changeListeners.size;
     const fields = [...session.getStyles().word.metadata.word.fields, ...session.loadedChunkIds.flatMap((id: string) => session.getChunk(id).records.filter((r: any) => r.field === "fields").map((r: any) => r.value))], field = fields.find((value: any) => /^\s*TOC\b/i.test(value.instruction)), target = session.readOutline().slice(-1)[0];
     const prototype = w.wordV3.OffscreenMeasurePool.prototype, measure = prototype.measureAll, refresh = session.refreshTocField.bind(session), reserve = canvas.reserveMeasurementSpace.bind(canvas), adopt = canvas.adoptMeasurements.bind(canvas), create = document.createElement;
@@ -43,7 +43,7 @@ it.each(["source", "styles", "allocation"])("cleans a rejected %s candidate and 
     await editor.idle();
     const clean = { reservations: canvas.measureReservations, pools: root.querySelectorAll("[data-word-measure-pool]").length, listeners: session.changeListeners.size - initialListeners };
     const entries = await editor.fields.refreshToc(field.nodeId); await editor.idle();
-    const exact = entries.every((entry: any) => { const heading = session.readOutline().find((value: any) => value.nodeId === entry.targetNodeId); return entry.pageLabel === w.wordV3.wordV3PageLabel(session, canvas.layout, w.wordV3.wordV3NodePage(canvas.layout, heading.chunkId, heading.nodeId)); });
+    const exact = entries.every((entry: any) => { const heading = session.readOutline().find((value: any) => value.nodeId === entry.targetNodeId); return entry.pageLabel === w.wordV3.wordPageLabel(session, canvas.layout, w.wordV3.wordNodePage(canvas.layout, heading.chunkId, heading.nodeId)); });
     const preserved = cause === "source" ? session.getChunk(target.chunkId).nodes.get(target.nodeId).text.startsWith("并发") : cause !== "styles" || session.getChunk(target.chunkId).nodes.get(target.nodeId).attributes["data-word-style"] === "Heading6";
     const out = { injected, code, message, adoptedOnStaleStyles, firstEntries, clean, exact, preserved, entries: entries.length, outline: session.readOutline().filter((value: any) => value.level <= 3).length };
     await editor.dispose(); await session.dispose(); return out;
@@ -58,10 +58,10 @@ it.each(["source", "styles", "allocation"])("cleans a rejected %s candidate and 
 it("repaginates unchanged TOC body units at a new inset with the same fragments as a cold measurement", async () => {
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>;
-    const session = w.wordV3.createWordKernelSession({ actorId: "toc-reflow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const session = w.wordV3.createWordKernelSession({ actorId: "toc-reflow", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await session.open();
     const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
-      session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts },
+      session, mode: "edit", canvas: { background: false, fonts: w.wordFonts },
     });
     try {
       await editor.ready;
@@ -101,7 +101,7 @@ it("repaginates unchanged TOC body units at a new inset with the same fragments 
 });
 
 async function reflowFixture() {
-  const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: 1, tableRows: 1 })));
+  const files = new Map(readDocumentZip(completeDocxFixture({ headings: 1, tableRows: 1 })));
   const paragraph = (text: string, properties = "", run = "") =>
     `<w:p><w:pPr>${properties}</w:pPr><w:r><w:rPr>${run}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
   // Four 54 px lines leave 40 px on the 256 px page. Both insets must
@@ -126,13 +126,13 @@ async function reflowFixture() {
 it("restores scaled runs across pages, then cold measures a keep-next exact table in the same scope", async () => {
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, api = w.wordV3;
-    const session = api.createWordKernelSession({ actorId: "reflow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const session = api.createWordKernelSession({ actorId: "reflow", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await session.open();
     const host = document.createElement("div");
     document.body.append(host);
     const root = host.attachShadow({ mode: "open" });
     const layout = new api.WordLayoutIndex(session.getStyles().word);
-    const options = { fonts: w.wordV3Fonts, interactiveSweep: true, reuseUnchangedSuffix: true };
+    const options = { fonts: w.wordFonts, interactiveSweep: true, reuseUnchangedSuffix: true };
     const live = new api.OffscreenMeasurePool(root, session, layout, { ...options, onMeasured: (r: any) => layout.updateChunkMetrics(r.chunkId, r.metrics) });
     try {
       await live.measureAll();

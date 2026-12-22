@@ -2,7 +2,7 @@ import { readDocumentZip, writeOpcZip } from "../../../packages/office/src/docum
 import { checkMacOfficeChrome } from "../macos-1to1/workbench-chrome.js";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 const bytes = new Uint8Array(readFileSync(new URL("../../../examples/xlsx/02-styles-dates.xlsx", import.meta.url)));
 const values = readFileSync(new URL("../../../examples/xlsx/01-values-text.xlsx", import.meta.url));
 const entry = `
@@ -33,7 +33,7 @@ window.createDaily = async(originalValues = false, custom, macPointScale = false
 }; window.reported=[];
 `;
 it("opens all daily dialogs on LAN HTTP without secure clipboard/UUID APIs and retains the same two-canvas editor", async () => {
-  const h = await createWorkbenchV3Browser({ entry, hostname: "doffi.lan" });
+  const h = await createWorkbenchBrowser({ entry, hostname: "doffi.lan" });
   try {
     await h.page.evaluate(async () => { const w = window as any; Object.defineProperty(crypto, "randomUUID", { configurable: true, value: undefined }); Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined }); await w.createDaily(); });
     const base = await h.page.evaluate(() => { const w = window as any; w.canvases = [...w.daily.wb.editor.element.querySelectorAll("canvas")]; return w.daily.session.previewRevision; });
@@ -43,7 +43,7 @@ it("opens all daily dialogs on LAN HTTP without secure clipboard/UUID APIs and r
   } finally { await h.close(); }
 });
 it("commits the six-tab cell format draft as one undo, validates a hidden tab, and exports/reopens native properties", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { const w = window as any; await w.createDaily(); w.before = await w.daily.session.getCell(w.daily.sheet, 0, 0); await w.daily.wb.executeCommand("format-cells"); });
     const dialog = h.page.getByRole("dialog", { name: "设置单元格格式", exact: true }); expect(await dialog.getByRole("tab").allTextContents()).toEqual(["数字", "对齐", "字体", "边框", "填充", "保护"]);
@@ -59,7 +59,7 @@ it("commits the six-tab cell format draft as one undo, validates a hidden tab, a
   } finally { await h.close(); }
 });
 it("uses grouped C06 font input, loads committed hosted fonts, restores hover without source history, and reports the 1024 limit", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { await (window as any).createDaily(); });
     const font = h.page.getByRole("combobox", { name: "字体", exact: true }); await font.fill("Daily Font"); await font.press("Enter");
@@ -72,7 +72,7 @@ it("uses grouped C06 font input, loads committed hosted fonts, restores hover wi
   } finally { await h.close(); }
 });
 it("manages native named styles, decimals, sheet copies/visibility and fill/clear commands from real daily workbench entries", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { const w = window as any; await w.createDaily(); await w.daily.wb.executeCommand("named-style-new"); });
     let dialog = h.page.getByRole("dialog", { name: "新建命名单元格样式", exact: true }); await dialog.getByRole("textbox", { name: "样式名称", exact: true }).fill("日常样式"); await dialog.getByRole("textbox", { name: "字体颜色", exact: true }).fill("#2456ab"); await dialog.getByRole("button", { name: "确定", exact: true }).click(); await dialog.waitFor({ state: "detached" });
@@ -85,7 +85,7 @@ it("manages native named styles, decimals, sheet copies/visibility and fill/clea
   } finally { await h.close(); }
 });
 it("edits the targeted named style's fill while another style is selected, preserving the other five groups, bindings and native reopen", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { const w = window as any; await w.createDaily(); const d = w.daily, apply = { font: true, fill: true, border: true, alignment: true, numberFormat: true, protection: true }; await d.session.defineNamedCellStyle({ styleId: "Headline", cssClass: "headline", numberFormatId: "num-0", apply }, { "font-family": '"Liberation Serif"', "font-size": "24pt", "font-weight": "bold", color: "#345678", "background-color": "#eeeeee", "--office-cell-horizontal": "right", "--office-cell-border-bottom-kind": "double" }, { name: { name: "Headline", styleId: "Headline", hidden: false, customBuiltin: false }, numberFormatCode: "0.000" }); await d.session.applyNamedCellStyle([{ sheetId: d.sheet, from: { row: 1, column: 0 }, to: { row: 1, column: 0 } }], "Headline"); d.wb.editor.select({ from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }); await d.wb.settled(); });
     const trigger = h.page.getByRole("button", { name: "命名单元格样式", exact: true }); await trigger.scrollIntoViewIfNeeded(); await h.page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))); await trigger.click(); await h.page.getByRole("menuitem", { name: "修改：Headline…", exact: true }).click();
@@ -95,7 +95,7 @@ it("edits the targeted named style's fill while another style is selected, prese
   } finally { await h.close(); }
 });
 it("fills from the full original two-dimensional seed with real handle drags in all four directions and uses merged numeric series units", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { const w = window as any; await w.createDaily(); const d = w.daily; d.dragSheet = await d.session.addSheet("四向填充"); await d.wb.editor.setSheet(d.dragSheet); await d.session.setCells([{ sheetId: d.dragSheet, row: 4, column: 3, cell: { value: "A" } }, { sheetId: d.dragSheet, row: 4, column: 4, cell: { value: "B" } }, { sheetId: d.dragSheet, row: 5, column: 3, cell: { value: "C" } }, { sheetId: d.dragSheet, row: 5, column: 4, cell: { value: "D" } }]); await d.wb.settled(); });
     for (const [row, column, expected] of [[7, 4, "D"], [2, 3, "A"], [5, 6, "D"], [4, 1, "A"]] as const) {
@@ -110,7 +110,7 @@ it("fills from the full original two-dimensional seed with real handle drags in 
 });
 
 it("echoes built-in number formats safely and initializes/updates both font roles in dialog previews", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as any; await w.createDaily(); const d = w.daily, state = { ...d.wb.editor.getState().format, numberFormatCode: "", numberFormatBuiltinId: 10, ascii: '"Arial"', eastAsia: '"宋体"', fontSize: 15 };
@@ -125,7 +125,7 @@ it("echoes built-in number formats safely and initializes/updates both font role
   } finally { await h.close(); }
 });
 it("loads mixed-case hosted families and diagnoses missing fonts inside a ShadowRoot", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { const w = window as any, shadow = document.getElementById("host")!.attachShadow({ mode: "open" }); w.mountRoot = document.createElement("div"); shadow.append(w.mountRoot); await w.createDaily(); });
     const font = h.page.getByRole("combobox", { name: "字体", exact: true }); await font.fill("DaIlY FoNt"); await font.press("Enter");
@@ -138,31 +138,31 @@ it("loads mixed-case hosted families and diagnoses missing fonts inside a Shadow
 });
 
 
-it("provides 32 quick fills, synchronized text colors, font effects and rotation conflict feedback",async()=>{const h=await createWorkbenchV3Browser({entry});try{
+it("provides 32 quick fills, synchronized text colors, font effects and rotation conflict feedback",async()=>{const h=await createWorkbenchBrowser({entry});try{
  await h.page.evaluate(async()=>{await(window as any).createDaily();await(window as any).daily.wb.executeCommand("format-cells");});const dialog=h.page.getByRole("dialog",{name:"设置单元格格式",exact:true});await dialog.getByRole("tab",{name:"填充",exact:true}).click();expect(await dialog.locator(".wb-excel-color-grid button").count()).toBe(32);await dialog.getByRole("button",{name:"背景色 #7030a0",exact:true}).click();expect(await dialog.getByRole("textbox",{name:"填充前景色",exact:true}).inputValue()).toBe("#7030a0");expect(await dialog.locator(".wb-fill-preview").evaluate(node=>getComputedStyle(node).backgroundColor)).toBe("rgb(112, 48, 160)");await dialog.getByRole("textbox",{name:"填充前景色",exact:true}).fill("");await dialog.getByRole("button",{name:"确定",exact:true}).click();await expect.poll(()=>dialog.getByRole("alert").textContent()).toContain("填充前景色");await dialog.getByRole("button",{name:"背景色 #7030a0",exact:true}).click();await dialog.getByRole("tab",{name:"字体",exact:true}).click();await dialog.getByLabel("下划线",{exact:true}).selectOption("double");await dialog.getByLabel("删除线",{exact:true}).selectOption("true");const fontPreview=await dialog.getByLabel("字体预览",{exact:true}).evaluate(node=>({line:getComputedStyle(node).textDecorationLine,style:getComputedStyle(node).textDecorationStyle}));expect(fontPreview).toEqual({line:"underline line-through",style:"double"});await dialog.getByRole("tab",{name:"对齐",exact:true}).click();await dialog.getByLabel("文字方向",{exact:true}).selectOption("vertical");await dialog.getByLabel("文字旋转角度",{exact:true}).fill("30");expect(await dialog.getByLabel("文字方向",{exact:true}).inputValue()).toBe("horizontal");await dialog.getByLabel("文字方向",{exact:true}).selectOption("vertical");await dialog.getByRole("button",{name:"确定",exact:true}).click();await expect.poll(()=>dialog.getByRole("alert").textContent()).toContain("不能同时");await dialog.getByLabel("文字方向",{exact:true}).selectOption("horizontal");await dialog.getByRole("button",{name:"确定",exact:true}).click();await dialog.waitFor({state:"detached"});const result=await h.page.evaluate(async()=>{const d=(window as any).daily;await d.wb.settled();const css=await d.css();await d.wb.dispose();await d.session.dispose();return css;});expect(result["--office-cell-text-rotation"]).toBe("30");expect(result["--office-cell-fill-color"]).toBe("#7030a0");expect(h.errors).toEqual([]);
  }finally{await h.close();}});
 
-it("synchronizes nested named-style edits back to the outer textboxes without overwriting them on save",async()=>{const h=await createWorkbenchV3Browser({entry});try{
+it("synchronizes nested named-style edits back to the outer textboxes without overwriting them on save",async()=>{const h=await createWorkbenchBrowser({entry});try{
  await h.page.evaluate(async()=>{await(window as any).createDaily();await(window as any).daily.wb.executeCommand("named-style-new");});const outer=h.page.getByRole("dialog",{name:"新建命名单元格样式",exact:true});await outer.getByRole("textbox",{name:"样式名称",exact:true}).fill("嵌套回写");await outer.getByRole("textbox",{name:"字体",exact:true}).fill("Calibri");await outer.getByRole("button",{name:"格式…",exact:true}).click();const inner=h.page.getByRole("dialog",{name:"设置单元格格式",exact:true});await inner.getByRole("textbox",{name:"数字格式代码",exact:true}).fill("0.0000");await inner.getByRole("tab",{name:"字体",exact:true}).click();await inner.getByRole("combobox",{name:"西文字体",exact:true}).fill("Arial");await inner.getByRole("combobox",{name:"西文字体",exact:true}).press("Enter");await inner.getByLabel("字号（磅）",{exact:true}).fill("22");await inner.getByRole("textbox",{name:"文字颜色",exact:true}).fill("#123456");await inner.getByLabel("字形",{exact:true}).selectOption("bold");await inner.getByRole("tab",{name:"填充",exact:true}).click();await inner.getByRole("button",{name:"背景色 #a9d18e",exact:true}).click();await inner.getByRole("button",{name:"确定",exact:true}).click();await inner.waitFor({state:"detached"});expect(await outer.getByRole("textbox",{name:"字体",exact:true}).inputValue()).toBe("Arial");expect(await outer.getByRole("spinbutton",{name:"字号",exact:true}).inputValue()).toBe("22");expect(await outer.getByRole("textbox",{name:"字体颜色",exact:true}).inputValue()).toBe("#123456");expect(await outer.getByRole("textbox",{name:"填充颜色",exact:true}).inputValue()).toBe("#a9d18e");expect(await outer.getByRole("textbox",{name:"数字格式",exact:true}).inputValue()).toBe("0.0000");await outer.getByRole("button",{name:"确定",exact:true}).click();await outer.waitFor({state:"detached"});const result=await h.page.evaluate(async()=>{const d=(window as any).daily;await d.wb.settled();const shared=d.session.getStyles(),name=shared.workbook.cellStyles.names.find((n:any)=>n.name==="嵌套回写"),definition=shared.workbook.cellStyles.definitions.find((s:any)=>s.styleId===name.styleId),resolver=new d.core.SourceStyleResolver([shared.themeCss],d.core.DEFAULT_DOCUMENT_READ_LIMITS),css=resolver.classStyle(definition.cssClass),code=shared.workbook.numberFormats.find((f:any)=>f.formatId===definition.numberFormatId).code;await d.wb.dispose();await d.session.dispose();return{css,code,errors:(window as any).reported};});expect(result.css).toMatchObject({"font-family":'"Arial"',"font-size":"22pt","font-weight":"bold","--office-cell-foreground-color":"#123456","--office-cell-fill-color":"#a9d18e"});expect(result.code).toBe("0.0000");expect(result.errors).toEqual([]);
  }finally{await h.close();}});
 
-it("clears stale copy-name conflict fields when changing either the action or source sheet",async()=>{const h=await createWorkbenchV3Browser({entry});try{
+it("clears stale copy-name conflict fields when changing either the action or source sheet",async()=>{const h=await createWorkbenchBrowser({entry});try{
  await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily;await d.session.addSheet("其他工作表");const facade=new Proxy(d.session,{get(target,key){if(key==="copySheet")return async()=>{throw new (window as any).dialogApi.DialogError("InvalidOperation","名称冲突",[{code:"copy-name-conflict",path:["named-id"],message:"本地名称"}]);};return Reflect.get(target,key,target);}});(window as any).dialogApi.createWorkbookSheetDialog(d.wb.element,facade,d.wb.editor,async(work:any)=>work()).show();});const dialog=h.page.getByRole("dialog",{name:"工作表管理",exact:true}),action=dialog.getByLabel("工作表操作",{exact:true});await action.selectOption("copy");await dialog.getByRole("button",{name:"确定",exact:true}).click();await expect.poll(()=>dialog.locator("[data-copy-name-conflict]").count()).toBe(1);await action.selectOption("properties");expect(await dialog.locator("[data-copy-name-conflict]").count()).toBe(0);await action.selectOption("copy");await dialog.getByRole("button",{name:"确定",exact:true}).click();await expect.poll(()=>dialog.locator("[data-copy-name-conflict]").count()).toBe(1);await dialog.getByLabel("管理工作表",{exact:true}).selectOption({label:"其他工作表"});expect(await dialog.locator("[data-copy-name-conflict]").count()).toBe(0);await dialog.getByRole("button",{name:"取消",exact:true}).click();await h.page.evaluate(async()=>{const d=(window as any).daily;await d.wb.dispose();await d.session.dispose();});expect(h.errors).toEqual([]);
  }finally{await h.close();}});
 
-it("resets selection color bars and exposes mixed font, size, number and paint states",async()=>{const h=await createWorkbenchV3Browser({entry});try{
+it("resets selection color bars and exposes mixed font, size, number and paint states",async()=>{const h=await createWorkbenchBrowser({entry});try{
  const result=await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily,e=d.wb.editor,sheet=await d.session.addSheet("混合格式");await e.setSheet(sheet);e.select({from:{row:0,column:0},to:{row:0,column:0}});await e.formatSelection({"font-family":'"Arial"',"font-size":"105pt",color:"#ff0000","background-color":"#ff0000"},{numberFormatCode:"0.00"});await d.wb.settled();await d.wb.executeCommand("font-grow");const grow=e.getState().format.fontSize;await d.wb.executeCommand("font-shrink");const shrink=e.getState().format.fontSize;e.select({from:{row:1,column:0},to:{row:1,column:0}});await e.formatSelection({"font-family":'"Liberation Serif"',"font-size":"14pt",color:"#0000ff","background-color":"#0000ff"},{numberFormatCode:"General"});e.select({from:{row:0,column:0},to:{row:1,column:0}});await d.wb.settled();const placeholders=["字体","字号","数字格式"].map(label=>d.wb.element.querySelector('[role="combobox"][aria-label="'+label+'"]').placeholder),bars=["字体颜色","填充颜色"].map(label=>{const b=d.wb.element.querySelector('button[aria-label="'+label+'"]');return{mixed:b.getAttribute("aria-valuetext"),style:b.querySelector(".wb-color-symbol").style.borderBottomStyle};});e.select({from:{row:3,column:0},to:{row:3,column:0}});await d.wb.settled();const fill=d.wb.element.querySelector('button[aria-label="填充颜色"] .wb-color-symbol').style.borderBottomColor;await d.wb.dispose();await d.session.dispose();return{placeholders,bars,fill,grow,shrink,errors:(window as any).reported};});expect(result).toMatchObject({placeholders:["混合","混合","混合"],bars:[{mixed:"混合",style:"dashed"},{mixed:"混合",style:"dashed"}],fill:"rgb(208, 208, 208)",grow:110,shrink:100,errors:[]});expect(h.errors).toEqual([]);
  }finally{await h.close();}});
 
-it.each(["preserve","formatsOnly"])("uses the current %s format mode for real handle drags",async mode=>{const h=await createWorkbenchV3Browser({entry});try{
+it.each(["preserve","formatsOnly"])("uses the current %s format mode for real handle drags",async mode=>{const h=await createWorkbenchBrowser({entry});try{
  await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily,e=d.wb.editor;d.fillSheet=await d.session.addSheet("填充模式");await e.setSheet(d.fillSheet);await d.session.setCells([{sheetId:d.fillSheet,row:0,column:0,cell:{value:7}},{sheetId:d.fillSheet,row:1,column:0,cell:{value:99}}]);e.select({from:{row:0,column:0},to:{row:0,column:0}});await e.formatSelection({"background-color":"#ff0000"});e.select({from:{row:1,column:0},to:{row:1,column:0}});await e.formatSelection({"background-color":"#0000ff"});e.select({from:{row:0,column:0},to:{row:0,column:0}});await d.wb.settled();});const trigger=h.page.getByRole("button",{name:"填充",exact:true});await trigger.scrollIntoViewIfNeeded();await h.page.evaluate(()=>new Promise<void>(yes=>requestAnimationFrame(()=>requestAnimationFrame(()=>yes()))));await trigger.click();await h.page.getByRole("menuitemcheckbox",{name:mode==="preserve"?"保留目标格式":"仅填充格式",exact:true}).click();const coordinates=await h.page.evaluate(()=>{const d=(window as any).daily,e=d.wb.editor,box=e.surface.interactionCanvas.getBoundingClientRect(),from=e.surface.cellRect(0,0),to=e.surface.cellRect(1,0);return{x:box.x+from.x+from.width-1,y:box.y+from.y+from.height-1,toX:box.x+to.x+to.width/2,toY:box.y+to.y+to.height/2};});await h.page.mouse.move(coordinates.x,coordinates.y);await h.page.mouse.down();await h.page.mouse.move(coordinates.toX,coordinates.toY,{steps:5});await h.page.mouse.up();const result=await h.page.evaluate(async()=>{const d=(window as any).daily;await d.wb.settled();const cell=await d.session.getCell(d.fillSheet,1,0),shared=d.session.getStyles(),r=new d.core.SourceStyleResolver([shared.themeCss],d.core.DEFAULT_DOCUMENT_READ_LIMITS),color=r.classStyle(shared.workbook.styles[cell.styleId??0].cssClass)["--office-cell-fill-color"];await d.wb.executeCommand("undo");const undone=(await d.session.getCell(d.fillSheet,1,0)).value;await d.wb.dispose();await d.session.dispose();return{cell,color,undone,errors:(window as any).reported};});expect(result.cell.value).toBe(mode==="preserve"?7:99);expect(result.color).toBe(mode==="preserve"?"#0000ff":"#ff0000");expect(result.undone).toBe(99);expect(result.errors).toEqual([]);
  }finally{await h.close();}});
 
 
-it("infers numeric series from two merged logical seeds when only a fill format is supplied",async()=>{const h=await createWorkbenchV3Browser({entry});try{const result=await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily,e=d.wb.editor,sheet=await d.session.addSheet("合并种子");await e.setSheet(sheet);for(const [row,value]of [[0,2],[2,4]] as const){await d.session.setCell(sheet,row,0,{value});await d.session.mergeCells({sheetId:sheet,from:{row,column:0},to:{row:row+1,column:1}});}await e.fill({from:{row:0,column:0},to:{row:3,column:1}},{from:{row:0,column:0},to:{row:7,column:1}},{format:"preserve"});const values=[];for(const row of [4,6])values.push((await d.session.getCell(sheet,row,0)).value);await d.wb.executeCommand("undo");const undone=(await d.session.getCell(sheet,4,0)).value;await d.wb.dispose();await d.session.dispose();return{values,undone,errors:(window as any).reported};});expect(result).toEqual({values:[6,8],undone:null,errors:[]});expect(h.errors).toEqual([]);}finally{await h.close();}});
+it("infers numeric series from two merged logical seeds when only a fill format is supplied",async()=>{const h=await createWorkbenchBrowser({entry});try{const result=await h.page.evaluate(async()=>{await(window as any).createDaily();const d=(window as any).daily,e=d.wb.editor,sheet=await d.session.addSheet("合并种子");await e.setSheet(sheet);for(const [row,value]of [[0,2],[2,4]] as const){await d.session.setCell(sheet,row,0,{value});await d.session.mergeCells({sheetId:sheet,from:{row,column:0},to:{row:row+1,column:1}});}await e.fill({from:{row:0,column:0},to:{row:3,column:1}},{from:{row:0,column:0},to:{row:7,column:1}},{format:"preserve"});const values=[];for(const row of [4,6])values.push((await d.session.getCell(sheet,row,0)).value);await d.wb.executeCommand("undo");const undone=(await d.session.getCell(sheet,4,0)).value;await d.wb.dispose();await d.session.dispose();return{values,undone,errors:(window as any).reported};});expect(result).toEqual({values:[6,8],undone:null,errors:[]});expect(h.errors).toEqual([]);}finally{await h.close();}});
 
 it("synchronizes nested named-style fills and resets tint/alpha on an outer solid color", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => { await (window as any).createDaily(); });
     for (const kind of ["none", "solid", "linear", "darkGrid"]) {
@@ -181,7 +181,7 @@ it("synchronizes nested named-style fills and resets tint/alpha on an outer soli
 });
 
 it.each(["Enter", "Control+Enter"])("MAC-XLSX-ZOOM %s scales the grid, selects B1 at 125% and keeps formula input and undo aligned", async key => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async original => { await (window as any).createDaily(original); }, key === "Control+Enter");
     const read = () => h.page.evaluate(async () => {
@@ -215,7 +215,7 @@ it.each(["Enter", "Control+Enter"])("MAC-XLSX-ZOOM %s scales the grid, selects B
 });
 
 it("MAC-XLSX-NUMBER applies all twelve Office formats to a range and reopens each XLSX with a single undo", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const d = await (window as any).createDaily();
@@ -288,7 +288,7 @@ it("MAC-XLSX-NUMBER applies all twelve Office formats to a range and reopens eac
 });
 
 it("MAC-CHROME-EXCEL keeps native Home dimensions, view zoom and reset outside document history", async () => {
-  const h = await createWorkbenchV3Browser({ entry }), page = h.page;
+  const h = await createWorkbenchBrowser({ entry }), page = h.page;
   try {
     await page.evaluate(async () => { await (window as any).createDaily(); });
     await checkMacOfficeChrome(page);
@@ -306,7 +306,7 @@ it("MAC-CHROME-EXCEL keeps native Home dimensions, view zoom and reset outside d
 });
 
 it("MAC-XLSX-DIALOG keeps the format modal visible and routes number and formula buttons through shared history", async () => {
-  const h = await createWorkbenchV3Browser({ entry, viewport:{width:1600,height:1000} }), page = h.page;
+  const h = await createWorkbenchBrowser({ entry, viewport:{width:1600,height:1000} }), page = h.page;
   try {
     await page.evaluate(async()=>{ await (window as any).createDaily(); });
     const read = () => page.evaluate(async()=>{
@@ -376,7 +376,7 @@ it("loads a hosted alias once before the standalone WorkbookWorkbench first pain
    const values={events,installed:[...document.fonts].some(face=>face.family===family&&face.status==='loaded'),hasAlias:session.getStyles().themeCss.includes(source),effective:surf.resolveCellFont(source),actual:surf.painter.textStyle(surf.painter.style(0)).ascii,canUndo:session.canUndo,errors};await app.dispose();await session.dispose();return values;
   };
   `;
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(() => (window as any).startTest());
     expect(result).toMatchObject({ events: ["load"], installed: true, hasAlias: true,
@@ -387,7 +387,7 @@ it("loads a hosted alias once before the standalone WorkbookWorkbench first pain
 }, 90000);
 
 it("paints the visible blank Excel grid at 100% and 125% without extending the stored sheet", async () => {
-  const h = await createWorkbenchV3Browser({ entry, viewport: { width: 1440, height: 1000 } });
+  const h = await createWorkbenchBrowser({ entry, viewport: { width: 1440, height: 1000 } });
   try {
     const states = await h.page.evaluate(async () => {
       const w = window as any;
@@ -414,7 +414,7 @@ it("paints the visible blank Excel grid at 100% and 125% without extending the s
 });
 
 it("MAC-XLSX selects a scaled native table button and filters only the data rows, with undo and redo", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   const table = readFileSync(new URL("../../../examples/xlsx/05-native-table.xlsx", import.meta.url));
   try {
     const point = await h.page.evaluate(async bytes => {
@@ -452,7 +452,7 @@ it("MAC-XLSX selects a scaled native table button and filters only the data rows
 });
 
 it("MAC-XLSX uses a shared screen origin for Mac grid, scroll track and drawing layers", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const offsets = await h.page.evaluate(async bytes => {
       const w = window as any;
@@ -479,7 +479,7 @@ it("MAC-XLSX uses a shared screen origin for Mac grid, scroll track and drawing 
 });
 
 it("applies and undoes an editable quick style in the wide Excel ribbon and keeps the menu at narrow widths",async()=>{
-  const h=await createWorkbenchV3Browser({entry}),p=h.page;
+  const h=await createWorkbenchBrowser({entry}),p=h.page;
   try {
     await p.setViewportSize({width:1920,height:980});
     await p.evaluate(async()=>{await (window as any).createDaily();});
@@ -506,7 +506,7 @@ it("MAC-XLSX paints one untinted active cell across a frozen merge and centers t
   const path = "xl/worksheets/sheet1.xml";
   parts.set(path, new TextEncoder().encode(new TextDecoder().decode(parts.get(path)!)
     .replace('<mergeCells count="2">', '<mergeCells count="3"><mergeCell ref="A1:D1"/>')));
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async input => {
       const w = window as any;

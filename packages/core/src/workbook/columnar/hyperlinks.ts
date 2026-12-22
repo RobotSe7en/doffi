@@ -6,8 +6,8 @@ import type { KernelValue } from "../../kernel/types.js";
 import { validateWorkbookHyperlink } from "../hyperlinks.js";
 import { WorkbookReferences } from "../reference.js";
 import { containsPoint, subtract } from "./range-content.js";
-import { workbookV3SheetMetadata } from "./structure.js";
-import type { WorkbookV3Catalog } from "./structure.js";
+import { workbookSheetMetadata } from "./structure.js";
+import type { WorkbookCatalog } from "./structure.js";
 import type { WorkbookSheetRange, WorkbookSharedData, WorkbookSheetDescriptor } from "./types.js";
 
 const cell = WorkbookHyperlinkSchema.omit({ range: true });
@@ -31,16 +31,16 @@ export function workbookLinkAt(shared: WorkbookSharedData, sheetId: string,
     const sheet = shared.sheets.find(item => item.sheetId === sheetId);
     if (!sheet) return;
     const link = "nodeId" in target ? workbookObjectLinks(shared, sheet).find(link => link.nodeId === target.nodeId) :
-        workbookV3SheetMetadata(sheet).hyperlinks?.find(link => containsPoint(link.range, target));
+        workbookSheetMetadata(sheet).hyperlinks?.find(link => containsPoint(link.range, target));
     if (link) validateWorkbookHyperlink(link);
     return link;
 }
 export function workbookLinkTarget(shared: WorkbookSharedData, sheetId: string, location: string): WorkbookSheetRange | undefined {
-    const references = new WorkbookReferences({ sheets: shared.sheets.map(workbookV3SheetMetadata), names: shared.definedNames } as unknown as WorkbookMetadata);
+    const references = new WorkbookReferences({ sheets: shared.sheets.map(workbookSheetMetadata), names: shared.definedNames } as unknown as WorkbookMetadata);
     const target = references.resolve("=" + location, { sheetId, row: 0, column: 0 });
     return target.kind === "ranges" ? target.areas[0] : undefined;
 }
-export function editWorkbookLink(catalog: WorkbookV3Catalog, shared: WorkbookSharedData, sheetId: string, edit: WorkbookHyperlinkEdit): WorkbookV3Catalog {
+export function editWorkbookLink(catalog: WorkbookCatalog, shared: WorkbookSharedData, sheetId: string, edit: WorkbookHyperlinkEdit): WorkbookCatalog {
     const sheet = catalog.sheets.find(item => item.sheetId === sheetId);
     if (!sheet) throw new DocumentError("RevisionConflict", "超链接的工作表已删除。");
     const link = edit.link;
@@ -62,7 +62,7 @@ export function editWorkbookLink(catalog: WorkbookV3Catalog, shared: WorkbookSha
         if (edit.link) objectHyperlinks.push({ ...edit.link, nodeId: edit.nodeId });
         return { ...catalog, sheets: catalog.sheets.map(item => item !== sheet ? item : { ...item, objectHyperlinks }) };
     }
-    const metadata = workbookV3SheetMetadata(sheet), range = edit.range;
+    const metadata = workbookSheetMetadata(sheet), range = edit.range;
     if (range.from.row > range.to.row || range.from.column > range.to.column || range.to.row >= sheet.rowCount || range.to.column >= sheet.columnCount)
         throw new DocumentError("InvalidOperation", "超链接区域超出工作表。");
     check(metadata.hyperlinks?.find(entry => containsPoint(entry.range, range.from)));

@@ -15,7 +15,7 @@ import { matchesWorkbookCriterion } from "../scalar-criteria.js";
 import { scalarToNumber } from "../scalar-values.js";
 import type { OpEnvelope, ItemId } from "../../kernel/types.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
-import type { WorkbookV3Filter, WorkbookCellValue } from "./types.js";
+import type { WorkbookFilter, WorkbookCellValue } from "./types.js";
 import type { WorkbookFormulaBridge } from "./formula-bridge.js";
 export function encodeFilterRows(rows: BitSet): string {
     const data = new Uint32Array(Math.ceil(rows.length / 24));
@@ -38,17 +38,17 @@ export interface WorkbookFilterState {
     readonly autoFilter: WorkbookAutoFilter | null;
     readonly fast?: {
         readonly column: number;
-        readonly filter: WorkbookV3Filter;
+        readonly filter: WorkbookFilter;
     };
 }
-export interface WorkbookV3FilterRecord {
+export interface WorkbookFilterRecord {
     readonly state: WorkbookFilterState;
     readonly opId?: ItemId;
     readonly clock?: number;
 }
 const operators = { eq: "equal", ne: "notEqual", gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", contains: "equal" } as const;
-function valueText(filter: WorkbookV3Filter): string { return filter.operator === "contains" ? "*" + String(filter.value ?? "").replace(/[~*?]/g, value => "~" + value) + "*" : filter.value === null ? "" : typeof filter.value === "boolean" ? filter.value ? "TRUE" : "FALSE" : String(filter.value); }
-export function validateV3FilterState(state: unknown): asserts state is WorkbookFilterState {
+function valueText(filter: WorkbookFilter): string { return filter.operator === "contains" ? "*" + String(filter.value ?? "").replace(/[~*?]/g, value => "~" + value) + "*" : filter.value === null ? "" : typeof filter.value === "boolean" ? filter.value ? "TRUE" : "FALSE" : String(filter.value); }
+export function validateWorkbookFilterState(state: unknown): asserts state is WorkbookFilterState {
     if (!state || typeof state !== "object" || Array.isArray(state) || Object.keys(state).some(key => !["autoFilter", "fast"].includes(key)) || !("autoFilter" in state))
         throw new Error("Invalid filter state.");
     const value = state as WorkbookFilterState;
@@ -72,7 +72,7 @@ export function validateV3FilterState(state: unknown): asserts state is Workbook
             throw new Error("Invalid native filter range.");
     }
 }
-export function createV3FilterState(store: ColumnarWorkbookStore, sheetId: string, column: number, filter: WorkbookV3Filter, previous: WorkbookAutoFilter | null): WorkbookFilterState {
+export function createWorkbookFilterState(store: ColumnarWorkbookStore, sheetId: string, column: number, filter: WorkbookFilter, previous: WorkbookAutoFilter | null): WorkbookFilterState {
     const sheet = store.sheet(sheetId), range = previous?.range ?? { from: { row: 0, column: 0 }, to: { row: Math.max(0, sheet.rowCount - 1), column: Math.max(0, sheet.columnCount - 1, column) } };
     if (column < range.from.column || column > range.to.column)
         throw new Error("Filter column lies outside its worksheet filter range.");
@@ -82,17 +82,17 @@ export function createV3FilterState(store: ColumnarWorkbookStore, sheetId: strin
     columns.sort((a, b) => a.column - b.column);
     const autoFilter: WorkbookAutoFilter = { range, columns };
     const state = { autoFilter, ...columns.length === 1 ? { fast: { column, filter: { ...filter } } } : {} };
-    validateV3FilterState(state);
+    validateWorkbookFilterState(state);
     return state;
 }
 const scalar = (value: WorkbookCellValue, error = false): WorkbookValue => value === null ? { type: "blank" } : error ? { type: "error", value: value as "#REF!" } : typeof value === "number" ? { type: "number", value } : typeof value === "boolean" ? { type: "boolean", value } : { type: "text", value };
 /** One LWW worksheet filter value; the bitmap is derived and never serialized as cell nodes. */
 export class WorkbookFilterEngine {
-    private readonly records = new Map<string, WorkbookV3FilterRecord>();
+    private readonly records = new Map<string, WorkbookFilterRecord>();
     constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaBridge) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
             const sheet = store.sheet(sheetId);
-            validateV3FilterState(record.state);
+            validateWorkbookFilterState(record.state);
             if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));
             this.records.set(sheetId, ownWorkbookRecord(record));
             this.formulas.updateAutoFilter(sheetId, record.state.autoFilter);
@@ -102,8 +102,8 @@ export class WorkbookFilterEngine {
         return this.records.has(sheet.sheetId) ? { ...sheet, filteredRowMask: encodeFilterRows(this.store.filteredRows.get(sheet.sheetId)!) } : sheet;
     }
     effective(sheetId: string): WorkbookFilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
-    record(sheetId: string): WorkbookV3FilterRecord | undefined { const value = this.records.get(sheetId); return value ? ownWorkbookRecord(value) : undefined; }
-    snapshot(): Readonly<Record<string, WorkbookV3FilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, ownWorkbookRecord(value)])); }
+    record(sheetId: string): WorkbookFilterRecord | undefined { const value = this.records.get(sheetId); return value ? ownWorkbookRecord(value) : undefined; }
+    snapshot(): Readonly<Record<string, WorkbookFilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, ownWorkbookRecord(value)])); }
     apply(sheetId: string, state: WorkbookFilterState, op: OpEnvelope): void {
         const old = this.records.get(sheetId);
         if (old?.opId && old.clock !== undefined && (old.clock > op.clock || old.clock === op.clock && (old.opId.actor > op.opId.actor || old.opId.actor === op.opId.actor && old.opId.seq >= op.opId.seq)))

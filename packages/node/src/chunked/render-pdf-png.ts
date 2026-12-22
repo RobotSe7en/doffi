@@ -4,7 +4,7 @@ import type { Browser, BrowserContext } from "playwright-core";
 import { DocumentError, decodeChunkManifest, readPresentationStyles } from "@doffi/core";
 import type { ChunkPackageStore, createWorkbookKernelSession } from "@doffi/core";
 import { renderLimits } from "@doffi/render/contracts";
-import type { BrowserRenderBridge, BrowserRenderResult, BrowserWordV3Package, BrowserPresentationV3Package, PortableRenderReport, RenderLimits, BridgeWebFont, WorkbookPrintSettings } from "@doffi/render/contracts";
+import type { BrowserRenderBridge, BrowserRenderResult, BrowserWordPackage, BrowserPresentationPackage, PortableRenderReport, RenderLimits, BridgeWebFont, WorkbookPrintSettings } from "@doffi/render/contracts";
 import { ConversionError } from "../render.js";
 import type { NodeWebFont } from "../render.js";
 import { conversionEnvironment } from "../environment.js";
@@ -165,14 +165,14 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
         const manifestBytes = await controlled.readManifest();
         const manifest = decodeChunkManifest(manifestBytes);
         let hasWorkbookVisualRules = false;
-        let presentation: BrowserPresentationV3Package | undefined;
-        let word: BrowserWordV3Package | undefined, entries: readonly (readonly [
+        let presentation: BrowserPresentationPackage | undefined;
+        let word: BrowserWordPackage | undefined, entries: readonly (readonly [
             string,
             string
         ])[] | undefined;
         if (manifest.kind === "document") {
             const styles = await controlled.readStyles();
-            const chunks: BrowserWordV3Package["chunks"][number][] = [], assets: BrowserWordV3Package["assets"][number][] = [];
+            const chunks: BrowserWordPackage["chunks"][number][] = [], assets: BrowserWordPackage["assets"][number][] = [];
             for (const chunkId of Object.keys(manifest.chunkIndex)) {
                 const chunk = await controlled.readChunk(chunkId);
                 chunks.push({ chunkId, ...chunk.snapshot ? { snapshotBase64: b64(chunk.snapshot) } : {}, ...chunk.opLog ? { opLogBase64: b64(chunk.opLog) } : {} });
@@ -211,7 +211,7 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
                 if (!manifest.assetIndex[ref.sha256]) throw new DocumentError("InvalidDocument", "Presentation media is absent from the manifest.");
             }
             if ([...media.values()].reduce((sum, size) => sum + size, 0) > maxInput - sourceBytes) throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
-            const chunks: BrowserPresentationV3Package["chunks"][number][] = [], assets: BrowserPresentationV3Package["assets"][number][] = [];
+            const chunks: BrowserPresentationPackage["chunks"][number][] = [], assets: BrowserPresentationPackage["assets"][number][] = [];
             for (const chunkId of Object.keys(manifest.chunkIndex)) {
                 const chunk = await controlled.readChunk(chunkId);
                 chunks.push({ chunkId, ...chunk.snapshot ? { snapshotBase64: b64(chunk.snapshot) } : {}, ...chunk.opLog ? { opLogBase64: b64(chunk.opLog) } : {} });
@@ -277,7 +277,7 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
             const bridge = (globalThis as unknown as {
                 __doffiRender: BrowserRenderBridge;
             }).__doffiRender;
-            return word ? bridge.mountWordV3(word as BrowserWordV3Package, { limits, webFonts }) : presentation ? bridge.mountPresentationV3(presentation as BrowserPresentationV3Package, { limits, webFonts }) : bridge.mount(entries!, { layout: "pages", limits, webFonts, ...workbook ? { workbook: workbook as WorkbookPrintSettings } : {} });
+            return word ? bridge.mountWordV3(word as BrowserWordPackage, { limits, webFonts }) : presentation ? bridge.mountPresentationV3(presentation as BrowserPresentationPackage, { limits, webFonts }) : bridge.mount(entries!, { layout: "pages", limits, webFonts, ...workbook ? { workbook: workbook as WorkbookPrintSettings } : {} });
         }, { word, presentation, entries, limits, webFonts: bridgeFonts, workbook: options.workbook });
         if (fontFailure)
             throw fontFailure;

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 
 const entry: string = reactWorkbenchTestHelpers + `
 import {OfficeChrome} from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/OfficeChrome.tsx")};
@@ -11,7 +11,7 @@ const CommandProbe=memo(({report})=>{report(useContext(WorkbenchCommandContext))
 window.probe={OfficeChrome,OfficeDialog,OfficeComboBox,RibbonTool,CommandProbe,createElement,flushSync,mount:mountReactWorkbench};`;
 
 it("mounts only the active ribbon and shares one command subscription with its tools", async () => {
-  const h = await createWorkbenchV3Browser({entry});
+  const h = await createWorkbenchBrowser({entry});
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as any).probe, listeners = new Set<(commands: any[]) => void>();
@@ -33,7 +33,7 @@ it("mounts only the active ribbon and shares one command subscription with its t
 });
 
 it("keeps command context stable across chrome state changes and updates it for new commands or targets", async () => {
-  const h = await createWorkbenchV3Browser({entry});
+  const h = await createWorkbenchBrowser({entry});
   try {
     const result = await h.page.evaluate(async () => {
       const a=(window as any).probe,seen:any[]=[],listeners=new Set<(commands:any[])=>void>();
@@ -58,7 +58,7 @@ it("keeps command context stable across chrome state changes and updates it for 
 });
 
 it("refreshes stable value getters and cleans up each dialog exactly once", async () => {
-  const h = await createWorkbenchV3Browser({entry});
+  const h = await createWorkbenchBrowser({entry});
   try {
     const result = await h.page.evaluate(async () => {
       const a=(window as any).probe,host=document.getElementById("host")!;

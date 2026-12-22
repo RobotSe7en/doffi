@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, PageSetup, WordChunkDescriptor, WordSharedData } from "@doffi/core";
 import { facingWordPageSetup, wordPageSetup } from "../word-grid.js";
 
-export const WORD_V3_PAGE_GAP = 24;
+export const WORD_PAGE_GAP = 24;
 export const wordPx = (pt: number): number => pt * 4 / 3;
 /** Zero-based prefix sums; mutation and lower-bound never enumerate the suffix. */
 class Fenwick {
@@ -105,7 +105,7 @@ export class WordLayoutIndex {
         const setup = view.continuous
           ? { ...source, height: 768, margins: { ...source.margins, top: 0, bottom: 0 } }
           : this.draft ? { ...source, width: view.draftWidthPx! * .75, height: 768, margins: { top: 0, right: 0, bottom: 0, left: 0 } } : source;
-        group = { sectionIndex, setup, pitch: wordPx(setup.height) + (this.draft ? 0 : WORD_V3_PAGE_GAP), entries: [], heights: new Fenwick([]) };
+        group = { sectionIndex, setup, pitch: wordPx(setup.height) + (this.draft ? 0 : WORD_PAGE_GAP), entries: [], heights: new Fenwick([]) };
         this.groups.push(group);
       }
       this.sectionGroups.set(sectionIndex, this.groups.length - 1);
@@ -150,7 +150,7 @@ export class WordLayoutIndex {
       const changesInside = this.groupBoundaries.get(index)?.some(i => previous.sections[i] !== next.sections[i]);
       if (before === section && !changesInside && previous.pageSetup === next.pageSetup) continue;
       group.setup = wordPageSetup(section, next.pageSetup);
-      group.pitch = wordPx(group.setup.height) + WORD_V3_PAGE_GAP;
+      group.pitch = wordPx(group.setup.height) + WORD_PAGE_GAP;
       const pages = Math.max(1, Math.ceil((group.heights.total() - .001) / group.pitch));
       this.groupPages.set(index, pages);
       this.groupHeights.set(index, pages * group.pitch);
@@ -194,7 +194,7 @@ export class WordLayoutIndex {
   firstPageForChunk(id: string): number { return this.pageForChunkOffset(id, 0); }
   totalHeightPx(): number {
     if (this.view.continuous) return this.groups[0]?.heights.total() ?? 0;
-    return Math.max(0, this.groupHeights.total() - (this.draft ? 0 : WORD_V3_PAGE_GAP));
+    return Math.max(0, this.groupHeights.total() - (this.draft ? 0 : WORD_PAGE_GAP));
   }
   pageCount(): number { return this.groupPages.total(); }
   /** Section totals stay current with Fenwick updates and need no suffix scan. */

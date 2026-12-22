@@ -10,10 +10,10 @@ import { DocumentError } from "../../errors.js";
 import { WorkbookRangeSchema, WorkbookSheetSchema } from "../../contracts/workbook.js";
 import type { KernelValue, OpEnvelope } from "../../kernel/types.js";
 import { rewriteFormula } from "../formula-rewrite.js";
-import { workbookV3ShiftMetadata, workbookV3ShiftIndex, workbookV3ShiftRange, workbookV3SheetMetadata } from "./structure.js";
-import type { WorkbookV3AxisEdit } from "./structure.js";
+import { workbookShiftMetadata, workbookShiftIndex, workbookShiftRange, workbookSheetMetadata } from "./structure.js";
+import type { WorkbookAxisEdit } from "./structure.js";
 import type { WorkbookSharedData } from "./types.js";
-import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
+import type { WorkbookCellOperationValue } from "./cell-operations.js";
 import { workbookTileId } from "./types.js";
 
 const sheetId = z.string().min(1), index = z.number().int().min(0).max(1048576);
@@ -53,7 +53,7 @@ export interface WorkbookStructureProposalOptions {
     readonly agentRunId?: string;
 }
 export interface WorkbookProposalOrigin {
-    readonly axes: readonly WorkbookV3AxisEdit[];
+    readonly axes: readonly WorkbookAxisEdit[];
     readonly sheets: readonly { readonly sheetId: string; readonly name: string }[];
 }
 export interface WorkbookProposalRecord {
@@ -79,7 +79,7 @@ export function structureProposal(op: OpEnvelope): WorkbookStructureCommand {
 /** Trace the common prefix, then undo any diverging local suffix before
  * applying the winning axes. A deleted target never silently moves to a
  * neighbouring cell. Also used when reviewing a proposal after undo. */
-export function workbookAxisTransition(from: readonly WorkbookV3AxisEdit[], to: readonly WorkbookV3AxisEdit[]): readonly WorkbookV3AxisEdit[] {
+export function workbookAxisTransition(from: readonly WorkbookAxisEdit[], to: readonly WorkbookAxisEdit[]): readonly WorkbookAxisEdit[] {
     if (from === to) return [];
     let shared = 0;
     while (shared < from.length && shared < to.length) {
@@ -87,7 +87,7 @@ export function workbookAxisTransition(from: readonly WorkbookV3AxisEdit[], to: 
         if (a.action !== b.action || a.sheetId !== b.sheetId || a.index !== b.index || a.count !== b.count || a.axis !== b.axis) break;
         shared++;
     }
-    const result: WorkbookV3AxisEdit[] = [];
+    const result: WorkbookAxisEdit[] = [];
     for (let i = from.length - 1; i >= shared; i--) {
         const prior = from[i]!;
         result.push({ ...prior, action: prior.action === "insert" ? "delete" : "insert" });
@@ -112,7 +112,7 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
             const target = command.target;
             if (!current.sheets.some(s => s.sheetId === target.sheetId)) return lost;
             for (const edit of transition) if (edit.sheetId === target.sheetId) {
-                const at = workbookV3ShiftIndex(command.target[edit.axis], edit);
+                const at = workbookShiftIndex(command.target[edit.axis], edit);
                 if (at === undefined) return lost;
                 command = { ...command, target: { ...command.target, [edit.axis]: at } };
             }
@@ -130,17 +130,17 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
             }
             if (edit.sheetId !== command.sheetId) continue;
             if (command.kind === "axis" && command.axis === edit.axis) {
-                const index = workbookV3ShiftIndex(command.index, edit);
+                const index = workbookShiftIndex(command.index, edit);
                 if (index === undefined || command.action === "delete" &&
-                    workbookV3ShiftIndex(command.index + command.count - 1, edit) !== index + command.count - 1) return lost;
+                    workbookShiftIndex(command.index + command.count - 1, edit) !== index + command.count - 1) return lost;
                 command = { ...command, index };
             } else if (command.kind === "axisHidden" && command.axis === edit.axis) {
-                const indices = command.indices.flatMap(index => workbookV3ShiftIndex(index, edit) ?? []);
+                const indices = command.indices.flatMap(index => workbookShiftIndex(index, edit) ?? []);
                 if (indices.length !== command.indices.length) return lost;
                 command = { ...command, indices };
             } else if (command.kind === "rules") {
                 const name=current.sheets.find(s=>s.sheetId===edit.sheetId)!.name;
-                const next=workbookV3ShiftMetadata(command.edit as unknown as KernelValue,edit,
+                const next=workbookShiftMetadata(command.edit as unknown as KernelValue,edit,
                     (formula,from,to)=>rewriteFormula(formula,{sheet:name,...from},{sheet:name,...to},{kind:"axis",sheet:name,...edit}));
                 const parsed=ruleEditSchema.safeParse(next);
                 if (!parsed.success) return lost;
@@ -148,37 +148,37 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
             } else if (command.kind === "print") {
                 command={...command,print:shiftWorkbookPrint(command.print,edit)};
             } else if (command.kind === "table" && command.edit.kind !== "convert" && command.edit.range) {
-                const range = workbookV3ShiftRange(command.edit.range, edit);
+                const range = workbookShiftRange(command.edit.range, edit);
                 if (!range) return lost;
                 command = { ...command, edit: { ...command.edit, range } };
             } else if (command.kind === "hyperlink" && command.edit.kind === "cell") {
-                const range = workbookV3ShiftRange(command.edit.range,edit);
+                const range = workbookShiftRange(command.edit.range,edit);
                 if (!range) return lost;
                 command = {...command,edit:{...command.edit,range}};
             } else if (command.kind === "comment" && "range" in command.edit) {
-                const range = workbookV3ShiftRange(command.edit.range,edit);
+                const range = workbookShiftRange(command.edit.range,edit);
                 if (!range) return lost;
                 command = {...command,edit:{...command.edit,range}};
             } else if (command.kind === "merge") {
-                const range = workbookV3ShiftRange(command.range, edit);
+                const range = workbookShiftRange(command.range, edit);
                 if (!range) return lost;
                 command = { ...command, range };
             } else if (command.kind === "freeze") {
                 const field = edit.axis === "row" ? "rows" : "columns";
-                if (command[field]) command = { ...command, [field]: workbookV3ShiftIndex(command[field], edit) ?? edit.index };
+                if (command[field]) command = { ...command, [field]: workbookShiftIndex(command[field], edit) ?? edit.index };
             }
         }
         return { state: "ready", operation: { ...op, payload: { ...payload, value: command as unknown as KernelValue } } };
     }
     if (payload.key !== "cell") return { state: "ready", operation: op };
-    const value = payload.value as unknown as WorkbookV3CellOperationValue;
+    const value = payload.value as unknown as WorkbookCellOperationValue;
     const sheet = current.sheets.find(candidate => candidate.sheetId === value.sheetId);
     if (!sheet) return lost;
     let row = value.row, column = value.column, formula = value.cell.formula;
     for (const edit of transition) {
         const edited = current.sheets.find(s => s.sheetId === edit.sheetId);
         if (!edited) continue;
-        const next = edit.sheetId === value.sheetId ? workbookV3ShiftIndex(edit.axis === "row" ? row : column, edit) : edit.axis === "row" ? row : column;
+        const next = edit.sheetId === value.sheetId ? workbookShiftIndex(edit.axis === "row" ? row : column, edit) : edit.axis === "row" ? row : column;
         if (next === undefined) return lost;
         const before = { row, column, sheet: sheet.name };
         if (edit.axis === "row") row = next; else column = next;
@@ -192,7 +192,7 @@ export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin,
             { sheet: sheet.name, row, column }, name === undefined ? { kind: "deleteSheet", sheet: original.name } :
                 { kind: "renameSheet", from: original.name, to: name });
     }
-    if (workbookV3SheetMetadata(sheet).merges.some(range => row >= range.from.row && row <= range.to.row &&
+    if (workbookSheetMetadata(sheet).merges.some(range => row >= range.from.row && row <= range.to.row &&
         column >= range.from.column && column <= range.to.column && (row !== range.from.row || column !== range.from.column))) return lost;
     const cell = formula ? { ...value.cell, formula } : value.cell;
     return { state: "ready", operation: { ...op, chunkId: workbookTileId(value.sheetId, row >>> 8, column >>> 5),

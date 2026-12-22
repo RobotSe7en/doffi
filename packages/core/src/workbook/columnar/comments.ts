@@ -2,8 +2,8 @@ import { z } from "zod";
 import { WorkbookRangeSchema, WorkbookCoordinateSchema } from "../../contracts/workbook-coordinates.js";
 import { createOpaqueId } from "../../identifiers.js";
 import { DocumentError } from "../../errors.js";
-import { workbookV3ShiftRange } from "./structure.js";
-import type { WorkbookV3Catalog, WorkbookV3AxisEdit } from "./structure.js";
+import { workbookShiftRange } from "./structure.js";
+import type { WorkbookCatalog, WorkbookAxisEdit } from "./structure.js";
 import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 
 const body = z.string().max(32767).refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value));
@@ -19,7 +19,7 @@ export const threadSchema = z.strictObject({
     status: z.enum(["open","resolved","needs_reanchor"]), previousStatus: z.enum(["open","resolved"]).optional(),
     root: message, replies: z.array(message), version: z.string().min(1), original: WorkbookCoordinateSchema.optional(),
 });
-export type WorkbookV3CommentThread = z.infer<typeof threadSchema>;
+export type WorkbookCommentThread = z.infer<typeof threadSchema>;
 const target = {id:z.string().min(1), version:z.string().min(1)};
 const text = body.refine(value => !!value.trim());
 export const commentEditSchema = z.discriminatedUnion("kind", [
@@ -30,22 +30,22 @@ export const commentEditSchema = z.discriminatedUnion("kind", [
     z.strictObject({kind:z.literal("resolve"), ...target, resolved:z.boolean()}),
     z.strictObject({kind:z.literal("reanchor"), ...target, range}),
 ]);
-export type WorkbookV3CommentEdit = z.infer<typeof commentEditSchema>;
+export type WorkbookCommentEdit = z.infer<typeof commentEditSchema>;
 type Commands = {kind:"clear";ranges:readonly WorkbookSheetRange[]} |
     {kind:"copy"|"cut";range:WorkbookSheetRange;target:{sheetId:string;row:number;column:number};id:string} |
-    {kind:"comment";sheetId:string;edit:WorkbookV3CommentEdit};
+    {kind:"comment";sheetId:string;edit:WorkbookCommentEdit};
 const uuid = () => "{" + createOpaqueId().toUpperCase() + "}";
 const invalid = (message:string):never => {throw new DocumentError("InvalidOperation",message);};
 const missing = ():never => { throw new DocumentError("RevisionConflict","The comment changed during review."); };
 
-export function workbookCommentThreads(sheet: WorkbookSheetDescriptor, edits:readonly WorkbookV3AxisEdit[] = []): readonly WorkbookV3CommentThread[] {
+export function workbookCommentThreads(sheet: WorkbookSheetDescriptor, edits:readonly WorkbookAxisEdit[] = []): readonly WorkbookCommentThread[] {
     const threads = sheet.commentThreads ?? [];
     if (!threads.length || (sheet.commentAxis ?? 0) === edits.length) return threads;
     return threads.map(thread => {
         let current = thread.range;
         for (let i = sheet.commentAxis ?? 0; current && i < edits.length; i++) {
             const edit = edits[i]!;
-            if (edit.sheetId === sheet.sheetId) current = workbookV3ShiftRange(current,edit);
+            if (edit.sheetId === sheet.sheetId) current = workbookShiftRange(current,edit);
         }
         if (current) return {...thread,range:current};
         const {range:_, ...rest} = thread;
@@ -55,7 +55,7 @@ export function workbookCommentThreads(sheet: WorkbookSheetDescriptor, edits:rea
 function createMessage(author:string, text:string) {
     return { id:uuid(), personId:uuid(), author, text, date:new Date().toISOString(), edited:true };
 }
-function apply(threads:WorkbookV3CommentThread[], edit:WorkbookV3CommentEdit) {
+function apply(threads:WorkbookCommentThread[], edit:WorkbookCommentEdit) {
     if (edit.kind === "add") {
         const root=createMessage(edit.author, edit.text);
         threads.push({id:(edit.format === "modern" ? "xlsx-thread-" : "xlsx-note-")+root.id, version:uuid(), root,
@@ -87,23 +87,23 @@ function apply(threads:WorkbookV3CommentThread[], edit:WorkbookV3CommentEdit) {
         thread.replies.filter(r=>r!==reply).map(r=>r.parentId===reply.id ? {...r,parentId:reply.parentId ?? thread.root.id} : r);
 }
 
-function contains(area: WorkbookSheetRange, t:WorkbookV3CommentThread):boolean {
+function contains(area: WorkbookSheetRange, t:WorkbookCommentThread):boolean {
     const at=t.range?.from;
     return !!at && at.row>=area.from.row && at.row<=area.to.row && at.column>=area.from.column && at.column<=area.to.column;
 }
-function duplicate(thread:WorkbookV3CommentThread):WorkbookV3CommentThread {
+function duplicate(thread:WorkbookCommentThread):WorkbookCommentThread {
     const ids=new Map([thread.root,...thread.replies].map(m=>[m.id,uuid()]));
     const clone=(m:typeof thread.root)=>({...m,id:ids.get(m.id)!,edited:true,...(m.parentId ? {parentId:ids.get(m.parentId) ?? ids.get(thread.root.id)!}:{})});
     const root=clone(thread.root);
     const {original:_, ...rest}=thread;
     return {...rest, id:(thread.format==="modern" ? "xlsx-thread-" : "xlsx-note-")+root.id, version:uuid(), root,replies:thread.replies.map(clone)};
 }
-export function cloneWorkbookComments(sheet:WorkbookSheetDescriptor, axes:readonly WorkbookV3AxisEdit[]):readonly WorkbookV3CommentThread[] {
+export function cloneWorkbookComments(sheet:WorkbookSheetDescriptor, axes:readonly WorkbookAxisEdit[]):readonly WorkbookCommentThread[] {
     return workbookCommentThreads(sheet,axes).map(duplicate);
 }
 /** Execute at the same transaction boundary as an accompanying cut, clear or paste. */
-export function editWorkbookComments(catalog:WorkbookV3Catalog, action:Commands):WorkbookV3Catalog {
-    const changed=new Map<string,WorkbookV3CommentThread[]>();
+export function editWorkbookComments(catalog:WorkbookCatalog, action:Commands):WorkbookCatalog {
+    const changed=new Map<string,WorkbookCommentThread[]>();
     const get=(id:string) => {
         const known=changed.get(id); if (known) return known;
         const sheet=catalog.sheets.find(s=>s.sheetId===id) ?? invalid("Missing comment sheet.");

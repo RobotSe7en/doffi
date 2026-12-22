@@ -4,9 +4,9 @@ import { patchWorkbookObjects } from "./object-patch.js";
 import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
-import { DocumentError, rewriteWorkbookFormula, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
-import { projectWorkbookV3Preview } from "@doffi/core/internal";
-import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookCell, WorkbookSharedData, WorkbookSheetDescriptor, WorkbookV3AxisSize } from "@doffi/core";
+import { DocumentError, rewriteWorkbookFormula, workbookSheetMetadata, excelColumnWidthPixels } from "@doffi/core";
+import { projectWorkbookPreview } from "@doffi/core/internal";
+import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookCell, WorkbookSharedData, WorkbookSheetDescriptor, WorkbookAxisSize } from "@doffi/core";
 import { nativeXmlParser as parser } from "./native-xml.js";
 import { patchNativeDrawingAnchors } from "./drawing-patch.js";
 import { openOpcFiles } from "../../ooxml/package.js";
@@ -166,7 +166,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
 function patchWorksheetMetadata(source: string, sheet: WorkbookSheetDescriptor, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string, rules?:import("./rules-patch.js").WorkbookRuleWriter, drawingId?: string): string {
-  const metadata = workbookV3SheetMetadata(sheet);
+  const metadata = workbookSheetMetadata(sheet);
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
   stream.on("opentag", tag => { depth++; const start = source.lastIndexOf("<", stream.position - 1); if (depth === 1) { prefix = tag.prefix ? tag.prefix + ":" : ""; rootHead = source.slice(start, stream.position); } if (depth === 2) { slot = { name: tag.local, start, end: stream.position }; slots.push(slot); } });
@@ -265,8 +265,8 @@ function reachableParts(files: ReadonlyMap<string, Uint8Array>, limits: Document
 
 /** New axis positions have no native row/col element to move. Materialize
  * only authored inherited dimensions there, leaving all other native runs intact. */
-function insertedAxisDimensions(sheet: WorkbookSheetDescriptor, edits: readonly AxisEdit[]): WorkbookV3AxisSize[] {
-  const metadata = workbookV3SheetMetadata(sheet), sizes = new Map<string, WorkbookV3AxisSize>();
+function insertedAxisDimensions(sheet: WorkbookSheetDescriptor, edits: readonly AxisEdit[]): WorkbookAxisSize[] {
+  const metadata = workbookSheetMetadata(sheet), sizes = new Map<string, WorkbookAxisSize>();
   for (let index = 0; index < edits.length; index++) {
     const edit = edits[index]!; if (edit.sheetId !== sheet.sheetId || edit.action !== "insert") continue;
     let first: number | undefined = edit.index, last: number | undefined = edit.index + edit.count - 1;
@@ -283,7 +283,7 @@ function insertedAxisDimensions(sheet: WorkbookSheetDescriptor, edits: readonly 
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
 export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookSharedData, limits: DocumentReadLimits, rules?:import("./rules-patch.js").WorkbookRuleWriter): { readonly workbook: WorkbookSharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
-  readonly insertedRows?: ReadonlyMap<string, WorkbookV3AxisSize[]>;
+  readonly insertedRows?: ReadonlyMap<string, WorkbookAxisSize[]>;
   readonly rewriteRows?: (part:string,xml:string,first:number) => string;
 } {
   const shared = value as StructuralShared, opc = openOpcFiles(files, { limits }, { nodes: 0 }), native = readWorkbook(opc), root = native.filteredRoot ?? opc.read(native.part), list = child(root, "sheets", S)!;
@@ -310,7 +310,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
       do { part = native.part.split("/").slice(0, -1).concat("worksheets", `doffi-sheet-${++serial}.xml`).join("/"); } while (files.has(part));
       if (sheet.sourceNativePart) {
         const source = files.get(sheet.sourceNativePart); if (!source || !shared.nativeParts?.[sheet.sourceNativePart]) invalid("Copied worksheet source is not an authorized native part.");
-        const copied = xml(source, sheet.sourceNativePart, limits, { nodes: 0 }), copiedRels = node("Relationships", PKG, copied, {}), retained = new Set<string>(), metadata = { ...workbookV3SheetMetadata(sheet), tables: [...workbookV3SheetMetadata(sheet).tables ?? []] };
+        const copied = xml(source, sheet.sourceNativePart, limits, { nodes: 0 }), copiedRels = node("Relationships", PKG, copied, {}), retained = new Set<string>(), metadata = { ...workbookSheetMetadata(sheet), tables: [...workbookSheetMetadata(sheet).tables ?? []] };
         // Cells come exclusively from the copied sheet's current tiles. Native row
         // formatting shells are preserved; their row numbers do not yet shift for
         // subsequent insert/delete edits performed on a copied worksheet.
@@ -374,7 +374,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   const currentNames = shared.definedNames as unknown as readonly WorkbookDefinedName[] | undefined;
   const printNames=sheets.flatMap(({sheet},index)=>{
     if (!sheet.printVersion) return [];
-    const print=workbookV3SheetMetadata(sheet).print;
+    const print=workbookSheetMetadata(sheet).print;
     if (!print) return [];
     if (defined) defined.content.splice(0,defined.content.length,...defined.content.filter(n=>typeof n==="string" ||
       attr(n,"localSheetId","")!==String(index) || !["_xlnm.Print_Area","_xlnm.Print_Titles"].includes(attr(n,"name","")??"")));
@@ -397,7 +397,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
   const copyObjects = shared.sheets.some(s => s.drawingCopies?.length || s.drawingRemovals?.length);
-  const preview = copyObjects || (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookV3Preview(shared, "native-export", 0, "") : undefined;
+  const preview = copyObjects || (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookPreview(shared, "native-export", 0, "") : undefined;
   for (const [part, owner] of owners) {
     const source = files.get(part); if (!source) continue;
     const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
@@ -407,7 +407,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   const copyContext = copyObjects ? { files, source: new Map(files), opc, types, collect, limits,
     workbook: shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata,
     sheetParts: new Map(native.sheets.map(s => [s.sheetId, s.part])) } : undefined;
-  const insertedRows = new Map<string, WorkbookV3AxisSize[]>();
+  const insertedRows = new Map<string, WorkbookAxisSize[]>();
   const customStyles = new Map((shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.tableStyles?.map(style => [style.styleId, style.name]));
   let nextTable = 0;
   for (const { sheet } of sheets) {

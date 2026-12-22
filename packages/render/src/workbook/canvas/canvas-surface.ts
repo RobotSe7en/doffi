@@ -11,7 +11,7 @@ import { DecodedWorkbookViewport } from "./viewport-decoder.js";
 import type { WorkbookViewportCell } from "./viewport-decoder.js";
 import { parseStrictCssColor } from "../../drawing/color.js";
 import { LogicalWorkbookScroller } from "./logical-scroller.js";
-import { WorkbookV3DrawingLayer } from "./drawing-layer.js";
+import { WorkbookDrawingLayer } from "./drawing-layer.js";
 import type { FontResolution } from "../../contracts.js";
 export interface WorkbookCanvasSelection { readonly from: { readonly row: number; readonly column: number }; readonly to: { readonly row: number; readonly column: number } }
 export type WorkbookCanvasHitRegion = "cell" | "rowHeader" | "colHeader" | "fillHandle" | "filterButton" | "corner";
@@ -70,7 +70,7 @@ export class CanvasWorkbookSurface {
   private presenceFrame = 0;
   private viewportRead: AbortController | undefined;
   private pending: Promise<void> = Promise.resolve(); private resizeObserver: ResizeObserver | undefined;
-  private readonly drawings: WorkbookV3DrawingLayer | undefined;
+  private readonly drawings: WorkbookDrawingLayer | undefined;
   private drawingExtent = { width: 0, height: 0 };
   constructor(readonly container: HTMLElement, readonly session: WorkbookKernelSession, readonly options: CanvasWorkbookSurfaceOptions = {}) {
     this.headerWidth = options.macPointScale ? 22 * 96 / 72 : 48;
@@ -83,7 +83,7 @@ export class CanvasWorkbookSurface {
     const grid = this.gridCanvas.getContext("2d"), overlay = this.interactionCanvas.getContext("2d"); if (!grid || !overlay) throw new Error("Workbook v3 needs standard Canvas 2D."); this.grid = grid; this.overlay = overlay;
     container.append(this.element); this.scroller = new LogicalWorkbookScroller(this.element, { headerWidth: this.headerWidth, zoom: () => this.screenScale, onScroll: () => this.invalidate(), ...(options.inertia === undefined ? {} : { inertia: options.inertia }) });
     const native = session.getStyles().workbook.nativeMetadata as unknown as { objects?: readonly unknown[]; comments?: readonly { format: string; box?: { visible?: boolean } }[] } | undefined;
-    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookV3DrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction, this.headerWidth);
+    if (native?.objects?.length || native?.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) this.drawings = new WorkbookDrawingLayer(this.element, session, options.hostLocale, issue => options.onDiagnostic?.({ ruleId: "chartId" in issue ? issue.chartId : issue.nodeId, reason: issue.code }), fonts => options.onFontDiagnostics?.(fonts), options.drawingInteraction, this.headerWidth);
     const win = doc.defaultView!;
     if (options.macPointScale) this.applyScale();
     this.resize();

@@ -11,12 +11,12 @@ import { renderToPdfPng } from "./render-pdf-png.js";
 import { emptyChunkPackage, readChunkedPackageEnvelope, writeChunkedPackageEnvelope } from "./package-io.js";
 import type { ChunkedPackageEnvelope } from "./package-io.js";
 const commands = new Set(["outline", "chunk", "import", "export", "compact", "render"]);
-export function isV3Command(value: string | undefined): boolean { return value !== undefined && commands.has(value); }
-export const V3_CLI_HELP: string = "doffi outline|chunk|import|export|compact|render [--input path] [--output path] [--selector JSON] [--vector JSON] [--format pdf|png] [--page index] [--document-id id]. Omitted input/output use bounded stdin/stdout; packages use doffi-chunked-envelope JSON.\n";
+export function isChunkedCommand(value: string | undefined): boolean { return value !== undefined && commands.has(value); }
+export const CLI_HELP: string = "doffi outline|chunk|import|export|compact|render [--input path] [--output path] [--selector JSON] [--vector JSON] [--format pdf|png] [--page index] [--document-id id]. Omitted input/output use bounded stdin/stdout; packages use doffi-chunked-envelope JSON.\n";
 /** One bounded command, no server, socket, network listener or resident task. */
-export async function runV3Command(args: readonly string[], signal?: AbortSignal): Promise<void> {
+export async function runChunkedCommand(args: readonly string[], signal?: AbortSignal): Promise<void> {
     const command = args[0];
-    if (!isV3Command(command))
+    if (!isChunkedCommand(command))
         throw new DocumentError("InvalidOperation", "Unknown document command.");
     const flags = new Map<string, string>();
     for (let i = 1; i < args.length; i += 2) {

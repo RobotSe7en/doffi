@@ -7,11 +7,11 @@ import { compileNumberFormat } from "../number-format.js";
 import type { KernelValue } from "../../kernel/types.js";
 import type { WorkbookStyleApplication, WorkbookCellStyles } from "../../contracts/workbook-cell-styles.js";
 import type { WorkbookSharedData } from "./types.js";
-export type WorkbookV3StyleGroup = keyof WorkbookStyleApplication;
+export type WorkbookStyleGroup = keyof WorkbookStyleApplication;
 export type WorkbookNamedCellStyleDefinition = WorkbookCellStyles["definitions"][number];
 export type WorkbookNamedCellStyleName = WorkbookCellStyles["names"][number];
-export interface WorkbookV3FormatOptions { readonly numberFormatCode?: string; readonly numberFormatBuiltinId?: number; readonly numberFormatId?: string; readonly maxCells?: number; readonly borderPreset?: "none" | "all" | "outside" | "thickOutside" | "top" | "bottom" | "left" | "right" | "diagonal" }
-export function workbookStyleGroup(property: string): WorkbookV3StyleGroup {
+export interface WorkbookFormatOptions { readonly numberFormatCode?: string; readonly numberFormatBuiltinId?: number; readonly numberFormatId?: string; readonly maxCells?: number; readonly borderPreset?: "none" | "all" | "outside" | "thickOutside" | "top" | "bottom" | "left" | "right" | "diagonal" }
+export function workbookStyleGroup(property: string): WorkbookStyleGroup {
   if (/^(font-|color$|text-decoration|vertical-align$|--office-font-|--office-cell-foreground)/.test(property)) return "font";
   if (/^(background-color$|--office-cell-(fill|gradient))/.test(property)) return "fill";
   if (/^(border(?:-|$)|--office-cell-border-)/.test(property)) return "border";

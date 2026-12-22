@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { completeDocxV3Fixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
-import { presentationV3Png } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { completeDocxFixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
+import { presentationPng } from "../../fidelity/shared/presentation-v3-harness.mjs";
 import { complexWorkbook } from "../stress/large-xlsx.mjs";
 
 export const seed = 0x5eed1234;
@@ -47,7 +47,7 @@ function word(pages) {
     headings = light ? 12 : pages === 150 ? 60 : 150;
   const threads = light ? 15 : pages === 150 ? 60 : 150;
   const parts = unzipSync(
-    completeDocxV3Fixture({
+    completeDocxFixture({
       headings,
       revisions: light ? 20 : 80,
       tableRows: light ? 48 : 120,
@@ -331,7 +331,7 @@ function ppt(count) {
   append(parts, mainRels, "Relationships", relation("authors", "commentAuthors", "commentAuthors.xml"));
   for (const path of Object.keys(pictures).filter((p) => p.startsWith("ppt/media/")))
     parts[path] = pictures[path];
-  parts["ppt/media/sample.png"] = presentationV3Png(1920, 1080);
+  parts["ppt/media/sample.png"] = presentationPng(1920, 1080);
   append(
     parts,
     "[Content_Types].xml",

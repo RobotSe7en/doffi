@@ -1,10 +1,10 @@
 import { SaxesParser } from "saxes";
-import type { WorkbookV3AxisSize } from "@doffi/core";
+import type { WorkbookAxisSize } from "@doffi/core";
 /** Surgical dimension edits retain unrelated worksheet bytes and native cell
  * records. Column runs are expanded only into 16,384 shared references. */
-export function patchWorksheetAxisSizes(source: string, sizes: readonly WorkbookV3AxisSize[], measurementWidth?: (index: number) => number, firstRow = 0): string {
+export function patchWorksheetAxisSizes(source: string, sizes: readonly WorkbookAxisSize[], measurementWidth?: (index: number) => number, firstRow = 0): string {
   if (!sizes.length) return source;
-  const rows = new Map<number, WorkbookV3AxisSize>(sizes.flatMap(size => size.axis === "row" && (size.pixels !== null || size.hidden !== undefined) ? [[size.index, size] as const] : []));
+  const rows = new Map<number, WorkbookAxisSize>(sizes.flatMap(size => size.axis === "row" && (size.pixels !== null || size.hidden !== undefined) ? [[size.index, size] as const] : []));
   const columns = sizes.filter(size => size.axis === "column" && (size.pixels !== null || size.hidden !== undefined)), planes: (string | undefined)[] = Array(16384);
   const parser = new SaxesParser({ xmlns: true, position: true }), patches: { start: number; end: number; text: string }[] = [];
   let prefix = "", depth = 0, colsStart = -1, colsEnd = -1, dataStart = -1, dataEnd = -1, dataOpen = "", dataName = "", colsOpen = "", colsName = "", dataSelf = false, rowIndex = firstRow - 1;
@@ -13,14 +13,14 @@ export function patchWorksheetAxisSizes(source: string, sizes: readonly Workbook
     for (const key of keys) head = head.replace(new RegExp("\\s+" + key + "\\s*=\\s*([\"'])[\\s\\S]*?\\1", "g"), "");
     return head;
   };
-  const apply = (head: string, size: WorkbookV3AxisSize, row: boolean): string => {
+  const apply = (head: string, size: WorkbookAxisSize, row: boolean): string => {
     let output = head;
     if (size.pixels !== null) { output = strip(output, row ? ["ht", "customHeight"] : ["width", "customWidth", "bestFit"]); const pixels = size.pixels; const width = pixels === 0 ? measurementWidth ? Math.round(measurementWidth(size.index) / 7 * 256) / 256 : Number(/\bwidth\s*=\s*["']([^"']+)/.exec(head)?.[1] ?? 8.43) : Math.round(pixels / 7 * 256) / 256; output = output.replace(/\s*\/?>$/, end => (row ? ` ht="${pixels * .75}" customHeight="1"` : ` width="${width}" customWidth="1"`) + end); }
     const hidden = size.hidden ?? (size.pixels !== null ? size.pixels === 0 : undefined);
     if (hidden !== undefined) { output = strip(output, ["hidden"]); if (hidden) output = output.replace(/\s*\/?>$/, end => ' hidden="1"' + end); }
     return output;
   };
-  const rowXml = (index: number, size: WorkbookV3AxisSize) => apply(`<${q("row")} r="${index + 1}"/>`, size, true);
+  const rowXml = (index: number, size: WorkbookAxisSize) => apply(`<${q("row")} r="${index + 1}"/>`, size, true);
   parser.on("doctype", () => { throw new Error("DTD forbidden."); });
   parser.on("opentag", tag => {
     depth++; const start = source.lastIndexOf("<", parser.position - 1), head = source.slice(start, parser.position);

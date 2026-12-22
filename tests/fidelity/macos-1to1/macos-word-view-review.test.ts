@@ -16,8 +16,8 @@ async function source() {
 
 it("MAC-WORD-VIEW keeps an active native IME buffer during a draft viewport resize and commits it before rebuilding", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-ime", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-ime", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     try {
       await e.ready; await e.setLayoutMode("draft"); await e.canvas.measureAll(); await e.idle();
       const chunkId = e.canvas.layout.chunkIds[0], paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), before = paragraph.text, initialWidth = e.canvas.layout.view.draftWidthPx;
@@ -41,8 +41,8 @@ it("MAC-WORD-VIEW keeps an active native IME buffer during a draft viewport resi
 
 it("MAC-WORD-VIEW retains a source page-geometry update arriving while its preceding rebuild is measuring", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-geometry", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false });
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-geometry", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false });
     try {
       await canvas.ready; await canvas.measureAll();
       const chunkId = canvas.layout.chunkIds[0], section = s.getStyles().word.metadata.sections[0], setup = section.pageSetup ?? s.getStyles().word.metadata.pageSetup;
@@ -66,8 +66,8 @@ it("MAC-WORD-VIEW does not add physical keep-lines gaps between continuous draft
   const exact = '<w:spacing w:line="480" w:lineRule="exact"/>';
   await importDocxToChunkedPackage(macosWordDocx(wordParagraph(lines(30), exact) + wordParagraph(lines(5), exact + "<w:keepLines/>")), store, { documentId: "mac-draft-keep" });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-keep", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false });
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-keep", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false });
     try {
       await canvas.ready; await canvas.setLayoutMode("draft"); await canvas.measureAll(); await canvas.syncViewport();
       const metrics = canvas.layout.getChunk(canvas.layout.chunkIds[0]).blocks, first = metrics[0], second = metrics[1];
@@ -79,8 +79,8 @@ it("MAC-WORD-VIEW does not add physical keep-lines gaps between continuous draft
 
 it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation and current paint failures stay observable", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-paint", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-paint", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     try {
       await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
       const chunkId = canvas.layout.chunkIds[0], paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), pool = canvas.measurePool, painter = canvas.painter, page = painter.page;
@@ -110,8 +110,8 @@ it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation 
 
 it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-flight source refresh without cancelling the edit", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string,any>, s=w.wordV3.createWordKernelSession({actorId:"mode-queue",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const w = window as unknown as Record<string,any>, s=w.wordV3.createWordKernelSession({actorId:"mode-queue",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordFonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
       const id=e.canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),pool=e.canvas.measurePool,request=pool.request;
@@ -128,8 +128,8 @@ it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-fl
 
 it("MAC-WORD-VIEW preserves an IME buffer that starts while a layout rebuild is waiting for an older paint", async () => {
   const result=await browser.page.evaluate(async data=>{
-    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"ime-during-paint",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"ime-during-paint",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordFonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try{
       await e.ready;await e.setLayoutMode("draft");await e.canvas.measureAll();await e.idle();
       const canvas=e.canvas,id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),painter=canvas.painter,paint=painter.page;
@@ -151,8 +151,8 @@ it("MAC-WORD-VIEW preserves an IME buffer that starts while a layout rebuild is 
 
 it("MAC-WORD-VIEW rejects an over-budget auxiliary-story refresh before replacing pinned body or old story DOM",async()=>{
   const result=await browser.page.evaluate(async data=>{
-    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"story-budget",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const canvas=w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"),s,{fonts:w.wordV3Fonts,background:false});
+    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"story-budget",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const canvas=w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"),s,{fonts:w.wordFonts,background:false});
     try{
       await canvas.ready;await canvas.measureAll();await canvas.syncViewport();
       const id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),page=canvas.stage.querySelector(".word-v3-page"),body=page.querySelector(".word-v3-body"),pin=canvas.pinBlock(id,paragraph.nodeId,0),root=canvas.element.shadowRoot;
@@ -174,8 +174,8 @@ it("MAC-WORD-VIEW reflows visible and measured offscreen hidden text on both mar
   const body = Array.from({ length: 16 }, (_, index) => (index === 0 ? hidden("FIRST") : index === 9 ? hidden("OFFSCREEN") : spacer("Ordinary group " + index)) + spacer("Space after group " + index)).join("");
   await importDocxToChunkedPackage(macosWordDocx(body), store, { documentId: "mac-hidden-view", blocksPerChunk: 2 });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), s = w.wordV3.createWordKernelSession({ actorId: "hidden-view", store, clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, store = await w.wordStore(data), s = w.wordV3.createWordKernelSession({ actorId: "hidden-view", store, clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     let phase = "initial viewport";
     try {
       await canvas.ready; await canvas.syncViewport();
@@ -196,7 +196,7 @@ it("MAC-WORD-VIEW reflows visible and measured offscreen hidden text on both mar
       phase = "return offscreen"; await canvas.jumpToNode(lateNode, lateId);
       const lateClosed = height(lateId, lateNode), paragraph = canvas.stage.querySelector('[data-word-source-node="' + CSS.escape(lateNode) + '"]').closest("p"), hiddenNode = paragraph.querySelector('[data-sdk-word-hidden="true"]'), returnedHeight = paragraph.getBoundingClientRect().height, closed = getComputedStyle(hiddenNode).display;
       phase = "print while shown"; await canvas.setShowFormattingMarks(true);
-      const print = await w.wordV3.renderWordV3Print(s, { fonts: w.wordV3Fonts }), printHidden = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[data-sdk-word-hidden="true"]')]).map((node: HTMLElement) => ({ display: getComputedStyle(node).display, width: node.getBoundingClientRect().width })); print.dispose();
+      const print = await w.wordV3.renderWordPrint(s, { fonts: w.wordFonts }), printHidden = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[data-sdk-word-hidden="true"]')]).map((node: HTMLElement) => ({ display: getComputedStyle(node).display, width: node.getBoundingClientRect().width })); print.dispose();
       const redo = await s.redo(), restoredRedo = s.getChunk(firstId).nodes.get(firstNode).text.startsWith("history proof "); await s.undo();
       return { offscreen, cold, discovered, expected: [firstId, lateId].sort(), offscreenInvalidatedOpen, offscreenInvalidatedClose, firstBefore, firstOpen, firstClosed, lateBefore, lateOpen, lateClosed, returnedHeight, shown, closed, toggleReads, toggleWrites, sameLoaded, sameSource, sameHistory, printHidden, redo, restoredRedo, historySource: source() === before, errors };
     } catch (error) { throw new Error(phase + ": " + (error as Error).message); }
@@ -211,8 +211,8 @@ it("MAC-WORD-VIEW invalidates a live hidden-text unit before its derived hidden 
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-hidden-active", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(macosWordDocx(wordParagraph(wordRun("Visible ") + wordRun("Secret words ".repeat(60), "<w:vanish/>") + wordRun(" end"))), store, { documentId: "mac-hidden-active" });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "hidden-active", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "hidden-active", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     try {
       await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
       const id = canvas.layout.chunkIds[0], pool = canvas.measurePool, node = s.getChunk(id).blocks[0], before = w.wordV3.wordNodeHtml(node), height = (): number => canvas.layout.getChunk(id).blocks[0].heightPx, closed = height(), scheduler = pool.scheduler, originalYield = scheduler.yield, budget = pool.sliceBudgetMs;
@@ -246,9 +246,9 @@ it.each(["readonly", "edit"])("measures repeating stories with run typography an
   await importDocxToChunkedPackage(docx, store, { documentId: "stories" });
   const result = await browser.page.evaluate(async ({ data, mode }) => {
     const w = window as unknown as Record<string, any>;
-    const s = w.wordV3.createWordKernelSession({ actorId: "reader", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const s = w.wordV3.createWordKernelSession({ actorId: "reader", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordFonts, background: false } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
       return Array.from(e.canvas.stage.querySelectorAll(".word-v3-page") as NodeListOf<HTMLElement>, page => {
@@ -271,9 +271,9 @@ it.each(["readonly","edit"])("aligns only hanging CJK sentence endings to the me
   const store = new InMemoryChunkStore({ formatVersion:2,documentId:"hang",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{} });
   await importDocxToChunkedPackage(macosWordDocx(body),store,{documentId:"hang"});
   const result = await browser.page.evaluate(async ({data,mode})=>{
-    const w=window as any,s=w.wordV3.createWordKernelSession({actorId:"reader",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+    const w=window as any,s=w.wordV3.createWordKernelSession({actorId:"reader",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
     await s.open();
-    const e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordV3Fonts,background:false}});
+    const e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordFonts,background:false}});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
       return Array.from(e.canvas.stage.querySelectorAll(".word-v3-body p") as NodeListOf<HTMLElement>,p=>{
@@ -314,9 +314,9 @@ it.each(["readonly", "edit"])("uses authored directory metrics, adjacent list st
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "metrics", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(macosWordDocx(entries + list + table, { additions: { "word/numbering.xml": numbering } }), store, { documentId: "metrics" });
   const result = await browser.page.evaluate(async ({ data, mode }) => {
-    const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "metrics", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "metrics", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false, macPointScale: true } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordFonts, background: false, macPointScale: true } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
       const root = e.canvas.stage as HTMLElement;

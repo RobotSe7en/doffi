@@ -1,11 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { createWorkbookKernelSession, readWorkbookV3Styles } from "@doffi/core";
+import { createWorkbookKernelSession, readWorkbookStyles } from "@doffi/core";
 import * as assets from "../../../packages/core/dist/document/assets.js";
 import { prepareWorkbookPrintVisuals } from "../../../packages/node/src/chunked/workbook-print-visuals.js";
 import { nativeVisualStore } from "../shared/v3-fixtures.js";
 const settings = { maxPixels: 1024 * 1024, maxNodes: 10000, scale: 2 };
 it("projects dynamic canonical data bars/icons only for actual printed coordinates without hashes or source writes", async () => {
-    const store = await nativeVisualStore(), shared = readWorkbookV3Styles((await store.readStyles()).tokens), sheetId = shared.sheets[0]!.sheetId;
+    const store = await nativeVisualStore(), shared = readWorkbookStyles((await store.readStyles()).tokens), sheetId = shared.sheets[0]!.sheetId;
     const digest = vi.spyOn(assets, "assetDigest"), write = vi.spyOn(store, "writeChunkDelta"), coordinates = [{ row: 0, column: 0 }, { row: 3, column: 0 }, { row: 3, column: 1 }, { row: 3, column: 1 }];
     try {
         const payload = await prepareWorkbookPrintVisuals(store, [{ sheetId, coordinates }], settings), rules = payload.sheets[0]!.rules;
@@ -23,7 +23,7 @@ it("projects dynamic canonical data bars/icons only for actual printed coordinat
     expect(changed.sheets[0]!.cells[1]).toMatchObject({ value: 200 });
 });
 it("bounds full-output visual coordinates and respects cancellation", async () => {
-    const store = await nativeVisualStore(), sheetId = readWorkbookV3Styles((await store.readStyles()).tokens).sheets[0]!.sheetId;
+    const store = await nativeVisualStore(), sheetId = readWorkbookStyles((await store.readStyles()).tokens).sheets[0]!.sheetId;
     await expect(prepareWorkbookPrintVisuals(store, [{ sheetId, coordinates: [{ row: 0, column: 0 }, { row: 1, column: 0 }] }], { ...settings, maxNodes: 1 })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
     const controller = new AbortController(); controller.abort();
     await expect(prepareWorkbookPrintVisuals(store, [{ sheetId, coordinates: [] }], { ...settings, signal: controller.signal })).rejects.toMatchObject({ code: "OperationCancelled" });

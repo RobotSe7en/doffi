@@ -2,9 +2,9 @@ import {expect,it} from "vitest";
 import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
 import { assembleWordPackage } from "@doffi/core/internal";
  it("atomically normalizes native complex TOC, preserves surroundings/ItemIds and reopens each cached line", async()=>{
-  const {completeDocxV3Fixture}=await import("../shared/docx-v3-complete-fixture.js"),{importDocxToChunkedPackage,exportChunkedPackageToDocx}=await import("../../../packages/office/src/docx-chunk-codec.js");
+  const {completeDocxFixture}=await import("../shared/docx-v3-complete-fixture.js"),{importDocxToChunkedPackage,exportChunkedPackageToDocx}=await import("../../../packages/office/src/docx-chunk-codec.js");
   const store=new InMemoryChunkStore({formatVersion:2,documentId:"complex-shared",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
-  await importDocxToChunkedPackage(completeDocxV3Fixture({headings:12,revisions:0,tableRows:2,complexToc:true,tocRows:6,tocSharedText:true}),store,{documentId:"complex-shared",blocksPerChunk:2});
+  await importDocxToChunkedPackage(completeDocxFixture({headings:12,revisions:0,tableRows:2,complexToc:true,tocRows:6,tocSharedText:true}),store,{documentId:"complex-shared",blocksPerChunk:2});
   const session=createWordKernelSession({actorId:"refresh",store,clientOptions:{inlineFallback:true}});await session.open();try{
    await session.ensureChunksLoaded(session.getStyles().word.chunks.map(c=>c.chunkId));const fields=[...session.getStyles().word.metadata.word!.fields,...session.loadedChunkIds.flatMap(id=>session.getChunk(id)!.records.filter(r=>r.field==="fields").map(r=>r.value as any))],field=fields.find(f=>/^\s*TOC/i.test(f.instruction))!;
    const before=JSON.stringify(session.loadedChunkIds.map(id=>session.getChunk(id)!.blocks)),entries=session.readOutline().map((h,i)=>({targetNodeId:h.nodeId,text:h.title,level:h.level,pageLabel:String(i+1)}));

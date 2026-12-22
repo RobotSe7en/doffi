@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createWorkbenchCommandQueue, createWorkbenchCommandRegistry } from "../../../packages/editor/src/react-workbench/command-registry.js";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 it("gates commands, deduplicates state and rejects stale queued work", async () => {
   let mode: "readonly" | "edit" = "edit", composing = false, selection = true, count = 0;
   const registry = createWorkbenchCommandRegistry([{ id: "bold", label: "加粗", editing: true, selection: true, run: () => { count++; } }], () => ({ mode, composing, selection }));
@@ -68,7 +68,7 @@ window.shared = {OfficeRibbonCatalog,ribbonCatalog, useState, OfficeChrome,Offic
 `;
 
 it("shares React chrome in ShadowRoots with native dialog/menu keyboard behavior over LAN HTTP", async () => {
-  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 390, height: 844 }, entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ hostname: "doffi.lan", viewport: { width: 390, height: 844 }, entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as unknown as Record<string, any>).shared, tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
@@ -111,7 +111,7 @@ it("shares React chrome in ShadowRoots with native dialog/menu keyboard behavior
 });
 
 it("provides grouped reversible React font palettes, native field lists and releasable panes in insecure ShadowRoots", async () => {
-  const h = await createWorkbenchV3Browser({ hostname: "doffi.lan", viewport: { width: 640, height: 760 }, entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ hostname: "doffi.lan", viewport: { width: 640, height: 760 }, entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as unknown as Record<string, any>).shared, tick = (ms = 30): Promise<void> => new Promise(yes => setTimeout(yes, ms));
@@ -165,7 +165,7 @@ it("provides grouped reversible React font palettes, native field lists and rele
 });
 
 it("retains dirty/invalid React controls, source font aliases, and committed recent colors", async () => {
-  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as unknown as Record<string, any>).shared, tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
@@ -185,7 +185,7 @@ it("retains dirty/invalid React controls, source font aliases, and committed rec
 });
 
 it("unmounts closed React dialogs before focus restoration and isolates queued native close events", async () => {
-  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as unknown as Record<string, any>).shared, results: unknown[] = [], tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
@@ -203,7 +203,7 @@ it("unmounts closed React dialogs before focus restoration and isolates queued n
 });
 
 it("keeps menu, nested combo options and secondary dialog styles inside the React chrome", async () => {
-  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(() => {
       const a = (window as any).shared;
@@ -312,7 +312,7 @@ it("keeps menu, nested combo options and secondary dialog styles inside the Reac
 });
 
 it("reuses grouped combo catalogs when parent value arrays are recreated", async () => {
-  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(() => {
       const a = (window as any).shared;
@@ -354,7 +354,7 @@ it("reuses grouped combo catalogs when parent value arrays are recreated", async
 
 
 it("keeps every staged V1 control inert unless its current command is explicitly supported",async()=>{
- const h=await createWorkbenchV3Browser({entry:sharedEntry});
+ const h=await createWorkbenchBrowser({entry:sharedEntry});
  try{
  const result=await h.page.evaluate(()=>{
  const a=(window as any).shared,called:string[]=[],target={commands:()=>[{id:"sheet-manager",label:"工作表管理",enabled:true}],executeCommand:(id:string)=>{called.push(id);return Promise.resolve();},subscribeCommands:()=>()=>{}};
@@ -372,12 +372,12 @@ it("keeps every staged V1 control inert unless its current command is explicitly
 
 
 it("keeps host file-menu controls visible on 390px screens",async()=>{
- const h=await createWorkbenchV3Browser({entry:sharedEntry,viewport:{width:390,height:844}});
+ const h=await createWorkbenchBrowser({entry:sharedEntry,viewport:{width:390,height:844}});
  try{const result=await h.page.evaluate(()=>{const a=(window as any).shared,m=a.mount(a.OfficeChrome,{kind:"document",tabs:[],hostActions:{headerExtras:a.createElement("select",{"aria-label":"宿主示例"},a.createElement("option",{value:"one"},"示例一"))}});a.flushSync(()=>m.host.querySelector('[aria-label="文件菜单"]').click());const input=m.host.querySelector('[aria-label="宿主示例"]'),box=input.getBoundingClientRect();const value={width:box.width,height:box.height};m.dispose();return value;});expect(result.width).toBeGreaterThan(0);expect(result.height).toBeGreaterThan(0);expect(h.errors).toEqual([]);}finally{await h.close();}
 });
 
 it("Wave 0 routes only selected permitted changes, protects composition and dispatches a single run reversion", async () => {
-  const h = await createWorkbenchV3Browser({ entry: sharedEntry });
+  const h = await createWorkbenchBrowser({ entry: sharedEntry });
   try {
     const result = await h.page.evaluate(async () => {
       const a = (window as any).shared, calls: unknown[] = [];

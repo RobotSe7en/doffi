@@ -1,20 +1,20 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { createWordEditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
-let harness: Awaited<ReturnType<typeof createWordV3EditorBrowser>>;
-beforeAll(async () => { harness = await createWordV3EditorBrowser(); }, 120000);
+let harness: Awaited<ReturnType<typeof createWordEditorBrowser>>;
+beforeAll(async () => { harness = await createWordEditorBrowser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
 it("matches every native story, table/text fragment and physical page between viewing, editing and print", async () => {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "complete-layout", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 15, revisions: 12, tableRows: 100 }), store, { documentId: "complete-layout", blocksPerChunk: 4, tableRowsPerChunk: 32 });
+  await importDocxToChunkedPackage(completeDocxFixture({ headings: 15, revisions: 12, tableRows: 100 }), store, { documentId: "complete-layout", blocksPerChunk: 4, tableRowsPerChunk: 32 });
   const result = await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
-    await editor.ready; await editor.canvas.measureAll(); w.__wordV3DigestCalls = 0;
-    const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) });
+    await editor.ready; await editor.canvas.measureAll(); w.__wordDigestCalls = 0;
+    const print = await w.wordV3.renderWordPrint(session, { fonts: w.wordFonts });
     const geometry = (page: HTMLElement): unknown[] => {
       const body = page.getBoundingClientRect(), round = (n: number) => Math.round(n * 64) / 64;
       return [["paper", round(body.width), round(body.height)], ...[...page.querySelectorAll<HTMLElement>("[data-word-source-node],.sdk-page-story,.word-v3-fragment,.sdk-word-notes > *")].map(node => {
@@ -37,7 +37,7 @@ it("matches every native story, table/text fragment and physical page between vi
     const grid = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[style*="--word-contextual-spacing"]')]).map((node: HTMLElement) => ({ lineHeight: parseFloat(getComputedStyle(node).lineHeight), contextual: getComputedStyle(node).getPropertyValue("--word-contextual-spacing").trim() }));
     const tables = print.pages.filter((page: HTMLElement) => page.textContent?.includes("表格行")), headers = tables.map((page: HTMLElement) => page.querySelectorAll("[data-word-tbl-header],[data-word-repeat-header],thead").length);
     const result = { typographyCount: text.split("中文（标点），句号。ABCéمرحبا𠀀").length - 1, endnotePages: print.pages.flatMap((page: HTMLElement, index: number) => page.textContent?.includes("尾注内容") ? [index] : []), pages: print.pages.length, preview: editor.canvas.layout.pageCount(), differences, sameNode, sourceCss: [...new Map(sourceCss.map((value: unknown[]) => [JSON.stringify(value), value])).values()], grid, headers, textStart: text.slice(0, 350), metrics: editor.canvas.layout.chunkIds.map((id: string) => [id, editor.canvas.layout.getChunk(id).heightPx, print.layout.getChunk(id).heightPx]),
-      stories: [text.includes("固定页眉𠀀"), text.includes("固定页脚"), text.includes("脚注内容𠀀"), text.includes("尾注内容")], digest: w.__wordV3DigestCalls, errors };
+      stories: [text.includes("固定页眉𠀀"), text.includes("固定页脚"), text.includes("脚注内容𠀀"), text.includes("尾注内容")], digest: w.__wordDigestCalls, errors };
     print.dispose(); await editor.dispose(); await session.dispose(); return result;
   }, await wordStoreData(store));
   console.log(JSON.stringify(result));

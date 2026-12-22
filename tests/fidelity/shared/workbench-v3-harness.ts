@@ -25,7 +25,7 @@ export interface WorkbenchBrowser {
   close(): Promise<void>;
 }
 /** Shared real HTTP + ES2019 browser harness; all generated files stay in cache. */
-export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions): Promise<WorkbenchBrowser> {
+export async function createWorkbenchBrowser(options: WorkbenchBrowserOptions): Promise<WorkbenchBrowser> {
   const cache = resolve(workbenchRepository, ".cache/v3-stage2"); await mkdir(cache, { recursive: true });
   const directory = await mkdtemp(resolve(cache, "browser-")), entry = resolve(directory, "entry.ts"), server = createServer();
   let browser: Browser | undefined;

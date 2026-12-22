@@ -18,7 +18,7 @@ function nativeParts(body: string, additions: Record<string, string> = {}): Reco
   parts["word/_rels/document.xml.rels"] = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + Object.keys(parts).filter(path => path.startsWith("word/") && path !== "word/document.xml").map(path => { const name = path.slice(5,-4), kind = name.startsWith("header") ? "header" : name.startsWith("footer") ? "footer" : name; return `<Relationship Id="${name}" Type="${R}/${kind}" Target="${path.slice(5)}"/>`; }).join("") + '</Relationships>';
   return Object.fromEntries(Object.entries(parts).map(([path, xml]) => [path, strToU8(xml)]));
 }
-export function completeDocxV3Fixture(options: { headings?: number; revisions?: number; tableRows?: number; pages?: number; complexToc?: boolean; tocRows?: number; tocSharedText?: boolean; images?: boolean; preface?: boolean } = {}): Uint8Array {
+export function completeDocxFixture(options: { headings?: number; revisions?: number; tableRows?: number; pages?: number; complexToc?: boolean; tocRows?: number; tocSharedText?: boolean; images?: boolean; preface?: boolean } = {}): Uint8Array {
   const files = nativeParts('<w:p><w:r><w:endnoteReference w:id="1"/></w:r><w:r><w:t>正文</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r><w:r><w:t>脚注尾注𠀀</w:t></w:r></w:p>' + nativeSection('<w:headerReference w:type="default" r:id="header1"/><w:footerReference w:type="default" r:id="footer1"/>'), {
     "word/header1.xml": wrapper("hdr", paragraph("固定页眉𠀀")),
     "word/footer1.xml": wrapper("ftr", paragraph("固定页脚")),
@@ -57,7 +57,7 @@ export function completeDocxV3Fixture(options: { headings?: number; revisions?: 
   return zipSync(files);
 }
 
-export function multiSectionEndnoteDocxV3Fixture(position: "docEnd" | "sectEnd", suppressed: readonly number[] = []): Uint8Array {
+export function multiSectionEndnoteDocxFixture(position: "docEnd" | "sectEnd", suppressed: readonly number[] = []): Uint8Array {
   const sections = Array.from({ length: 3 }, (_, i) => {
     const props = nativeSection(suppressed.includes(i) ? '<w:noEndnote/>' : '');
     return '<w:p><w:r><w:t>正文</w:t></w:r><w:r><w:endnoteReference w:id="' + (i+1) + '"/></w:r><w:r><w:t>第' + (i+1) + '节</w:t></w:r></w:p>'
@@ -69,7 +69,7 @@ export function multiSectionEndnoteDocxV3Fixture(position: "docEnd" | "sectEnd",
   }));
 }
 
-export function nativeThreadDocxV3Fixture(): Uint8Array {
+export function nativeThreadDocxFixture(): Uint8Array {
   const body = '<w:p><w:r><w:t>正文</w:t></w:r><w:commentRangeStart w:id="0"/><w:r><w:t>😀</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:r><w:t>漢字</w:t></w:r></w:p>'
     + Array.from({ length: 29 }, (_, i) => '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>后续第' + (i+2) + '页</w:t></w:r></w:p>').join('') + nativeSection();
   const files = nativeParts(body, {

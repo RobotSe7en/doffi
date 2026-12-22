@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWordKernelSession, InMemoryChunkStore, wordNodeHtml } from "@doffi/core";
-import { readWordV3ComparisonDocument } from "../../../apps/playground/src/word-v3-comparison.js";
+import { readWordComparisonDocument } from "../../../apps/playground/src/word-v3-comparison.js";
 import { macosWordDocx, wordField, wordParagraph, wordRun } from "./word-showcase-fixture.js";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
 import { importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
@@ -39,8 +39,8 @@ it("MAC-WORD-COMPARE-DOCX reads cold body chunks, Unicode, cached fields and tab
       expect(probe.loadedChunkIds.length).toBeLessThan(probe.getStyles().word.chunks.length);
     } finally { await probe.dispose(); }
     const [result,other] = await Promise.all([
-      readWordV3ComparisonDocument(file(bytes),new AbortController().signal),
-      readWordV3ComparisonDocument(file(macosWordDocx(wordParagraph(wordRun("另一文档𠀀")))),new AbortController().signal),
+      readWordComparisonDocument(file(bytes),new AbortController().signal),
+      readWordComparisonDocument(file(macosWordDocx(wordParagraph(wordRun("另一文档𠀀")))),new AbortController().signal),
     ]);
     expect(result).toBe(expected);
     expect(result).not.toContain("页眉不可比较");
@@ -64,17 +64,17 @@ it("MAC-WORD-COMPARE-DOCX aborts bounded file reads and rejects oversize or malf
     }
     const controller = new AbortController();
     controller.abort();
-    await expect(readWordV3ComparisonDocument(new DelayedFile([],"abort.docx"),controller.signal)).rejects.toMatchObject({code:"OperationCancelled"});
+    await expect(readWordComparisonDocument(new DelayedFile([],"abort.docx"),controller.signal)).rejects.toMatchObject({code:"OperationCancelled"});
     expect(reads).toBe(0);
-    const during = new AbortController(), pending = readWordV3ComparisonDocument(new DelayedFile([],"delayed.docx"),during.signal);
+    const during = new AbortController(), pending = readWordComparisonDocument(new DelayedFile([],"delayed.docx"),during.signal);
     expect(reads).toBe(1);
     during.abort();
     await expect(pending).rejects.toMatchObject({code:"OperationCancelled"});
     release!(new ArrayBuffer(0));
     class OversizedFile extends DelayedFile { override get size():number { return 64*1024*1024+1; } }
-    await expect(readWordV3ComparisonDocument(new OversizedFile([],"oversize.docx"),new AbortController().signal)).rejects.toMatchObject({code:"ResourceLimitExceeded"});
+    await expect(readWordComparisonDocument(new OversizedFile([],"oversize.docx"),new AbortController().signal)).rejects.toMatchObject({code:"ResourceLimitExceeded"});
     expect(reads).toBe(1);
-    await expect(readWordV3ComparisonDocument(file(new Uint8Array([1,2,3])),new AbortController().signal)).rejects.toBeInstanceOf(Error);
+    await expect(readWordComparisonDocument(file(new Uint8Array([1,2,3])),new AbortController().signal)).rejects.toBeInstanceOf(Error);
     expect({html:wordNodeHtml(active.getChunk("s0.c0")!.nodes.get("p0")!), vector:active.getVersionVector(), undo:active.canUndo}).toEqual(initial);
   } finally { await active.dispose(); }
 });

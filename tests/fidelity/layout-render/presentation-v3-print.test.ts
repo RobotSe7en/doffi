@@ -1,13 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createPresentationV3Browser, presentationV3Fixture, presentationV3StoreData } from "../shared/presentation-v3-harness.mjs";
-let harness: Awaited<ReturnType<typeof createPresentationV3Browser>>;
-beforeAll(async () => { harness = await createPresentationV3Browser(); }, 120000);
+import { createPresentationBrowser, presentationFixture, presentationStoreData } from "../shared/presentation-v3-harness.mjs";
+let harness: Awaited<ReturnType<typeof createPresentationBrowser>>;
+beforeAll(async () => { harness = await createPresentationBrowser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
 
 describe("presentation v3 complete print", () => {
   it("prints current surviving slides at native dimensions, excludes comment UI and releases media without hashing", async () => {
-    await harness.install((await presentationV3Fixture(3)).store);
+    await harness.install((await presentationFixture(3)).store);
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const p=window.presentationV3, s=p.createPresentationKernelSession({actorId:'print',allowDirectCommit:true,store:testStore,clientOptions:{inlineFallback:true}});
       await s.open(); await s.deleteSlide('slide.1'); await s.addAnnotation('slide.0',{kind:'node-item',nodeId:'text-0'},'Print without comment buttons');
@@ -15,13 +15,13 @@ describe("presentation v3 complete print", () => {
       URL.createObjectURL=function(blob){const url=create.call(this,blob);made.push(url);return url};
       URL.revokeObjectURL=function(url){revoked.push(url);return revoke.call(this,url)};
       try {
-        const print=await p.renderPresentationV3Print(s,{container:document.getElementById('host')}), size=s.getStyles().presentation.metadata.presentation.size;
+        const print=await p.renderPresentationPrint(s,{container:document.getElementById('host')}), size=s.getStyles().presentation.metadata.presentation.size;
         const result={count:print.pages.length,slideIds:print.slides.map(slide=>slide.slideId),size,
           dimensions:print.pages.map(page=>[page.getBoundingClientRect().width,page.getBoundingClientRect().height]),
           decoded:print.pages.every(page=>[...page.querySelectorAll('img')].every(image=>image.complete&&image.naturalWidth===64)),
           comments:print.element.shadowRoot.querySelectorAll('.presentation-v3-comment').length,
           inherited:print.nodePages['master-logo'],rootPages:print.nodePages['slide-root-0'],fonts:print.fonts.length,
-          resident:s.assetCache.residentBytes,sha:window.__presentationV3DigestCalls};
+          resident:s.assetCache.residentBytes,sha:window.__presentationDigestCalls};
         print.dispose();print.dispose();Object.assign(result,{made:made.length,revoked:revoked.length,remaining:s.assetCache.residentBytes,attached:print.element.isConnected});
         return result;
       } finally {URL.createObjectURL=create;URL.revokeObjectURL=revoke;await s.dispose()}
@@ -33,17 +33,17 @@ describe("presentation v3 complete print", () => {
     expect(result.revoked).toBe(result.made); expect(result.remaining).toBe(0); expect(result.attached).toBe(false); expect(result.sha).toBe(0);
   });
   it("enforces page, per-slide and cumulative DOM budgets and cleans a failed print", async () => {
-    await harness.install((await presentationV3Fixture(3)).store);
+    await harness.install((await presentationFixture(3)).store);
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const p=window.presentationV3,s=p.createPresentationKernelSession({actorId:'limits',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
-      try {const errors=[];for(const limits of [{maxPages:2},{maxNodes:1},{maxPrintNodes:1}])try{await p.renderPresentationV3Print(s,{container:document.getElementById('host'),limits})}catch(error){errors.push(error.code)}
-      await new Promise(resolve=>setTimeout(resolve,0));return {errors,children:document.getElementById('host').childElementCount,sha:window.__presentationV3DigestCalls,resident:s.assetCache.residentBytes};}finally{await s.dispose()}
+      try {const errors=[];for(const limits of [{maxPages:2},{maxNodes:1},{maxPrintNodes:1}])try{await p.renderPresentationPrint(s,{container:document.getElementById('host'),limits})}catch(error){errors.push(error.code)}
+      await new Promise(resolve=>setTimeout(resolve,0));return {errors,children:document.getElementById('host').childElementCount,sha:window.__presentationDigestCalls,resident:s.assetCache.residentBytes};}finally{await s.dispose()}
     })()`);
     expect(result.errors).toEqual(["ResourceLimitExceeded", "ResourceLimitExceeded", "ResourceLimitExceeded"]);
     expect(result.children).toBe(0); expect(result.resident).toBe(0); expect(result.sha).toBe(0);
   });
   it("exposes the Presentation v3 browser bridge with physical print pages and page clips", async () => {
-    const fixture = await presentationV3Fixture(3), data = await presentationV3StoreData(fixture.store), page = await harness.browser.newPage();
+    const fixture = await presentationFixture(3), data = await presentationStoreData(fixture.store), page = await harness.browser.newPage();
     try {
       await page.setContent('<!doctype html><meta charset="utf-8"><body></body>');
       await page.addScriptTag({ content: await readFile(new URL("../../../packages/render/dist/browser-script.js", import.meta.url), "utf8") });

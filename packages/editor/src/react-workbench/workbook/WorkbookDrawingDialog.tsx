@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
-import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import { projectWorkbookPreview } from "@doffi/core/internal";
 import type { WorkbookDrawingEdit, WorkbookChartEdit } from "@doffi/core";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
@@ -15,7 +15,7 @@ function vector(value: { readonly expression?: string } | { readonly kind: "lite
 export function WorkbookDrawingDialog({ controller: c }: WorkbookPanelProps): ReactElement {
   const [snapshot] = useState(() => {
     const { workbook, themeCss } = c.session.getStyles();
-    const preview = projectWorkbookV3Preview(workbook, c.session.getManifest().documentId, c.session.previewRevision, themeCss);
+    const preview = projectWorkbookPreview(workbook, c.session.getManifest().documentId, c.session.previewRevision, themeCss);
     const sheetId = c.state.activeSheetId, nodeId = c.drawingDialog!;
     const object = preview.metadata.workbook.objects?.find(o => o.sheetId === sheetId && o.nodeId === nodeId);
     const previous = workbook.sheets.find(s => s.sheetId === sheetId)?.drawingChanges?.find(d => d.nodeId === nodeId);

@@ -2,24 +2,24 @@ import { wordNodeChunk } from "@doffi/core";
 import { lexer } from "css-tree";
 import { DocumentError, wordStage3MarkKeys } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
-import { wordV3ListState, wordV3NodePath, wordV3SelectionFormat, wordV3TableCells, wordV3TableContext } from "./state.js";
-import type { WordV3Fields } from "./fields.js";
-import type { WordV3Point } from "./selection.js";
+import { wordListState, wordNodePath, wordSelectionFormat, wordTableCells, wordTableContext } from "./state.js";
+import type { WordFields } from "./fields.js";
+import type { WordPoint } from "./selection.js";
 import type { ItemRangeAnchor, MovableContainerAnchor, WordFormat, WordKernelSession, WordNodeTarget, WordParagraphProperties, WordTabStops, WordStyleInput, WordNumberingInput } from "@doffi/core";
-import type { WordV3Selection } from "./selection.js";
-export class WordV3Commands {
+import type { WordSelection } from "./selection.js";
+export class WordCommands {
   private pendingTyping: { key: string; format: WordFormat } | undefined;
   private caretKey(point = this.selection.range?.focus): string | undefined { const range = this.selection.range; return point && range && this.selection.compare(range.anchor, range.focus) === 0 ? JSON.stringify([point.chunkId, point.nodeId, point.offset]) : undefined; }
   get typingFormat(): WordFormat | undefined { return this.pendingTyping?.key === this.caretKey() ? this.pendingTyping?.format : undefined; }
-  advanceTyping(point: WordV3Point): void { if (this.pendingTyping) this.pendingTyping.key = JSON.stringify([point.chunkId, point.nodeId, point.offset]); }
+  advanceTyping(point: WordPoint): void { if (this.pendingTyping) this.pendingTyping.key = JSON.stringify([point.chunkId, point.nodeId, point.offset]); }
   clearTypingFormat(): void { this.pendingTyping = undefined; }
-  constructor(readonly session: WordKernelSession, readonly selection: WordV3Selection, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly fields?: () => WordV3Fields) {}
+  constructor(readonly session: WordKernelSession, readonly selection: WordSelection, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly fields?: () => WordFields) {}
   format(format: WordFormat | "clear"): Promise<void> { return this.run(() => this.applySelectionFormat(format)); }
   private async applySelectionFormat(format: WordFormat | "clear"): Promise<void> {
     const caret = this.caretKey();
     if (caret) {
       const value = format === "clear" ? Object.fromEntries(wordStage3MarkKeys.map(key => [key, null])) : format;
-      if (format === "clear") { const defaults = wordV3SelectionFormat(this.session, this.selection.range, undefined, false); if (defaults) for (const key of ["bold", "italic", "underline", "strike", "color", "background", "fontSize"] as const) Object.assign(value, { [key]: defaults[key] }); }
+      if (format === "clear") { const defaults = wordSelectionFormat(this.session, this.selection.range, undefined, false); if (defaults) for (const key of ["bold", "italic", "underline", "strike", "color", "background", "fontSize"] as const) Object.assign(value, { [key]: defaults[key] }); }
       this.pendingTyping = { key: caret, format: { ...this.typingFormat, ...value } }; return;
     }
     this.clearTypingFormat();
@@ -30,7 +30,7 @@ export class WordV3Commands {
     }
     if(format==="clear") await this.session.clearFormatting(ranges,{resetParagraph:true}); else await this.session.formatTextRanges(ranges,format);
   }
-  private async logicalPoint(point: WordV3Point): Promise<WordV3Point> {
+  private async logicalPoint(point: WordPoint): Promise<WordPoint> {
     let current = point, offset = point.offset;
     const visited = new Set<string>();
     while (true) {
@@ -60,14 +60,14 @@ export class WordV3Commands {
   private painter: {format:WordFormat;paragraph:WordParagraphProperties} | undefined;
   formatPainterMode:"off"|"once"|"sticky"="off";
   private captureFormatSnapshot(): {format:WordFormat;paragraph:WordParagraphProperties} | undefined {
-    const state=wordV3SelectionFormat(this.session,this.selection.range); if(!state)return undefined;
+    const state=wordSelectionFormat(this.session,this.selection.range); if(!state)return undefined;
     return {format:Object.fromEntries(wordStage3MarkKeys.filter(key=>key!=="hyperlink"&&state[key]!==undefined).map(key=>[key,state[key]])) as WordFormat,paragraph:{properties:Object.fromEntries(Object.entries(state.paragraphProperties).filter(([key])=>/^(?:margin-|text-indent|text-align|line-height|break-|widows|orphans|border|background-color|--word-(?:paragraph|contextual|kinsoku|word-wrap|auto-space|overflow-punctuation|top-line|distributed|line-rule))/.test(key)))}};
   }
   setFormatPainter(mode:"off"|"once"|"sticky"):void { this.painter=mode==="off"?undefined:this.captureFormatSnapshot();this.formatPainterMode=this.painter?mode:"off"; }
   async applyFormatPainter():Promise<void>{if(!this.painter||this.formatPainterMode==="off")return;const snapshot=this.painter;await this.run(async()=>this.session.applyFormatSnapshot(await this.ranges(),await this.paragraphTargets(),snapshot));if(this.formatPainterMode==="once")this.setFormatPainter("off");}
-  private focus(): WordV3Point { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
+  private focus(): WordPoint { const point = this.selection.range?.focus; if (!point) throw new DocumentError("InvalidOperation", "Select a Word paragraph first."); return point; }
   async toggleMark(key: "bold" | "italic" | "underline" | "strike"): Promise<void> {
-    return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordV3SelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat(key === "underline" ? { underline: !active, underlineStyle: !active ? "single" : "none" } : { [key]: !active }); });
+    return this.run(() => { const pending = this.typingFormat, active = pending && Object.prototype.hasOwnProperty.call(pending, key) ? pending[key] === true : wordSelectionFormat(this.session, this.selection.range)?.[key] ?? false; return this.applySelectionFormat(key === "underline" ? { underline: !active, underlineStyle: !active ? "single" : "none" } : { [key]: !active }); });
   }
   setFontFamily(family: string): Promise<void> {
     if (!family.trim() || /[;{}\u0000-\u001f]/.test(family)) return Promise.reject(new DocumentError("InvalidOperation", "Invalid font family."));
@@ -103,7 +103,7 @@ export class WordV3Commands {
   }
   toggleList(kind: "bullet" | "decimal" | null): Promise<void> {
     return this.run(async () => {
-      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node);
+      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordListState(this.session, node);
       const definitions = this.session.getStyles().word.metadata.word?.numbering ?? [], current = definitions.find(value => value.numberingId === list.numberingId);
       const format = current?.levels.find(level => level.level === list.level)?.format;
       const clear = kind === null || (kind === "decimal" ? !!format && format !== "bullet" && format !== "none" : format === kind);
@@ -114,20 +114,20 @@ export class WordV3Commands {
   indentList(delta: number): Promise<void> {
     return this.run(async () => {
       if (!Number.isInteger(delta)) throw new DocumentError("InvalidOperation", "List indentation must be an integer.");
-      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordV3ListState(this.session, node), id = list.numberingId;
-      if (!id) {const state=wordV3SelectionFormat(this.session,this.selection.range),left=parseFloat(state?.paragraphProperties["margin-left"]??"0")||0;await this.session.setParagraphProperties(await this.paragraphTargets(),{properties:{"margin-left":(left+delta*24)+"pt"}});return;}
+      const target = await this.logicalPoint(this.focus()), node = this.session.getChunk(target.chunkId)!.nodes.get(target.nodeId)!, list = wordListState(this.session, node), id = list.numberingId;
+      if (!id) {const state=wordSelectionFormat(this.session,this.selection.range),left=parseFloat(state?.paragraphProperties["margin-left"]??"0")||0;await this.session.setParagraphProperties(await this.paragraphTargets(),{properties:{"margin-left":(left+delta*24)+"pt"}});return;}
       await this.session.setListNumbering(await this.paragraphTargets(), list.level === 0 && delta < 0 ? null : id, Math.max(0, Math.min(8, list.level + delta)));
     });
   }
   insertTableAtSelection(rows: number, cols: number): Promise<string> {
     return this.run(async () => {
       const focus = this.focus(), view = this.session.getChunk(focus.chunkId)!;
-      const outerTable = wordV3NodePath(view, focus.nodeId).find(node => node.kind === "table");
+      const outerTable = wordNodePath(view, focus.nodeId).find(node => node.kind === "table");
       const after = outerTable ? { chunkId: focus.chunkId, nodeId: outerTable.nodeId } : await this.logicalPoint(focus);
       return this.session.insertTable(after, rows, cols);
     });
   }
-  private tableContext() { const context = wordV3TableContext(this.session, this.selection.range?.focus); if (!context) throw new DocumentError("InvalidOperation", "Select a table cell first."); return context; }
+  private tableContext() { const context = wordTableContext(this.session, this.selection.range?.focus); if (!context) throw new DocumentError("InvalidOperation", "Select a table cell first."); return context; }
   insertRowRelative(position: "before" | "after"): Promise<string> {
     return this.run(() => { const cell = this.tableContext(); return this.session.insertTableRow({ chunkId: cell.chunkId, nodeId: cell.tableId }, cell.row + (position === "after" ? cell.rowSpan : 0)); });
   }
@@ -139,10 +139,10 @@ export class WordV3Commands {
   splitCurrentCell(): Promise<void> { return this.run(() => { const cell = this.tableContext(); return this.session.splitTableCell({ chunkId: cell.chunkId, nodeId: cell.cellNodeId }); }); }
   mergeSelectedCells(): Promise<void> {
     return this.run(() => {
-      const range = this.selection.range, a = wordV3TableContext(this.session, range?.anchor), b = wordV3TableContext(this.session, range?.focus);
+      const range = this.selection.range, a = wordTableContext(this.session, range?.anchor), b = wordTableContext(this.session, range?.focus);
       if (!a || !b || a.tableId !== b.tableId || a.chunkId !== b.chunkId) throw new DocumentError("InvalidOperation", "Select one rectangular table region.");
       const fromRow = Math.min(a.row, b.row), fromCol = Math.min(a.col, b.col), toRow = Math.max(a.row + a.rowSpan, b.row + b.rowSpan) - 1, toCol = Math.max(a.col + a.colSpan, b.col + b.colSpan) - 1;
-      const table = this.session.getChunk(a.chunkId)!.nodes.get(a.tableId)!, cells = wordV3TableCells(table).cells.filter(cell => cell.row <= toRow && cell.row + cell.rowSpan > fromRow && cell.col <= toCol && cell.col + cell.colSpan > fromCol);
+      const table = this.session.getChunk(a.chunkId)!.nodes.get(a.tableId)!, cells = wordTableCells(table).cells.filter(cell => cell.row <= toRow && cell.row + cell.rowSpan > fromRow && cell.col <= toCol && cell.col + cell.colSpan > fromCol);
       if (cells.length < 2 || cells.some(cell => cell.row < fromRow || cell.col < fromCol || cell.row + cell.rowSpan > toRow + 1 || cell.col + cell.colSpan > toCol + 1) || cells.reduce((total, cell) => total + cell.rowSpan * cell.colSpan, 0) !== (toRow - fromRow + 1) * (toCol - fromCol + 1)) throw new DocumentError("InvalidOperation", "Selected cells do not form a complete rectangle.");
       return this.session.mergeTableCells({ chunkId: a.chunkId, nodeId: a.tableId }, fromRow, fromCol, toRow, toCol);
     });

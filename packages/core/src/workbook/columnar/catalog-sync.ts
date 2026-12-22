@@ -1,10 +1,10 @@
 import type { OpEnvelope } from "../../kernel/types.js";
-import type { CatalogChange, CatalogPart, WorkbookV3Catalog, WorkbookV3CatalogStamp } from "./structure.js";
+import type { CatalogChange, CatalogPart, WorkbookCatalog, WorkbookCatalogStamp } from "./structure.js";
 import { winsCell } from "./tile-replay.js";
 
 /** A style edit and a sheet rename/freeze can commute. Moves, axis edits
  * and edits to both domains still require a single catalog winner. */
-export function catalogPart(before: WorkbookV3Catalog, next: WorkbookV3Catalog): CatalogPart | undefined {
+export function catalogPart(before: WorkbookCatalog, next: WorkbookCatalog): CatalogPart | undefined {
     const appearance = before.styles !== next.styles || before.numberFormats !== next.numberFormats ||
         before.cellStyles !== next.cellStyles || before.themeCss !== next.themeCss;
     if (appearance) return before.sheets === next.sheets ? "appearance" : undefined;
@@ -13,11 +13,11 @@ export function catalogPart(before: WorkbookV3Catalog, next: WorkbookV3Catalog):
     return undefined;
 }
 
-export function partStamp(stamp: WorkbookV3CatalogStamp | undefined, part?: CatalogPart): WorkbookV3CatalogStamp | undefined {
+export function partStamp(stamp: WorkbookCatalogStamp | undefined, part?: CatalogPart): WorkbookCatalogStamp | undefined {
     return part && stamp?.parts ? stamp.parts[part] : stamp;
 }
 
-export function advanceCatalog(stamp: WorkbookV3CatalogStamp | undefined, op: OpEnvelope, part?: CatalogPart): WorkbookV3CatalogStamp | undefined {
+export function advanceCatalog(stamp: WorkbookCatalogStamp | undefined, op: OpEnvelope, part?: CatalogPart): WorkbookCatalogStamp | undefined {
     const previous = partStamp(stamp, part);
     if (previous && !winsCell(op, { clock: previous.clock, ...previous.opId })) return;
     const version = { opId: op.opId, clock: op.clock };
@@ -27,7 +27,7 @@ export function advanceCatalog(stamp: WorkbookV3CatalogStamp | undefined, op: Op
     return { ...latest, parts: { [part]: version, ...(retained ? { [other]: retained } : {}) } };
 }
 
-export function composeCatalog(current: WorkbookV3Catalog, change: CatalogChange): WorkbookV3Catalog {
+export function composeCatalog(current: WorkbookCatalog, change: CatalogChange): WorkbookCatalog {
     const appearance = change.part === "appearance";
     const { part: _, writeCount: __, axisBase: ___, ...result }: CatalogChange = appearance ? current : change;
     if (!change.part) return result;
@@ -36,7 +36,7 @@ export function composeCatalog(current: WorkbookV3Catalog, change: CatalogChange
     result.cellStyles = other.cellStyles!; result.themeCss = other.themeCss!;
     // Formatting can materialize an empty tile. Only copy the sheet list
     // when a concurrent edit introduced a tile outside this snapshot.
-    let sheets: WorkbookV3Catalog["sheets"][number][] | undefined;
+    let sheets: WorkbookCatalog["sheets"][number][] | undefined;
     for (const [i, sheet] of result.sheets.entries()) {
         const extra = other.sheets[i];
         if (extra?.sheetId !== sheet.sheetId || extra.tileIds === sheet.tileIds ||

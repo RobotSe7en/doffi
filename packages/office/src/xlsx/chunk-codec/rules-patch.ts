@@ -1,5 +1,5 @@
 import {DocumentError, SourceStyleResolver} from "@doffi/core";
-import type {WorkbookConditionalRule, WorkbookDataValidation, WorkbookV3NativeVisualRule, WorkbookSharedData, DocumentReadLimits, WorkbookSheet} from "@doffi/core";
+import type {WorkbookConditionalRule, WorkbookDataValidation, WorkbookNativeVisualRule, WorkbookSharedData, DocumentReadLimits, WorkbookSheet} from "@doffi/core";
 import {rangeRef,xstring} from "../../xlsx-export/xml.js";
 import {escapeXml,escapeXmlAttr as esc} from "../../ooxml/xml-escape.js";
 import {themeSlots} from "../colors.js";
@@ -56,7 +56,7 @@ export class WorkbookRuleWriter {
         if (rule.cssClass && index===undefined) fail("Unknown workbook rule style.");
         return (index===undefined?"":' dxfId="'+index+'"')+(rule.kind==="cellIs"?' operator="'+rule.operator+'">'+rule.formulas.map(f=>formula(f,"formula")).join(""):">"+formula(rule.expression,"formula"));
     }
-    private visual(rule:WorkbookV3NativeVisualRule) {
+    private visual(rule:WorkbookNativeVisualRule) {
         const values=rule.thresholds.map(t=>{
             const val="expression" in t?t.expression.slice(1):"value" in t?String(t.value):undefined;
             return '<cfvo type="'+t.type+'" gte="'+flag(t.gte)+'"'+(val===undefined?"":' val="'+esc(val)+'"')+'/>';
@@ -64,7 +64,7 @@ export class WorkbookRuleWriter {
         return rule.kind==="dataBar"?'><dataBar minLength="'+rule.minLength+'" maxLength="'+rule.maxLength+'" showValue="'+flag(rule.showValue)+'">'+values+this.color(rule.fillClass)+"</dataBar>":
             '><iconSet iconSet="'+esc(rule.iconSet)+'" showValue="'+flag(rule.showValue)+'" percent="'+flag(rule.percent)+'" reverse="'+flag(rule.reverse)+'">'+values+"</iconSet>";
     }
-    private patchVisual(node:XmlNode, rule:WorkbookV3NativeVisualRule):XmlNode {
+    private patchVisual(node:XmlNode, rule:WorkbookNativeVisualRule):XmlNode {
         const target=child(node,rule.kind,node.uri);
         if (!target) return node;
         const attrs=new Map(target.attrs);

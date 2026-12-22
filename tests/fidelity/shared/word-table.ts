@@ -2,7 +2,7 @@ import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import type { WordDocumentMetadata } from "@doffi/core";
 import type { WordChunkPlan } from "@doffi/core/internal";
-import { createWordV3Browser, wordStoreData } from "./word-browser-harness.mjs";
+import { createWordBrowser, wordStoreData } from "./word-browser-harness.mjs";
 
 const enc = new TextEncoder(),
   dec = new TextDecoder();
@@ -35,7 +35,7 @@ export async function store(p: WordChunkPlan): Promise<InMemoryChunkStore> {
   return s;
 }
 
-type Harness = Awaited<ReturnType<typeof createWordV3Browser>>;
+type Harness = Awaited<ReturnType<typeof createWordBrowser>>;
 export async function measureTable(harness: Harness) {
   const rows = Array.from(
     { length: 520 },
@@ -49,15 +49,15 @@ export async function measureTable(harness: Harness) {
   );
   await harness.page.evaluate(
     async (data) => {
-      const w = window as unknown as { wordV3Store(data: unknown): Promise<unknown>; testStore: unknown };
-      w.testStore = await w.wordV3Store(data);
+      const w = window as unknown as { wordStore(data: unknown): Promise<unknown>; testStore: unknown };
+      w.testStore = await w.wordStore(data);
     },
     await wordStoreData(source),
   );
   const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'table',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      let units=0;const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false,onUnitStart:()=>units++});await canvas.ready;
+      let units=0;const measureStart=performance.now(),canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false,onUnitStart:()=>units++});await canvas.ready;
       let peakRows=0;const observer=new MutationObserver(()=>{peakRows=Math.max(peakRows,canvas.stage.querySelectorAll('tr').length+canvas.measurePool.element.querySelectorAll('tr').length)});observer.observe(canvas.element.shadowRoot,{childList:true,subtree:true});
       await canvas.measureAll();const measureMs=performance.now()-measureStart;await canvas.jumpToPage(canvas.layout.pageCount()-1);await canvas.syncViewport();
       const result={measureMs,units,pages:canvas.layout.pageCount(),rows:canvas.stage.querySelectorAll('tr').length,peakRows,headers:canvas.stage.querySelectorAll('thead,[data-word-tbl-header]').length,placeholders:canvas.stage.querySelectorAll('[data-word-row-placeholder]').length,last:Boolean(canvas.stage.querySelector('[data-node-id="row519"]'))};observer.disconnect();canvas.dispose();await session.dispose();return result;

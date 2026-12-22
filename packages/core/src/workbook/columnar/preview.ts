@@ -5,8 +5,8 @@ import type { LegacyWorkbookSnapshot } from "../../runtime.js";
 import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import type { Annotation } from "../../contracts/annotations.js";
 import type { WorkbookSharedData } from "./types.js";
-import { workbookV3SheetMetadata, workbookV3ShiftIndex, workbookV3ShiftRange } from "./structure.js";
-import type { WorkbookV3AxisEdit } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftIndex, workbookShiftRange } from "./structure.js";
+import type { WorkbookAxisEdit } from "./structure.js";
 import { AxisDimensions } from "../axis-dimensions.js";
 import { excelColumnWidthPixels } from "./fenwick.js";
 import { rewriteFormula } from "../formula-rewrite.js";
@@ -28,10 +28,10 @@ function overrideVisibility<T extends { from: number; to: number }>(runs: readon
   return result;
 }
 
-export function shiftWorkbookV3DrawingAnchor(anchor: WorkbookDrawingAnchor, edit: WorkbookV3AxisEdit, key: string): WorkbookDrawingAnchor {
+export function shiftWorkbookDrawingAnchor(anchor: WorkbookDrawingAnchor, edit: WorkbookAxisEdit, key: string): WorkbookDrawingAnchor {
   if (anchor.kind === "absolute") return anchor;
   const offset = edit.axis === "row" ? "offsetYPt" : "offsetXPt", offsets = edit.drawingOffsets?.[key];
-  const move = (point: WorkbookDrawingMarker): WorkbookDrawingMarker => ({ ...point, [edit.axis]: Math.min(edit.axis === "row" ? 1048575 : 16383, workbookV3ShiftIndex(point[edit.axis], edit) ?? edit.index) });
+  const move = (point: WorkbookDrawingMarker): WorkbookDrawingMarker => ({ ...point, [edit.axis]: Math.min(edit.axis === "row" ? 1048575 : 16383, workbookShiftIndex(point[edit.axis], edit) ?? edit.index) });
   if (anchor.kind === "one-cell") return { ...anchor, from: move(anchor.from) };
   const from = anchor.moveWithCells ? move(anchor.from) : { ...anchor.from };
   const to = anchor.sizeWithCells ? move(anchor.to) : { ...anchor.to, [edit.axis]: Math.max(0, Math.min(edit.axis === "row" ? 1048575 : 16383, anchor.to[edit.axis] + from[edit.axis] - anchor.from[edit.axis])) };
@@ -41,8 +41,8 @@ export function shiftWorkbookV3DrawingAnchor(anchor: WorkbookDrawingAnchor, edit
 
 /** Sparse transaction geometry uses the same source widths as the Worker.
  * It does not allocate full worksheet axes just to preserve two markers. */
-export function workbookV3DrawingAxis(shared: WorkbookSharedData, sheetId: string, axis: "row" | "column", digitWidth: number): AxisDimensions {
-  const source = shared.sheets.find(sheet => sheet.sheetId === sheetId)!, sheet = workbookV3SheetMetadata(source);
+export function workbookDrawingAxis(shared: WorkbookSharedData, sheetId: string, axis: "row" | "column", digitWidth: number): AxisDimensions {
+  const source = shared.sheets.find(sheet => sheet.sheetId === sheetId)!, sheet = workbookSheetMetadata(source);
   const defaultSize = axis === "row" ? sheet.defaultRowsHidden ? 0 : (source.defaultRowHeight ?? 20) * .75 : (source.defaultColumnWidth ?? excelColumnWidthPixels(sheet.defaultColumnWidth, digitWidth, sheet.defaultColumnWidthUnit)) * .75;
   const runs = axis === "row" ? sheet.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? sheet.defaultRowsHidden) ? 0 : run.heightPt ?? defaultSize })) : sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? defaultSize : excelColumnWidthPixels(run.width, digitWidth) * .75 }));
   const overrides = (shared.axisSizes ?? []).filter(size => size.sheetId === sheetId && size.axis === axis && (size.pixels !== null || size.hidden !== undefined)).map(size => {
@@ -54,7 +54,7 @@ export function workbookV3DrawingAxis(shared: WorkbookSharedData, sheetId: strin
 
 /** A transient read projection for shared Office painters. It contains no cell
  * HTML, owns no session and cannot be serialized as a second document source. */
-export function projectWorkbookV3Preview(shared: WorkbookSharedData, documentId: string, revision: number, themeCss: string): LegacyWorkbookSnapshot {
+export function projectWorkbookPreview(shared: WorkbookSharedData, documentId: string, revision: number, themeCss: string): LegacyWorkbookSnapshot {
   const native = shared.nativeMetadata as unknown as Partial<WorkbookMetadata> & { annotations?: Annotation[] } | undefined;
   const sourceSheets = shared.sourceSheets ?? shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name }));
   const names = new Map(sourceSheets.map(sheet => [sheet.sheetId, sheet.name]));
@@ -90,7 +90,7 @@ export function projectWorkbookV3Preview(shared: WorkbookSharedData, documentId:
   const objects = sources.objects.map(object => {
     const changed = changes.get(object.nodeId);
     let anchor = changed?.anchor ?? object.anchor;
-    for (const edit of shared.axisEdits?.slice(changed?.anchor ? changed.axis : 0) ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, "object:" + object.nodeId);
+    for (const edit of shared.axisEdits?.slice(changed?.anchor ? changed.axis : 0) ?? []) if (edit.sheetId === object.sheetId) anchor = shiftWorkbookDrawingAnchor(anchor, edit, "object:" + object.nodeId);
     return { ...object, anchor } as WorkbookObject;
   });
   const objectOverrides = new Map(shared.sheets.filter(sheet => sheet.objectHyperlinks).map(sheet => [sheet.sheetId, sheet.objectHyperlinks!]));
@@ -116,19 +116,19 @@ export function projectWorkbookV3Preview(shared: WorkbookSharedData, documentId:
   const annotations = sourceAnnotations.map(annotation => {
     if (annotation.anchor.kind !== "cells") return annotation;
     let ranges = annotation.anchor.ranges;
-    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === annotation.anchor.sheetId) ranges = ranges.flatMap(range => { const moved = workbookV3ShiftRange(range, edit); return moved ? [moved] : []; });
+    for (const edit of shared.axisEdits ?? []) if (edit.sheetId === annotation.anchor.sheetId) ranges = ranges.flatMap(range => { const moved = workbookShiftRange(range, edit); return moved ? [moved] : []; });
     return { ...annotation, anchor: { ...annotation.anchor, ranges }, ...(!ranges.length ? { status: "needs_reanchor" as const } : {}) };
   });
   const noteSheets = new Map(sourceAnnotations.flatMap(annotation => annotation.anchor.kind === "cells" ? [[annotation.annotationId, annotation.anchor.sheetId] as const] : []));
   const comments = (native?.comments ?? []).map(comment => {
     if (comment.format !== "classic") return comment;
     const shift = (anchor: WorkbookDrawingAnchor, key: string): WorkbookDrawingAnchor => {
-      for (const edit of shared.axisEdits ?? []) if (edit.sheetId === noteSheets.get(comment.annotationId)) anchor = shiftWorkbookV3DrawingAnchor(anchor, edit, key + comment.annotationId);
+      for (const edit of shared.axisEdits ?? []) if (edit.sheetId === noteSheets.get(comment.annotationId)) anchor = shiftWorkbookDrawingAnchor(anchor, edit, key + comment.annotationId);
       return anchor;
     };
     return { ...comment, ...(comment.box ? { box: { ...comment.box, anchor: shift(comment.box.anchor, "comment:") } } : {}), ...(comment.commentPrBox ? { commentPrBox: { ...comment.commentPrBox, anchor: shift(comment.commentPrBox.anchor, "commentPr:") } } : {}) };
   });
-  const sheets = shared.sheets.map(workbookV3SheetMetadata);
+  const sheets = shared.sheets.map(workbookSheetMetadata);
   const sizes = new Map<string, NonNullable<WorkbookSharedData["axisSizes"]>[number][]>();
   for (const size of shared.axisSizes ?? []) {
     if (size.pixels === null && size.hidden === undefined) continue;

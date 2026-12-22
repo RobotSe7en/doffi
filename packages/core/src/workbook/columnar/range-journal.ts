@@ -1,5 +1,5 @@
 import { sourceAxis, type AxisStep } from "./axis-shift.js";
-import { workbookV3ShiftIndex, type CatalogVersion } from "./structure.js";
+import { workbookShiftIndex, type CatalogVersion } from "./structure.js";
 import type { OpEnvelope } from "../../kernel/types.js";
 import { copyFormula, rewriteFormula } from "../formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -402,7 +402,7 @@ export class WorkbookRangeJournal {
                     let from = { row, column };
                     for (const edit of steps) {
                         const name = edit.shift.name;
-                        const to = { ...from, [edit.axis]: workbookV3ShiftIndex(from[edit.axis], edit)! };
+                        const to = { ...from, [edit.axis]: workbookShiftIndex(from[edit.axis], edit)! };
                         formula = rewriteFormula(formula, { sheet: name, ...from }, { sheet: name, ...to },
                             { kind: "axis", sheet: name, axis: edit.axis, action: edit.action, index: edit.index, count: edit.count });
                         from = to;

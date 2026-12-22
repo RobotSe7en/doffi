@@ -4,7 +4,7 @@ import type { WorkbookRange } from "../../contracts/workbook.js";
 import type { WorkbookCell } from "./types.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
 import { copyFormula } from "../formula-rewrite.js";
-export interface WorkbookV3FillOptions { readonly mode: "copy" | "series"; readonly axis: "row" | "column"; readonly format: "source" | "preserve" | "formatsOnly" }
+export interface WorkbookFillOptions { readonly mode: "copy" | "series"; readonly axis: "row" | "column"; readonly format: "source" | "preserve" | "formatsOnly" }
 const invalid = (message: string): never => { throw new DocumentError("InvalidOperation", message); };
 const overlap = (a: WorkbookRange, b: WorkbookRange): boolean => a.from.row <= b.to.row && b.from.row <= a.to.row && a.from.column <= b.to.column && b.from.column <= a.to.column;
 const contains = (a: WorkbookRange, b: WorkbookRange): boolean => a.from.row <= b.from.row && a.from.column <= b.from.column && a.to.row >= b.to.row && a.to.column >= b.to.column;
@@ -20,7 +20,7 @@ export function workbookFillSeedCount(range: WorkbookRange, merges: readonly Wor
   for (const merge of intersected) { if (merge.from[axis] > end) break; if (!contains(range, merge)) invalid("填充选区不能截断合并单元格。"); end = Math.max(end, merge.to[axis]); }
   return end - range.from[axis] + 1;
 }
-export async function prepareWorkbookV3Fill(source: WorkbookRange, target: WorkbookRange, merges: readonly WorkbookRange[], options: WorkbookV3FillOptions, read: (row: number, column: number) => Promise<WorkbookCell>, signal?: KernelAbortSignal) {
+export async function prepareWorkbookFill(source: WorkbookRange, target: WorkbookRange, merges: readonly WorkbookRange[], options: WorkbookFillOptions, read: (row: number, column: number) => Promise<WorkbookCell>, signal?: KernelAbortSignal) {
   const seeds = WorkbookRangeSchema.parse(source), destination = WorkbookRangeSchema.parse(target);
   if (seeds.from.row > seeds.to.row || seeds.from.column > seeds.to.column || destination.from.row > destination.to.row || destination.from.column > destination.to.column || !["copy", "series"].includes(options.mode) || !["source", "preserve", "formatsOnly"].includes(options.format) || !["row", "column"].includes(options.axis)) invalid("Invalid fill range or mode.");
   const rows = seeds.to.row - seeds.from.row + 1, columns = seeds.to.column - seeds.from.column + 1, total = (destination.to.row - destination.from.row + 1) * (destination.to.column - destination.from.column + 1);

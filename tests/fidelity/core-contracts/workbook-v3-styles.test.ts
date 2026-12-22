@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { readWorkbookV3Styles } from "../../../packages/core/src/workbook/columnar/workbook-session.js";
+import { readWorkbookStyles } from "../../../packages/core/src/workbook/columnar/workbook-session.js";
 import { StyleTokensSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import type { ChunkStyleTokens } from "../../../packages/core/src/chunk-package/schema.js";
 import { InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/storage.js";
@@ -9,14 +9,14 @@ const tokens = (): ChunkStyleTokens => ({ colors: {}, fonts: {}, styles: {}, num
 it("reads typed workbook semantics without reparsing or cloning the complete style catalog", () => {
   const source = tokens(), parse = vi.spyOn(StyleTokensSchema, "parse");
   try {
-    const result = readWorkbookV3Styles(source);
+    const result = readWorkbookStyles(source);
     expect(result).toBe(source.workbook!.data); expect(result.strings).toBe(shared.strings); expect(result.sheets[0]!.tileIds).toBe(shared.sheets[0]!.tileIds);
     expect(parse).not.toHaveBeenCalled();
   } finally { parse.mockRestore(); }
 });
 it("keeps format/version guards and workbook semantic checks", () => {
-  for (const workbook of [undefined, { format: "other", version: 1, data: shared }, { format: "doffi-workbook-chunks", version: 2, data: shared }]) expect(() => readWorkbookV3Styles({ ...tokens(), workbook } as unknown as ChunkStyleTokens)).toThrow();
-  for (const data of [{ ...shared, strings: ["invalid"] }, { ...shared, dateSystem: "other" }, { ...shared, sheets: [] }, { ...shared, sheets: [{ ...shared.sheets[0], rowCount: 1048577 }] }, { ...shared, sheets: [{ ...shared.sheets[0], tileIds: null }] }]) expect(() => readWorkbookV3Styles({ ...tokens(), workbook: { format: "doffi-workbook-chunks", version: 1, data } } as unknown as ChunkStyleTokens)).toThrow();
+  for (const workbook of [undefined, { format: "other", version: 1, data: shared }, { format: "doffi-workbook-chunks", version: 2, data: shared }]) expect(() => readWorkbookStyles({ ...tokens(), workbook } as unknown as ChunkStyleTokens)).toThrow();
+  for (const data of [{ ...shared, strings: ["invalid"] }, { ...shared, dateSystem: "other" }, { ...shared, sheets: [] }, { ...shared, sheets: [{ ...shared.sheets[0], rowCount: 1048577 }] }, { ...shared, sheets: [{ ...shared.sheets[0], tileIds: null }] }]) expect(() => readWorkbookStyles({ ...tokens(), workbook: { format: "doffi-workbook-chunks", version: 1, data } } as unknown as ChunkStyleTokens)).toThrow();
 });
 it("still rejects nonfinite, executable and unknown incoming style values at the store boundary", async () => {
   const store = new InMemoryWorkbookChunkStore();

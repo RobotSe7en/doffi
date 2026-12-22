@@ -4,8 +4,8 @@ import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, WordMetadataSchema } from "@doffi/core";
 import type { DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
 import type { LayoutNode, LayoutSource } from "../layout-source.js";
-import { composeWordV3ChunkFields } from "./field-eval.js";
-import { wordV3FieldsFromRecords } from "./field-records.js";
+import { composeWordChunkFields } from "./field-eval.js";
+import { wordFieldsFromRecords } from "./field-records.js";
 import { abortableWordRead } from "./cancel.js";
 import { decorate } from "../decorate.js";
 import { PreviewSource } from "../source-index.js";
@@ -463,7 +463,7 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
       fields.tables = tables;
     }
   }
-  if (metadata.word) fields.fields = wordV3FieldsFromRecords(metadata.word.fields, records);
+  if (metadata.word) fields.fields = wordFieldsFromRecords(metadata.word.fields, records);
   const availableStories = new Set([view, ...storyViews].flatMap(part => [...part.nodes.keys()]));
   const word = metadata.word ? { ...metadata.word, ...fields, stories: metadata.word.stories.filter(story => story.kind === "main" || availableStories.has(story.rootNodeId)),
     ...(metadata.word.nativeContent ? { nativeContent: { ...metadata.word.nativeContent, fragments: [...metadata.word.nativeContent.fragments, ...records.filter(r => r.field === "nativeFragments").map(r => r.value)] } } : {}),
@@ -577,7 +577,7 @@ export async function createWordChunkDom(document: Document, parent: HTMLElement
     const scoped = scopedWordDocument(document, owner, options.sharedThemeStyle, scope), limits = options.limits;
     const presentIds = new Set([...scope.querySelectorAll<HTMLElement>("[data-node-id]")].map(e => e.dataset.nodeId));
     const present = (items: readonly { readonly nodeId?: string | undefined }[] | undefined): boolean => Boolean(items?.some(item => item.nodeId && presentIds.has(item.nodeId)));
-    if (present(word?.fields) || scope.querySelector("[data-word-field]")) composeWordV3ChunkFields(scoped, scope, view, styles, descriptor, options.limits.maxNodes);
+    if (present(word?.fields) || scope.querySelector("[data-word-field]")) composeWordChunkFields(scoped, scope, view, styles, descriptor, options.limits.maxNodes);
     let probes = scopeFontProbes.get(owner); if (!probes) { probes = new FontProbeCache(); scopeFontProbes.set(owner, probes); }
     await options.checkpoint?.();
     // Request the current unit's effective faces. Unused theme definitions do

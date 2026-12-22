@@ -8,24 +8,24 @@ import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
-import { createWordV3EditorBrowser, measureWordV3Editor } from "./word-editor-benchmark.mjs";
+import { completeDocxFixture } from "../../fidelity/shared/docx-v3-complete-fixture.ts";
+import { createWordEditorBrowser, measureWordEditor } from "./word-editor-benchmark.mjs";
 import { wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 /** Explicit development-only source mirror. Normal final acceptance uses the
  * merged package graph; the mirror never changes controlled Core files. */
-export async function createWordV3AcceptanceBrowser() {
-  const harness = await createWordV3EditorBrowser(), mirror = process.env.DOFFI_WORD_V3_STAGED_CORE;
+export async function createWordAcceptanceBrowser() {
+  const harness = await createWordEditorBrowser(), mirror = process.env.DOFFI_WORD_STAGED_CORE;
   const directory = resolve(root, ".cache/phase2-4-core-" + process.pid + "-" + Math.random().toString(36).slice(2));
   try {
     await mkdir(directory, { recursive: true });
     const entry = resolve(directory, "entry.ts");
-    await writeFile(entry, `import * as core from "@doffi/core";import * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};import * as editor from ${JSON.stringify(resolve(root, "packages/editor/src/editors/word/index.ts"))};import * as office from "@doffi/office";Object.assign(window,{wordV3:{...window.wordV3,...core,...render},WordEditorController:editor,wordV3Office:office});`);
+    await writeFile(entry, `import * as core from "@doffi/core";import * as render from ${JSON.stringify(resolve(root, "packages/render/src/word/index.ts"))};import * as editor from ${JSON.stringify(resolve(root, "packages/editor/src/editors/word/index.ts"))};import * as office from "@doffi/office";Object.assign(window,{wordV3:{...window.wordV3,...core,...render},WordEditorController:editor,wordOffice:office});`);
     let instrumented = false;
-    await build({ configFile: false, logLevel: "error", resolve: { alias: { "@doffi/core/internal": resolve(root, "packages/core/src/internal.ts"), "@doffi/core": mirror ? resolve(mirror, "index.ts") : resolve(root, "packages/core/src/index.ts"), "@doffi/office": resolve(root, "packages/office/src/index.ts"), "@doffi/render": resolve(root, "packages/render/src/index.ts") } }, plugins: [{ name: "staged-word-digest", transform(code, id) { if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) { instrumented = true; return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordV3DigestCalls=(globalThis.__wordV3DigestCalls||0)+1;"); } return null; } }], build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WordV3Staged", fileName: () => "staged.js" } } });
+    await build({ configFile: false, logLevel: "error", resolve: { alias: { "@doffi/core/internal": resolve(root, "packages/core/src/internal.ts"), "@doffi/core": mirror ? resolve(mirror, "index.ts") : resolve(root, "packages/core/src/index.ts"), "@doffi/office": resolve(root, "packages/office/src/index.ts"), "@doffi/render": resolve(root, "packages/render/src/index.ts") } }, plugins: [{ name: "staged-word-digest", transform(code, id) { if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) { instrumented = true; return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordDigestCalls=(globalThis.__wordDigestCalls||0)+1;"); } return null; } }], build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "WordStaged", fileName: () => "staged.js" } } });
     if (!instrumented) throw new Error("The actual assetDigest implementation was not instrumented.");
     await harness.page.addScriptTag({ content: await readFile(resolve(directory, "dist/staged.js"), "utf8") });
-    const calibration = await harness.page.evaluate(() => { const before = window.__wordV3DigestCalls ?? 0; window.wordV3.createAssetDescriptor("assets/probe.json", "application/json", new Uint8Array([123, 125])); return window.__wordV3DigestCalls - before; });
+    const calibration = await harness.page.evaluate(() => { const before = window.__wordDigestCalls ?? 0; window.wordV3.createAssetDescriptor("assets/probe.json", "application/json", new Uint8Array([123, 125])); return window.__wordDigestCalls - before; });
     if (calibration !== 1) throw new Error("The actual assetDigest probe did not observe exactly one boundary hash.");
     return { ...harness, async close() { await harness.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await harness.close(); await rm(directory, { recursive: true, force: true }); throw error; }
@@ -34,14 +34,14 @@ async function imported(bytes, documentId) {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(bytes, store, { documentId, blocksPerChunk: 20, tableRowsPerChunk: 32 }); return store;
 }
-export async function measureWordV3Complete(harness, store, source, options = {}) {
-  await harness.page.evaluate(async data => { window.completeStore = await window.wordV3Store(data); }, await wordStoreData(store));
+export async function measureWordComplete(harness, store, source, options = {}) {
+  await harness.page.evaluate(async data => { window.completeStore = await window.wordStore(data); }, await wordStoreData(store));
   return harness.page.evaluate(async ({ source, requiresToc }) => {
     const { createWordKernelSession } = window.wordV3, errors = [];
-    window.__wordV3DigestCalls = 0;
+    window.__wordDigestCalls = 0;
     const start = performance.now(), session = createWordKernelSession({ actorId: "phase24-human", store: window.completeStore, clientOptions: { inlineFallback: true } });
     await session.open();
-    const editor = window.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: window.wordV3Fonts }, onError: error => errors.push(String(error?.stack ?? error)) });
+    const editor = window.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: window.wordFonts }, onError: error => errors.push(String(error?.stack ?? error)) });
     let peakDom = 0; const sample = () => { peakDom = Math.max(peakDom, editor.canvas.element.shadowRoot.querySelectorAll("*").length + 1); };
     const observer = new MutationObserver(sample); observer.observe(editor.canvas.element.shadowRoot, { childList: true, subtree: true });
     try {
@@ -75,7 +75,7 @@ export async function measureWordV3Complete(harness, store, source, options = {}
       const revisions = new Set(session.loadedChunkIds.flatMap(id => session.getChunk(id)?.records.filter(record => record.field === "revisions").map(record => record.value.revisionId ?? record.value.nodeId) ?? []));
       const beforeReview = performance.now(); await editor.commands.reviewRevisions("all", "accept"); await editor.idle(); const revisionsMs = performance.now() - beforeReview;
       const revisionCount = revisions.size, revisionRecordsAfter = session.loadedChunkIds.flatMap(id => session.getChunk(id)?.records.filter(record => record.field === "revisions") ?? []).length;
-      const physicalPages = editor.canvas.layout.pageCount(), digestCalls = window.__wordV3DigestCalls; sample();
+      const physicalPages = editor.canvas.layout.pageCount(), digestCalls = window.__wordDigestCalls; sample();
       const synthetic = source.startsWith("synthetic"), limits = { coldMs: 1500, tocMs: 1000, styleMs: 50, mergeMs: 50, revisionsMs: 300, peakDom: 8000 };
       const result = { source, coldMs, tocMs, tocApplicable: !!toc, styleMs, mergeMs, styleRestored, mergeTextRestored, revisionsMs, tocEntries: entries.length, revisionCount, revisionRecordsAfter, physicalPages, anchorsStable, threadVisible, resolved, peakDom, digestCalls, errors, limits };
       result.passed = coldMs < limits.coldMs && (tocMs === null ? !requiresToc : tocMs < limits.tocMs) && styleMs < limits.styleMs && mergeMs < limits.mergeMs && styleRestored && mergeTextRestored && revisionsMs < limits.revisionsMs && peakDom < limits.peakDom && digestCalls === 0 && anchorsStable && threadVisible && resolved && revisionRecordsAfter === 0 && !errors.length && (!synthetic || entries.length >= 662 && revisionCount >= 220 && physicalPages >= 1500 && physicalPages <= 2000);
@@ -85,7 +85,7 @@ export async function measureWordV3Complete(harness, store, source, options = {}
 }
 async function main() {
   const directory = resolve(root, ".cache/v3-phase2-4"); await mkdir(directory, { recursive: true });
-  const sources = [{ name: "synthetic-complex-1760-pages", store: await imported(completeDocxV3Fixture({ headings: 662, revisions: 220, tableRows: 180, pages: 1760, complexToc: true, images: true, preface: true }), "phase24-synthetic"), requiresToc: true, variant: "native complex begin/end TOC with nested PAGEREF caches" }];
+  const sources = [{ name: "synthetic-complex-1760-pages", store: await imported(completeDocxFixture({ headings: 662, revisions: 220, tableRows: 180, pages: 1760, complexToc: true, images: true, preface: true }), "phase24-synthetic"), requiresToc: true, variant: "native complex begin/end TOC with nested PAGEREF caches" }];
   const stress = process.env.DOFFI_STRESS_DOCX;
   if (stress && existsSync(stress)) {
     const originalBytes = new Uint8Array(await readFile(stress)), originalStore = await imported(originalBytes, "phase24-real");
@@ -102,16 +102,16 @@ async function main() {
   else if (process.env.DOFFI_STRESS_DOCX) throw new Error("Explicit DOFFI_STRESS_DOCX is unavailable: " + stress);
   const results = []; let browserVersion;
   for (const source of sources) {
-    const harness = await createWordV3AcceptanceBrowser();
+    const harness = await createWordAcceptanceBrowser();
     try {
       browserVersion = harness.browser.version();
-      const complete = await measureWordV3Complete(harness, source.store, source.name, { requiresToc: source.requiresToc });
-      const editor = await measureWordV3Editor(harness, source.store, source.name);
+      const complete = await measureWordComplete(harness, source.store, source.name, { requiresToc: source.requiresToc });
+      const editor = await measureWordEditor(harness, source.store, source.name);
       results.push({ source: source.name, variant: source.variant, ...(source.originalHeadingCount === undefined ? {} : { originalHeadingCount: source.originalHeadingCount }), complete, editor, passed: complete.passed && editor.passed });
     } catch (error) { results.push({ source: source.name, passed: false, error: String(error?.stack ?? error) }); }
     finally { await harness.close(); }
   }
-  const report = { measuredAt: new Date().toISOString(), runtime: process.version, cpu: cpus()[0]?.model, browserVersion, realOriginalMeasured: sources.length > 1, stagedCore: !!process.env.DOFFI_WORD_V3_STAGED_CORE,
+  const report = { measuredAt: new Date().toISOString(), runtime: process.version, cpu: cpus()[0]?.model, browserVersion, realOriginalMeasured: sources.length > 1, stagedCore: !!process.env.DOFFI_WORD_STAGED_CORE,
     compatibility: "Chromium only; no OS IME, exact Chrome109/Firefox115 or native Office runtime claim", results, passed: results.every(result => result.passed) };
   await writeFile(resolve(directory, "metrics.json"), JSON.stringify(report, null, 2) + "\n");
   if (process.env.DOFFI_UPDATE_ACCEPTANCE === "1") {

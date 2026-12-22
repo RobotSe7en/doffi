@@ -3,12 +3,12 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { readDocumentZip, writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importPptxToChunkedPackage } from "@doffi/office";
-import { createPresentationV3Browser, presentationV3Fixture } from "../shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser, presentationFixture } from "../shared/presentation-v3-harness.mjs";
 
-let browser: Awaited<ReturnType<typeof createPresentationV3Browser>>;
+let browser: Awaited<ReturnType<typeof createPresentationBrowser>>;
 const strFromU8 = (bytes: Uint8Array): string => new TextDecoder().decode(bytes);
 const strToU8 = (text: string): Uint8Array => new TextEncoder().encode(text);
-beforeAll(async () => { browser = await createPresentationV3Browser(); });
+beforeAll(async () => { browser = await createPresentationBrowser(); });
 afterAll(async () => { await browser?.close(); });
 async function fixture(name: string, change: (parts: Record<string, Uint8Array>) => void, mode: "compatible" | "strict" = "strict"): Promise<void> {
   const parts = Object.fromEntries(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url)))));
@@ -47,7 +47,7 @@ it("uses the deck's text-box level, native insets and literal run spacing throug
       const before = read(e.stage.slide);
       e.setMode("edit"); await e.idle(); await e.beginTextEdit(id);
       const editing = read(e.stage.slide); await e.finishTextEdit();
-      const print = await presentationV3.renderPresentationV3Print(s), printed = read(print.pages[0]);
+      const print = await presentationV3.renderPresentationPrint(s), printed = read(print.pages[0]);
       print.dispose();
       return { before, editing, printed, errors, mutated: s.canUndo };
     })()`);
@@ -74,7 +74,7 @@ it("MAC-PPT-STRUT keeps 10pt runs below inherited 36pt paragraph struts in previ
       const preview=measure(),sameView=view===s.getSlide(view.chunkId)&&!s.canUndo;
       e.setMode('edit');await e.idle();await e.beginTextEdit(id);const editing=measure();await e.finishTextEdit();
       await s.insertText(target,0,'New ');await e.idle();const edited=s.getSlide(view.chunkId).nodes.get(id).text;await s.undo();await e.idle();
-      const undone=s.getSlide(view.chunkId).nodes.get(id).text,printed=await presentationV3.renderPresentationV3Print(s),print=[...printed.pages[0].querySelectorAll('[data-presentation-text-object="'+id+'"] p')].map(p=>({size:parseFloat(getComputedStyle(p).fontSize),text:p.textContent}));printed.dispose();
+      const undone=s.getSlide(view.chunkId).nodes.get(id).text,printed=await presentationV3.renderPresentationPrint(s),print=[...printed.pages[0].querySelectorAll('[data-presentation-text-object="'+id+'"] p')].map(p=>({size:parseFloat(getComputedStyle(p).fontSize),text:p.textContent}));printed.dispose();
       return{preview,editing,sameView,edited,undone,before,print,errors};
     })()`);
     expect(result.sameView).toBe(true);
@@ -94,7 +94,7 @@ it.each([0, 7])("MAC-PPT-FIELD displays firstSlideNum=%i in preview, editing and
   try {
     const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
       const view=s.getSlide(s.loadedChunkIds[0]),field=()=>e.stage.slide.querySelector('[data-office-field="slidenum"]')?.textContent,preview=field();e.setMode('edit');await e.idle();const edit=field(),unchanged=view===s.getSlide(view.chunkId)&&!s.canUndo;
-      const printed=await presentationV3.renderPresentationV3Print(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]')?.textContent;printed.dispose();
+      const printed=await presentationV3.renderPresentationPrint(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]')?.textContent;printed.dispose();
       const object=view.objects.find(o=>o.kind==='text'),before=view.nodes.get(object.nodeId).text;await e.beginTextEdit(object.nodeId);const surface=e.stage.objectElement(object.nodeId).querySelector('[contenteditable=true]'),last=[...surface.querySelectorAll('p')].at(-1),input=document.createTextNode('邻文');last.append(input);const caret=document.createRange();caret.setStart(input,input.length);caret.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(caret);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'邻文'}));await e.idle();const typed=s.getSlide(view.chunkId).nodes.get(object.nodeId).text;await s.undo();await e.idle();await e.finishTextEdit();
       return{preview,edit,print,unchanged,cached:[...s.getSlide(view.chunkId).nodes.values()].find(n=>n.attributes['data-office-field']==='slidenum')?.text,typedCorrect:typed===before+'邻文',undoCorrect:s.getSlide(view.chunkId).nodes.get(object.nodeId).text===before&&!s.canUndo,errors};
     })()`);
@@ -393,7 +393,7 @@ const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
  document.body.append(reference);
  const end=getComputedStyle(reference).justifyContent;reference.remove();
  const read=root=>{const obj=root.querySelector('[data-office-kind="text"]'),p=obj.querySelector('.presentation-v3-text p'),ss=getComputedStyle(p.querySelector('span')),ps=getComputedStyle(p);return {svg:obj.querySelector("svg>path")?.getAttribute("d"),size:ss.fontSize,leading:ss.lineHeight,marginTop:ps.marginTop,marginBottom:ps.marginBottom,rule:ps.getPropertyValue("--office-line-spacing-rule"),anchor:p.parentElement.style.justifyContent,aligned:getComputedStyle(p.parentElement).justifyContent===end}};
- const before=read(e.stage.slide),print=await presentationV3.renderPresentationV3Print(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
+ const before=read(e.stage.slide),print=await presentationV3.renderPresentationPrint(s),printed=read(print.pages[0]);print.dispose();await e.dispose();
  await s.dispose();return {errors,before,printed};
 
   })()`);
@@ -436,7 +436,7 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
  const before=read(e.stage.slide),diagnostics=e.stage.fonts.map(f=>[f.requestedFamily,f.selectedFamily]);
  const id=Array.from(e.stage.slide.querySelectorAll('.presentation-v3-text')).at(-1).parentElement.dataset.nodeId;
  await e.beginTextEdit(id);const surface=e.stage.objectElement(id).querySelector('[contenteditable=true]'),p=surface.querySelector('p'),input=document.createTextNode("输入");p.append(input);const range=document.createRange();range.setStart(input,input.length);range.collapse(true);const selection=e.stage.root.getSelection?.()??document.getSelection();selection.removeAllRanges();selection.addRange(range);surface.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:'输入'}));await e.idle();const editing=read(e.stage.slide);await e.finishTextEdit();await s.undo();await e.idle();
- const print=await presentationV3.renderPresentationV3Print(s,{fonts});results.push({layout,before,diagnostics,editing,print:read(print.pages[0])});print.dispose();await e.dispose();
+ const print=await presentationV3.renderPresentationPrint(s,{fonts});results.push({layout,before,diagnostics,editing,print:read(print.pages[0])});print.dispose();await e.dispose();
  }
  await s.dispose();return {errors,results};
 
@@ -460,7 +460,7 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
 });
 
 it.each([false, true])("tracks real fullscreen and restores slide 2 on exit (shadow=%s)", async shadow => {
-  const { store } = await presentationV3Fixture(3);
+  const { store } = await presentationFixture(3);
   await browser.install(store);
   await browser.page.evaluate(`(async shadow => {
  const outer=document.getElementById('host');
@@ -513,7 +513,7 @@ it("uses native slide 2 chart title, legend and value-axis font sizes in preview
         return { title: title?.textContent, titleHeight: title?.getBoundingClientRect().height,
           values: labels.map(n => [n.textContent, n.getAttribute("font-size")]), errors };
       };
-      const print = await presentationV3.renderPresentationV3Print(s);
+      const print = await presentationV3.renderPresentationPrint(s);
       try { return [read(e.stage.slide), read(print.pages[1])]; } finally { print.dispose(); }
     })()`);
     for (const state of states) {
@@ -621,7 +621,7 @@ it("paints solid fills through merged rows and respects transparent overrides of
       const canvas = document.createElement("canvas");
       canvas.width = scene.width;
       canvas.height = scene.height;
-      w.presentationV3.paintPresentationV3Thumbnail(canvas, scene);
+      w.presentationV3.paintPresentationThumbnail(canvas, scene);
       const table = scene.objects.find((o: any) => o.definition.kind === "table").geometry;
       const pixel = (col: number, row: number) => Array.from(canvas.getContext("2d")!.getImageData(
         table.x + (col + .8) * table.width / 3, table.y + (row + .8) * table.height / 3, 1, 1,
@@ -671,7 +671,7 @@ it("isolates theme columns from slide paint and sizes axis gutters from the labe
             key: svg.querySelector('[data-sdk-chart-legend-entry] rect').getAttribute('fill'), grid: grid.getAttribute('stroke'),
             gap: Number(grid.getAttribute('x1')) - Number(svg.querySelector('[data-sdk-chart-label="value-axis"]').getAttribute('x'))};
         };
-        const print = await presentationV3.renderPresentationV3Print(s);
+        const print = await presentationV3.renderPresentationPrint(s);
         try {return [read(e.stage.slide),read(print.pages[0])]} finally {print.dispose()}
       })()`);
       for (const state of states) {
@@ -711,7 +711,7 @@ it("applies the accent table header separator while retaining authored border wi
         const start = (title.firstElementChild.getBoundingClientRect().left - table.parentElement.getBoundingClientRect().left) / scale;
         return {start, shifts, expected: [-half(title, "borderBottomWidth"), -half(title, "borderBottomWidth"), -half(last, "borderBottomWidth")]};
       };
-      const print = await presentationV3.renderPresentationV3Print(s);
+      const print = await presentationV3.renderPresentationPrint(s);
       try { return [read(e.stage.slide), read(print.pages[0])] } finally { print.dispose() }
     })()`) as { start: number; shifts: number[]; expected: number[] }[];
     for (const state of positions) {
@@ -735,11 +735,11 @@ it("uses the slide theme for automatic thumbnail chart colors and honors explici
         const canvas = document.createElement("canvas");
         canvas.width = scene.width;
         canvas.height = scene.height;
-        w.presentationV3.paintPresentationV3Thumbnail(canvas, scene);
+        w.presentationV3.paintPresentationThumbnail(canvas, scene);
         const chart = scene.charts.find((c: any) => c.kind === "column");
         const data = scene.dataSets.find((d: any) => d.dataSetId === chart.dataSetId);
         const box = scene.objects.find((o: any) => o.definition.chartId === chart.chartId).geometry;
-        const bar = w.presentationV3.planPresentationV3ChartThumbnail(chart, data, box.width, box.height).bars[0];
+        const bar = w.presentationV3.planPresentationChartThumbnail(chart, data, box.width, box.height).bars[0];
         const pixel = canvas.getContext("2d")!.getImageData(box.x + bar.x + bar.width / 2, box.y + bar.y + bar.height / 2, 1, 1);
         return [Array.from(pixel.data), w.e.stage.slide.querySelector('[data-sdk-chart="column"] [data-sdk-chart-point]').getAttribute("fill")];
       });

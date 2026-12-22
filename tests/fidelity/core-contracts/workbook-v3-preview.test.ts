@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "../../../packages/core/src/workbook/columnar/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookPreview } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import { DEFAULT_CHART_READ_LIMITS } from "../../../packages/core/src/workbook/chart-source.js";
 import type { WorkbookChartReadResponse } from "../../../packages/core/src/workbook/chart-source.js";
@@ -86,7 +86,7 @@ it.each(["row", "column"] as const)("preserves independent move/size flags and n
   const annotation: Annotation = { annotationId: "note", documentId: "preview", baseRevision: 0, status: "open", instruction: "note", anchor: { kind: "cells", sheetId: "s1", ranges: [{ from: { row: 2, column: 2 }, to: { row: 2, column: 2 } }] } };
   const box = { anchor: objects[0]!.anchor, visible: true, printable: true, locked: false, lockText: false, defaultSize: false, disabled: false, autoFill: false, autoLine: false, autoScale: false, justifyLastLine: false };
   const { session, store } = await fixture(false, true, { native: { objects, comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
-  const project = (s: WorkbookKernelSession) => projectWorkbookV3Preview(s.getStyles().workbook, "preview", s.previewRevision, "");
+  const project = (s: WorkbookKernelSession) => projectWorkbookPreview(s.getStyles().workbook, "preview", s.previewRevision, "");
   const rects = async (s: WorkbookKernelSession) => Promise.all(project(s).metadata.workbook.objects!.map(async object => {
     if (object.anchor.kind !== "two-cell") throw new Error("Missing two-cell anchor");
     const [from, to] = await s.queryDrawingPositions("s1", [object.anchor.from, object.anchor.to]);
@@ -117,7 +117,7 @@ it.each(["insert", "delete"] as const)("keeps drawing source anchors unchanged a
     metadata: { defaultColumnWidth: 8.43, autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
     populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
   });
-  const anchors = (s: WorkbookKernelSession) => projectWorkbookV3Preview(s.getStyles().workbook, "preview", s.previewRevision, "").metadata.workbook.objects!.map(object => object.anchor);
+  const anchors = (s: WorkbookKernelSession) => projectWorkbookPreview(s.getStyles().workbook, "preview", s.previewRevision, "").metadata.workbook.objects!.map(object => object.anchor);
   try {
     const before = anchors(session);
     await session.filterRows("s1", 0, { operator: "gt", value: 20 });
@@ -195,7 +195,7 @@ it.each(["visible", "hidden", "default-hidden"] as const)("uses live row/column 
     await session.redo(); await session.redo(); await check(session, !hidden, !hidden);
     expect(JSON.stringify(session.getStyles().workbook.sheets[0]!.metadata)).toBe(native);
     await session.flush();
-    const projected = projectWorkbookV3Preview(session.getStyles().workbook, "preview", session.previewRevision, "").metadata.workbook.sheets[0]!;
+    const projected = projectWorkbookPreview(session.getStyles().workbook, "preview", session.previewRevision, "").metadata.workbook.sheets[0]!;
     expect(WorkbookSheetSchema.safeParse(projected).success).toBe(true);
     if (hidden) { expect(projected.rowDimensions.map(run => [run.from, run.to])).toEqual([[299, 299], [300, 300], [301, 301]]); expect(projected.columnDimensions.map(run => [run.from, run.to])).toEqual([[0, 0], [1, 1], [2, 2]]); }
     const reopened = createWorkbookKernelSession({ store, actorId: "visibility-reopen", clientOptions: { inlineFallback: true } }); await reopened.open();

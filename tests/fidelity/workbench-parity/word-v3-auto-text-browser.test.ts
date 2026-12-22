@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
 import { macosWordDocx, wordParagraph, wordRun } from "../macos-1to1/word-showcase-fixture.js";
-import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-v3-harness.js";
 
-let h: Awaited<ReturnType<typeof createWorkbenchV3Browser>>;
+let h: Awaited<ReturnType<typeof createWorkbenchBrowser>>;
 const key = "doffi.word.autoText.v3";
 beforeAll(async () => {
   const prefix = workbenchRepository;
-  h = await createWorkbenchV3Browser({ plugins: [{ name: "macos-auto-text-current-sdk", enforce: "pre", resolveId(id) {
+  h = await createWorkbenchBrowser({ plugins: [{ name: "macos-auto-text-current-sdk", enforce: "pre", resolveId(id) {
     if (id === "@doffi/editor") return prefix + "/packages/editor/src/index.ts";
     if (id === "@doffi/editor/react") return "\0macos-auto-text-react";
     if (id === "@doffi/office") return prefix + "/packages/office/src/index.ts";
@@ -16,7 +16,7 @@ beforeAll(async () => {
     if (id === "\0macos-auto-text-react") return `import{createElement}from"react";import{WordWorkbench as Current}from${JSON.stringify(prefix + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};export function WordWorkbench(props){return createElement(Current,{...props,onError:error=>{(window.autoTextErrors??=[]).push(error?.stack??String(error));props.onError?.(error);},onWorkbenchChange:value=>{if(value&&value!==window.autoTextWorkbench)window.autoTextMounts=(window.autoTextMounts??0)+1;window.autoTextWorkbench=value;props.onWorkbenchChange?.(value);}});}`;
     if (id === "\0macos-auto-text-fonts") return 'export const wordWebFonts=[{family:"Doffi Sans SC",aliases:["Noto Sans CJK SC","等线","DengXian","Microsoft YaHei","微软雅黑","Segoe UI"],fallbackOnly:true,load:()=>fetch("/fonts/sans-regular.woff2").then(r=>r.arrayBuffer())}];';
     return undefined;
-  } }], entry: `import{createElement}from"react";import{createRoot}from"react-dom/client";import{WordV3Playground}from${JSON.stringify(prefix + "/apps/playground/src/WordV3Playground.tsx")};import{createWordKernelSession,InMemoryChunkStore,wordNativeText,wordNodeHtml}from"@doffi/core";import{exportChunkedPackageToDocx,importDocxToChunkedPackage}from${JSON.stringify(prefix + "/packages/office/src/docx-chunk-codec.ts")};Object.assign(window,{autoTextNative:{createWordKernelSession,InMemoryChunkStore,wordNativeText,wordNodeHtml,exportChunkedPackageToDocx,importDocxToChunkedPackage}});window.start=()=>{window.appRoot=createRoot(document.getElementById("host"));window.appRoot.render(createElement(WordV3Playground,{onBack(){}}));};` });
+  } }], entry: `import{createElement}from"react";import{createRoot}from"react-dom/client";import{WordPlayground}from${JSON.stringify(prefix + "/apps/playground/src/WordPlayground.tsx")};import{createWordKernelSession,InMemoryChunkStore,wordNativeText,wordNodeHtml}from"@doffi/core";import{exportChunkedPackageToDocx,importDocxToChunkedPackage}from${JSON.stringify(prefix + "/packages/office/src/docx-chunk-codec.ts")};Object.assign(window,{autoTextNative:{createWordKernelSession,InMemoryChunkStore,wordNativeText,wordNodeHtml,exportChunkedPackageToDocx,importDocxToChunkedPackage}});window.start=()=>{window.appRoot=createRoot(document.getElementById("host"));window.appRoot.render(createElement(WordPlayground,{onBack(){}}));};` });
 }, 120000);
 afterAll(async () => { await h?.close(); });
 async function ready(): Promise<void> {

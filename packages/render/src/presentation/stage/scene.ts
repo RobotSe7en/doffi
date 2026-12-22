@@ -2,21 +2,21 @@ import { presentationSlideSurface } from "@doffi/core";
 import { DocumentError, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS, readPresentationGeometry, matchPresentationPlaceholder } from "@doffi/core";
 import type { DeepReadonly, PresentationCasReference, PresentationGeometry, PresentationMetadata, PresentationObject, PresentationStyles, PresentationSourceNode, SlideChunkView, SlideNodeView, SourceStyleNode } from "@doffi/core";
 
-export interface PresentationV3SceneObject {
+export interface PresentationSceneObject {
   readonly definition: DeepReadonly<PresentationObject>;
   readonly inheritedShape?: Extract<DeepReadonly<PresentationObject>, { kind: "geometry" }>;
   readonly node: SlideNodeView;
   readonly geometry: PresentationGeometry;
   readonly source: SourceStyleNode;
   readonly inherited: boolean;
-  readonly children: readonly PresentationV3SceneObject[];
+  readonly children: readonly PresentationSceneObject[];
 }
-export interface PresentationV3Scene {
+export interface PresentationScene {
   readonly view: SlideChunkView;
   readonly width: number;
   readonly height: number;
   readonly slideNumber?: number;
-  readonly objects: readonly PresentationV3SceneObject[];
+  readonly objects: readonly PresentationSceneObject[];
   readonly source: SourceStyleNode;
   readonly background?: PresentationCasReference;
   readonly resolver: SourceStyleResolver;
@@ -24,8 +24,8 @@ export interface PresentationV3Scene {
   readonly charts: DeepReadonly<PresentationMetadata>["charts"];
   readonly dataSets: DeepReadonly<PresentationMetadata>["dataSets"];
 }
-export function presentationV3Geometry(node: SlideNodeView): PresentationGeometry | undefined { return readPresentationGeometry(node.attributes); }
-export function presentationV3Text(node: SlideNodeView): string { return node.text ?? node.children.map(presentationV3Text).join(""); }
+export function presentationGeometry(node: SlideNodeView): PresentationGeometry | undefined { return readPresentationGeometry(node.attributes); }
+export function presentationText(node: SlideNodeView): string { return node.text ?? node.children.map(presentationText).join(""); }
 function slideStyles(css: string): SourceStyleResolver {
   // An unspecified face must not report the shared resolver's Noto default
   // as a missing document font on hosts that use another system font.
@@ -33,7 +33,7 @@ function slideStyles(css: string): SourceStyleResolver {
 }
 /** A small view model built only from one slide plus immutable shared definitions.
  * It never assembles a document package or creates an alternative editing model. */
-export class PresentationV3SceneBuilder {
+export class PresentationSceneBuilder {
   private readonly templates = new Map<string, SlideNodeView>();
   private readonly templateSources = new Map<string, SourceStyleNode>();
   resolver: SourceStyleResolver;
@@ -56,7 +56,7 @@ export class PresentationV3SceneBuilder {
     };
     visit(styles.presentation.shell, null, undefined);
   }
-  build(view: SlideChunkView, styles: PresentationStyles = this.currentStyles): PresentationV3Scene {
+  build(view: SlideChunkView, styles: PresentationStyles = this.currentStyles): PresentationScene {
     if (styles !== this.currentStyles) {
       if (styles.themeCss !== this.currentStyles.themeCss) this.resolver = slideStyles(styles.themeCss);
       if (styles.presentation.shell !== this.currentStyles.presentation.shell) this.rebuildTemplates(styles);
@@ -74,7 +74,7 @@ export class PresentationV3SceneBuilder {
     sources.set(slideNode.nodeId, rootSource);
     const surface = (node: SlideNodeView) => node.children.filter(n => objects.has(n.nodeId));
     const prototype = (parent: SlideNodeView, definition: DeepReadonly<PresentationObject>, kind: "master" | "layout") => definition.placeholder ? matchPresentationPlaceholder(surface(parent), definition.placeholder, candidate => objects.get(candidate.nodeId)?.placeholder, kind) : undefined;
-    const build = (node: SlideNodeView, inherited: boolean, parentSource: SourceStyleNode, chain: readonly SlideNodeView[] = []): PresentationV3SceneObject => {
+    const build = (node: SlideNodeView, inherited: boolean, parentSource: SourceStyleNode, chain: readonly SlideNodeView[] = []): PresentationSceneObject => {
       let definition = objects.get(node.nodeId);
       if (!definition) throw new DocumentError("InvalidDocument", "The slide object is missing its typed definition.");
       if (definition.kind === "text" || definition.kind === "geometry") {
@@ -85,7 +85,7 @@ export class PresentationV3SceneBuilder {
       for (const proto of chain) current = { tag: proto.tagName, attrs: proto.attributes, parent: current };
       const source: SourceStyleNode = { tag: node.tagName, attrs: node.attributes, parent: current };
       sources.set(node.nodeId, source);
-      const candidates = [...chain, node].map(presentationV3Geometry), geometry = [...candidates].reverse().find((g): g is PresentationGeometry => !!g);
+      const candidates = [...chain, node].map(presentationGeometry), geometry = [...candidates].reverse().find((g): g is PresentationGeometry => !!g);
       if (!geometry) throw new DocumentError("InvalidDocument", "The slide object has no resolved geometry.");
       const addSources = (child: SlideNodeView, parent: SourceStyleNode): void => {
         if (child.tagName === "#text") return;
@@ -112,7 +112,7 @@ export class PresentationV3SceneBuilder {
       } : definition;
       return { definition: effective, node, source, geometry, inherited, children, ...(inheritedShape?.kind === "geometry" ? { inheritedShape } : {}) };
     };
-    const inherited: PresentationV3SceneObject[] = [];
+    const inherited: PresentationSceneObject[] = [];
     if (view.descriptor.slide.showMasterShapes !== false) {
       const prototypes = [...(layout.showMasterShapes === false ? [] : surface(masterNode)), ...surface(layoutNode)];
       for (const node of prototypes) {

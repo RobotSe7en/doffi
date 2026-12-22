@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 
 async function reviewSource(revisions: number, blocksPerChunk: number) {
   const documentId = "revision-window";
@@ -15,7 +15,7 @@ async function reviewSource(revisions: number, blocksPerChunk: number) {
     versionVector: {},
   });
   await importDocxToChunkedPackage(
-    completeDocxV3Fixture({ headings: 10, pages: 200, revisions, tableRows: 2 }),
+    completeDocxFixture({ headings: 10, pages: 200, revisions, tableRows: 2 }),
     store,
     { documentId, blocksPerChunk },
   );

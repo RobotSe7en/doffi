@@ -1,18 +1,18 @@
 import { expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { createWordV3AcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { createWordAcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 
 it("retains every awaited refresh measurement as a native TOC changes the visible chunk window", async () => {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "refresh-retention", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 100, revisions: 30, tableRows: 2, complexToc: true, tocRows: 100, pages: 120, preface: true }), store, { documentId: "refresh-retention", blocksPerChunk: 20 });
-  const harness = await createWordV3AcceptanceBrowser();
+  await importDocxToChunkedPackage(completeDocxFixture({ headings: 100, revisions: 30, tableRows: 2, complexToc: true, tocRows: 100, pages: 120, preface: true }), store, { documentId: "refresh-retention", blocksPerChunk: 20 });
+  const harness = await createWordAcceptanceBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "refresh-retention", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "refresh-retention", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) });
       const canvas = editor.canvas, pool = canvas.measurePool, cancelled: { step: string; id: string; duringRetention: boolean; awaited: boolean }[] = [];
       let step = "first frame", duringRetention = false, failure: string | undefined, entries = 0, revisionsAfter = -1, anchorStable = false;
       const cancel = pool.cancel.bind(pool), retain = pool.retainWindow.bind(pool);

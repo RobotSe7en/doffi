@@ -4,13 +4,13 @@ import type { RefObject } from "react";
 import { mountPresentationEditor } from "../../editors/presentation/index.js";
 import type {
   PresentationEditorController,
-  PresentationV3EditorState,
+  PresentationEditorState,
 } from "../../editors/presentation/index.js";
-import { presentationV3TableCells } from "../../editors/presentation/state.js";
-import type { PresentationV3TableCellRef } from "../../editors/presentation/state.js";
+import { presentationTableCells } from "../../editors/presentation/state.js";
+import type { PresentationTableCellRef } from "../../editors/presentation/state.js";
 import type {
   PresentationWorkbenchProps,
-  PresentationV3WorkbenchInstance,
+  PresentationWorkbenchInstance,
   WorkbenchHostActions,
   WorkbenchMode,
 } from "../contracts.js";
@@ -31,9 +31,9 @@ export interface PresentationWorkbenchSettings {
 }
 export interface PresentationRuntime {
   readonly editor: PresentationEditorController;
-  readonly instance: PresentationV3WorkbenchInstance;
+  readonly instance: PresentationWorkbenchInstance;
   readonly registry: WorkbenchCommandRegistry;
-  readonly state: PresentationV3EditorState | undefined;
+  readonly state: PresentationEditorState | undefined;
   readonly disposed: boolean;
   readonly settings: PresentationWorkbenchSettings;
   readonly props: PresentationWorkbenchProps;
@@ -73,7 +73,7 @@ export function createPresentationRuntime(
   const changed = (): void => notify(++version);
   let editor: PresentationEditorController | undefined,
     panels: PresentationPanelHandle | undefined,
-    state: PresentationV3EditorState | undefined,
+    state: PresentationEditorState | undefined,
     disposed = false,
     readyState = false,
     immediatePrinting = false,
@@ -112,16 +112,16 @@ export function createPresentationRuntime(
   const activeChart = (): boolean =>
     state?.selectedObjects.length === 1 &&
     state.selectedObjects[0]?.type === "chart";
-  const tableCells = (): readonly PresentationV3TableCellRef[] => {
+  const tableCells = (): readonly PresentationTableCellRef[] => {
     const chunkId = editor?.stage.activeChunkId,
       view = chunkId ? session.getSlide(chunkId) : undefined,
       id =
         state?.activeTableCell?.tableNodeId ??
         state?.selectedObjects.find((object) => object.type === "table")
           ?.nodeId;
-    return view && id ? presentationV3TableCells(view, id) : [];
+    return view && id ? presentationTableCells(view, id) : [];
   };
-  const cell = (): PresentationV3TableCellRef | undefined =>
+  const cell = (): PresentationTableCellRef | undefined =>
     state?.activeTableCell ?? tableCells()[0];
   const command = (
     id: string,
@@ -892,7 +892,7 @@ export function createPresentationRuntime(
       return current().formatSelection(value);
     });
   };
-  const refresh = (next?: PresentationV3EditorState): void => {
+  const refresh = (next?: PresentationEditorState): void => {
     if (disposed || !editor || syncing) return;
     syncing = true;
     try {
@@ -1094,7 +1094,7 @@ export function createPresentationRuntime(
       await project();
     }
   });
-  const instance: PresentationV3WorkbenchInstance = {
+  const instance: PresentationWorkbenchInstance = {
     element: root,
     editor,
     ready,

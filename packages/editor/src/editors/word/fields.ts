@@ -1,6 +1,6 @@
 import { DocumentError, planWordFieldRefresh, tocOptions } from "@doffi/core";
 import type { WordChunkView, WordDirectoryLine, WordKernelSession, WordNodeView, WordSourceElement, WordSourceNode, WordStyles } from "@doffi/core";
-import { OffscreenMeasurePool, WordLayoutIndex, wordV3NodePage, wordV3PageLabel, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "@doffi/render";
+import { OffscreenMeasurePool, WordLayoutIndex, wordNodePage, wordPageLabel, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "@doffi/render";
 import type { VirtualizedWordCanvas, WordDomData } from "@doffi/render";
 import { createWordTocResult, planWordTocRefresh } from "@doffi/core";
 import type { WordTocEntry, WordTocField, WordTocPlan } from "@doffi/core";
@@ -29,7 +29,7 @@ export function projectWordTocCandidate(view: WordChunkView, fieldNodeId: string
 }
 /** Refresh derives the final page cache in an isolated layout candidate, then
  * commits exactly one session transaction and one undo step. */
-export class WordV3Fields {
+export class WordFields {
   constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, private readonly run: <T>(work: () => Promise<T>) => Promise<T>) {}
   /** Explicit full-document command. The candidate owns its layout and never
    * changes source until directory text and page labels have converged. */
@@ -63,7 +63,7 @@ export class WordV3Fields {
     };
     const entries = (layout: WordLayoutIndex, pool: OffscreenMeasurePool): WordDirectoryLine[] => {
       const fields = [...definitions.values()].sort((a, b) => (locations.get(a.nodeId)?.order ?? Infinity) - (locations.get(b.nodeId)?.order ?? Infinity));
-      const page = (id: string): { pageNumber: number; pageLabel: string } => { const target = locations.get(id), index = target ? wordV3NodePage(layout, target.chunkId, target.node.nodeId, target.blockId) : 0; return { pageNumber: index + 1, pageLabel: wordV3PageLabel(this.session, layout, index) }; };
+      const page = (id: string): { pageNumber: number; pageLabel: string } => { const target = locations.get(id), index = target ? wordNodePage(layout, target.chunkId, target.node.nodeId, target.blockId) : 0; return { pageNumber: index + 1, pageLabel: wordPageLabel(this.session, layout, index) }; };
       if (caption) {
         const seen = new Set<string>(), lines: WordDirectoryLine[] = [];
         for (const value of fields) {
@@ -104,7 +104,7 @@ export class WordV3Fields {
     const display=tocOptions(field.instruction);
     const headings = this.session.readOutline().filter(entry => entry.level >= firstLevel && entry.level <= lastLevel);
     const entries = (layout: WordLayoutIndex): WordTocEntry[] => headings.map(entry => ({ targetNodeId: entry.nodeId, text: entry.title, level: entry.level,
-      leader:display.leader, pageLabel: display.showPageNumbers ? wordV3PageLabel(this.session, layout, wordV3NodePage(layout, entry.chunkId, entry.nodeId)) : "" }));
+      leader:display.leader, pageLabel: display.showPageNumbers ? wordPageLabel(this.session, layout, wordNodePage(layout, entry.chunkId, entry.nodeId)) : "" }));
     let proposed = entries(this.canvas.layout), plan = planWordTocRefresh(views, field, proposed);
     return this.runIsolatedRefresh({ styles, views, proposed, plan,
       entries: layout => entries(layout), createPlan: lines => planWordTocRefresh(views, field, lines),

@@ -7,7 +7,7 @@ import { StringInternPool, StyleTable } from "./string-pool.js";
 import { BitSet } from "./bitset.js";
 import { FenwickTree, excelColumnWidthPixels } from "./fenwick.js";
 import { AxisDimensions } from "../axis-dimensions.js";
-import { workbookV3SheetMetadata } from "./structure.js";
+import { workbookSheetMetadata } from "./structure.js";
 export class ColumnarWorkbookStore {
     readonly tiles = new Map<string, ColumnarTile>();
     readonly strings: StringInternPool;
@@ -263,9 +263,9 @@ export class ColumnarWorkbookStore {
         if (!Array.isArray(coordinates) || coordinates.length > 10000) throw new Error("Drawing markers exceed their coordinate budget.");
         for (const at of coordinates) checkWorkbookCoordinate(at.row, at.column);
         const rows = this.rowHeights.get(sheetId)!, cols = this.columnWidths.get(sheetId)!;
-        let metadata: ReturnType<typeof workbookV3SheetMetadata> | undefined, tailRows: AxisDimensions | undefined, tailCols: AxisDimensions | undefined;
+        let metadata: ReturnType<typeof workbookSheetMetadata> | undefined, tailRows: AxisDimensions | undefined, tailCols: AxisDimensions | undefined;
         const tail = (axis: "row" | "column"): AxisDimensions => {
-            metadata ??= workbookV3SheetMetadata(sheet);
+            metadata ??= workbookSheetMetadata(sheet);
             if (axis === "row") return tailRows ??= new AxisDimensions(1048576, metadata.defaultRowsHidden ? 0 : this.defaultRowHeight(sheet), metadata.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? metadata!.defaultRowsHidden) ? 0 : run.heightPt === undefined ? this.defaultRowHeight(sheet) : run.heightPt / .75 })));
             const width = sheet.defaultColumnWidth ?? excelColumnWidthPixels(metadata.defaultColumnWidth, this.maximumDigitWidthPx, metadata.defaultColumnWidthUnit);
             return tailCols ??= new AxisDimensions(16384, width, metadata.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? width : excelColumnWidthPixels(run.width, this.maximumDigitWidthPx) })));

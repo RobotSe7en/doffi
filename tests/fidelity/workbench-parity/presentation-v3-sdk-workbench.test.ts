@@ -1,14 +1,14 @@
 import { checkMacOfficeChrome } from "../macos-1to1/workbench-chrome.js";
-import { presentationV3ReadTextFormat } from "../../../packages/editor/src/editors/presentation/state.js";
+import { presentationReadTextFormat } from "../../../packages/editor/src/editors/presentation/state.js";
 import { readFile } from "node:fs/promises";
 import { readDocumentZip, writeDocumentZip } from "../../../packages/office/src/document-zip.js";
 import { afterAll, beforeAll, beforeEach, expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "../shared/workbench-v3-harness.js";
 declare global { interface Window { setReactControlValue(element:HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement,value:string):void; flushReact(work:()=>void):void; } }
 let harness: WorkbenchBrowser;
 beforeAll(async () => {
-  harness = await createWorkbenchV3Browser({ entry: `
+  harness = await createWorkbenchBrowser({ entry: `
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { PresentationWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
 ${reactWorkbenchTestHelpers}
@@ -341,7 +341,7 @@ it("reads retained point/pixel string font-size marks as exact numeric format st
   const api = { ...await import("@doffi/core"), ...await import("@doffi/core/internal") }, plan = api.createPresentationChunkPlan(api.openDocument(api.createPresentationSource({ documentId: "string-format-state" }), { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
   const session = api.createPresentationKernelSession({ actorId: "string-state", store, clientOptions: { inlineFallback: true } }); await session.open();
   try { const chunkId = session.loadedChunkIds[0]!, nodeId = await session.insertTextBox(chunkId, "AB", { x: 0, y: 0, width: 100, height: 40 }), view = session.getSlide(chunkId)!, leaf = [...view.nodes.values()].find(node => node.tagName === "#text" && node.text === "AB")!;
-    for (const [value, expected] of [["24px", 18], ["24.5pt", 24.5]] as const) expect(presentationV3ReadTextFormat({ ...view, projection: { ...view.projection, marks: [{ key: "fontSize", value, from: leaf.from!, to: leaf.to! }] } }, nodeId, 0, 2).fontSize).toBe(expected);
+    for (const [value, expected] of [["24px", 18], ["24.5pt", 24.5]] as const) expect(presentationReadTextFormat({ ...view, projection: { ...view.projection, marks: [{ key: "fontSize", value, from: leaf.from!, to: leaf.to! }] } }, nodeId, 0, 2).fontSize).toBe(expected);
   } finally { await session.dispose(); }
 });
 

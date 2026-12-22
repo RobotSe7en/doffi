@@ -1,17 +1,17 @@
 // Run independently with node after building the browser and Worker bundles.
 // This process never rewrites acceptance documents or changes phase4-2.
 import {
-  createPresentationV3Browser,
-  presentationV3Fixture,
-  presentationV3StoreData,
+  createPresentationBrowser,
+  presentationFixture,
+  presentationStoreData,
 } from "../../fidelity/shared/presentation-v3-harness.mjs";
-const fixture = await presentationV3Fixture(500, true),
-  browser = await createPresentationV3Browser();
+const fixture = await presentationFixture(500, true),
+  browser = await createPresentationBrowser();
 const errors = [];
 browser.page.on("pageerror", (error) => errors.push(String(error)));
 try {
   await browser.install(fixture.store);
-  const data = await presentationV3StoreData(fixture.store);
+  const data = await presentationStoreData(fixture.store);
   const report = await browser.page.evaluate(async (data) => {
     const p = window.presentationV3,
       relay = new p.InMemorySyncRelay();
@@ -20,8 +20,8 @@ try {
       samples = [];
     const actors = [
       window.testStore,
-      await window.presentationV3Store(data),
-      await window.presentationV3Store(data),
+      await window.presentationStore(data),
+      await window.presentationStore(data),
     ].map((store, index) => {
       const read = store.readChunk.bind(store);
       store.readChunk = (id) => {
@@ -51,7 +51,7 @@ try {
       await new Promise((resolve) => setTimeout(resolve, 0));
       for (const actor of actors) await actor.idle();
     };
-    window.__presentationV3DigestCalls = 0;
+    window.__presentationDigestCalls = 0;
     const start = performance.now();
     for (const actor of actors) await actor.open();
     await sync();
@@ -206,7 +206,7 @@ try {
     running = false;
     const p95 = (values) => [...values].sort((a, b) => a - b)[Math.max(0, Math.ceil(values.length * 0.95) - 1)];
     const summary = Object.fromEntries(Object.keys(timings[0]).map((k) => [k, p95(timings.map((t) => t[k]))]));
-    const digestCalls = window.__presentationV3DigestCalls;
+    const digestCalls = window.__presentationDigestCalls;
     editor.dispose();
     for (const actor of actors) await actor.dispose();
     return {

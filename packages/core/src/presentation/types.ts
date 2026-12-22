@@ -118,7 +118,7 @@ export interface PresentationChunkPlan {
     readonly styles: PresentationStyles;
     readonly snapshots: readonly KernelChunkSnapshot[];
 }
-export interface PresentationV3ObjectInput {
+export interface PresentationObjectInput {
     readonly object: DeepReadonly<PresentationObject>;
     readonly tagName?: string;
     readonly attributes?: Readonly<Record<string, string>>;

@@ -1,5 +1,5 @@
-import { createWordV3ChunkLayer, instantiateWordDomData, projectWordTablePageSlice } from "@doffi/render";
-import type { WordV3Point } from "./selection.js";
+import { createWordChunkLayer, instantiateWordDomData, projectWordTablePageSlice } from "@doffi/render";
+import type { WordPoint } from "./selection.js";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 /** Keyed, in-place morph. Protected elements and their ancestor chain are never
  * removed or reinserted. Only unprotected siblings move around that chain. */
@@ -42,7 +42,7 @@ function morph(current: Node, next: Node, protectedNodes: ReadonlySet<Node>): vo
 }
 /** Consume the exact clipped/typographic renderer projection, including the
  * shared huge-table row placeholders. No second layout or HTML parser runs. */
-export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordV3Point, focusPage?: number): void {
+export function reconcileWordFragments(canvas: VirtualizedWordCanvas, chunkIds: readonly string[], retainedPages: ReadonlySet<HTMLElement>, focus?: WordPoint, focusPage?: number): void {
   const changed = new Set(chunkIds), protectedNodes = new Set<Node>();
   const selector = focus && '[data-word-source-node="' + CSS.escape(focus.nodeId) + '"]';
   let focusedTable: HTMLTableElement | null = null;
@@ -94,7 +94,7 @@ export function reconcileWordV3Fragments(canvas: VirtualizedWordCanvas, chunkIds
       let existingChunk = parent.querySelector<HTMLElement>('[data-word-chunk-id="' + CSS.escape(id) + '"][data-word-layer="' + layer + '"]');
       if (projected.some(fragment => fragment.layer === layer)) {
         if (!existingChunk) {
-          const created = createWordV3ChunkLayer(flow.ownerDocument, id, layer, canvas.session.getChunk(id), descriptor, canvas.session.getStyles());
+          const created = createWordChunkLayer(flow.ownerDocument, id, layer, canvas.session.getChunk(id), descriptor, canvas.session.getStyles());
           const bodies = [...page.querySelectorAll<HTMLElement>('[data-word-chunk-id][data-word-layer="body"]')], order = new Map(bodies.map((body, index) => [body.dataset.wordChunkId!, index]));
           const next = [...parent.children].find(sibling => (order.get((sibling as HTMLElement).dataset.wordChunkId!) ?? Infinity) > order.get(id)!);
           parent.insertBefore(created.chunk, next ?? null); existingChunk = created.chunk;

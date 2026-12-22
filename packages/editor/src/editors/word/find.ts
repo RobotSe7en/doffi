@@ -1,28 +1,28 @@
 import { DocumentError } from "@doffi/core";
 import type { WordKernelSession, WordNodeView } from "@doffi/core";
-import { compileWordV3FindPattern } from "./find-pattern.js";
+import { compileWordFindPattern } from "./find-pattern.js";
 
-export interface WordV3FindOptions {
+export interface WordFindOptions {
   readonly caseSensitive?: boolean; readonly wholeWord?: boolean; readonly loadColdChunks?: boolean;
   readonly wildcards?: boolean; readonly specialChars?: boolean;
   readonly maxMatches?: number; readonly signal?: AbortSignal;
 }
-export interface WordV3FindMatch { readonly chunkId: string; readonly nodeId: string; readonly from: number; readonly to: number; readonly text: string }
-export interface WordV3FindResult { readonly matches: readonly WordV3FindMatch[]; readonly truncated: boolean; readonly scannedChunks: number; readonly skippedIncompleteParagraphs: number }
+export interface WordFindMatch { readonly chunkId: string; readonly nodeId: string; readonly from: number; readonly to: number; readonly text: string }
+export interface WordFindResult { readonly matches: readonly WordFindMatch[]; readonly truncated: boolean; readonly scannedChunks: number; readonly skippedIncompleteParagraphs: number }
 const cancelled = (signal?: AbortSignal): void => { if (signal?.aborted) throw new DocumentError("OperationCancelled", "Word find was cancelled."); };
 const boundary = (text: string, offset: number): boolean => !(offset > 0 && offset < text.length && /[\ud800-\udbff]/.test(text[offset - 1]!) && /[\udc00-\udfff]/.test(text[offset]!));
 const word = (text: string): boolean => /[\p{L}\p{N}_]/u.test(text);
 const previousCharacter = (text: string, from: number): string => text.slice(Math.max(0, from - (/[\udc00-\udfff]/.test(text[from - 1] ?? "") ? 2 : 1)), from);
 
 /** Search reports logical paragraph coordinates, never continuation-local offsets. */
-export class WordV3Find {
+export class WordFind {
   constructor(readonly session: Pick<WordKernelSession, "getStyles" | "getChunk" | "ensureChunksLoaded"> & Partial<Pick<WordKernelSession, "releaseReadChunks">>) {}
-  async find(query: string, options: WordV3FindOptions = {}): Promise<WordV3FindResult> {
+  async find(query: string, options: WordFindOptions = {}): Promise<WordFindResult> {
     const max = options.maxMatches ?? 2000;
     if (!Number.isSafeInteger(max) || max < 1 || max > 100000) throw new DocumentError("InvalidOperation", "Find maxMatches must be between 1 and 100000.");
     cancelled(options.signal);
     if (!query || query.includes("\ufffc")) return { matches: [], truncated: false, scannedChunks: 0, skippedIncompleteParagraphs: 0 };
-    const pattern = compileWordV3FindPattern(query, options), matches: WordV3FindMatch[] = [], scanned = new Set<string>();
+    const pattern = compileWordFindPattern(query, options), matches: WordFindMatch[] = [], scanned = new Set<string>();
     let skippedIncompleteParagraphs = 0;
     const transient = new Set<string>(), firstHit = new Set<string>();
     // Keep the first selectable result (including paragraph continuations)

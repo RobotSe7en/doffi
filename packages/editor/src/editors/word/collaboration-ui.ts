@@ -1,14 +1,14 @@
 import type { ActorPresence, SuggestionHunk, WordKernelSession } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
-import { wordV3DomBoundary } from "./selection.js";
-import type { WordV3Point, WordV3Selection } from "./selection.js";
-export class WordV3Collaboration {
+import { wordDomBoundary } from "./selection.js";
+import type { WordPoint, WordSelection } from "./selection.js";
+export class WordCollaboration {
   private readonly layer: HTMLElement;
   /** A host that supplies its own review permissions owns the controls. */
   canReview = () => true;
   private presenceTimer: number | undefined;
   private disposed = false;
-  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection, readonly run: <T>(work: () => Promise<T>) => Promise<T>, readonly error: (error: unknown) => void) {
+  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordSelection, readonly run: <T>(work: () => Promise<T>) => Promise<T>, readonly error: (error: unknown) => void) {
     this.layer = canvas.stage.ownerDocument.createElement("div"); this.layer.dataset.wordV3Collaboration = "";
     this.layer.contentEditable = "false"; this.layer.style.cssText = "position:absolute;inset:0;pointer-events:none;z-index:5"; canvas.stage.append(this.layer);
   }
@@ -24,7 +24,7 @@ export class WordV3Collaboration {
       if (point) this.session.sendPresence({ chunkId: point.chunkId, anchor: point.item ? { kind: "item-range", chunkId: point.chunkId, start: point.item, end: point.item, bias: point.side ?? "after", quoteFallback: "" } : { kind: "node-item", nodeId: point.nodeId }, status });
     }, 40);
   }
-  private point(hunk: SuggestionHunk): WordV3Point | undefined {
+  private point(hunk: SuggestionHunk): WordPoint | undefined {
     const loaded = this.session.loadedChunk(hunk.chunkId), payload = hunk.operation.payload;
     let offset: number | undefined;
     if (payload.kind === "text-insert") {
@@ -40,8 +40,8 @@ export class WordV3Collaboration {
     const node = [...loaded.view.nodes.values()].find(n => n.from !== undefined && n.to !== undefined && n.from <= offset! && n.to >= offset!);
     return node ? { chunkId: hunk.chunkId, nodeId: node.nodeId, offset: Math.max(0, offset - node.from!) } : undefined;
   }
-  private rect(point: WordV3Point): DOMRect | undefined {
-    const boundary = wordV3DomBoundary(this.canvas.stage, point); if (!boundary) return undefined;
+  private rect(point: WordPoint): DOMRect | undefined {
+    const boundary = wordDomBoundary(this.canvas.stage, point); if (!boundary) return undefined;
     const range = this.canvas.stage.ownerDocument.createRange(); range.setStart(boundary.node, boundary.offset); range.collapse(true);
     return range.getClientRects()[0] ?? boundary.node.parentElement?.getBoundingClientRect();
   }
@@ -65,7 +65,7 @@ export class WordV3Collaboration {
   }
   private presence(presence: ActorPresence, bounds: DOMRect): void {
     if (!presence.chunkId || !this.session.getChunk(presence.chunkId)) return;
-    const anchor = presence.anchor; let point: WordV3Point | undefined;
+    const anchor = presence.anchor; let point: WordPoint | undefined;
     if (anchor?.kind === "node-item") point = { chunkId: presence.chunkId, nodeId: anchor.nodeId, offset: 0 };
     if (anchor?.kind === "item-range") {
       const loaded = this.session.loadedChunk(presence.chunkId), location = loaded.index.locate(anchor.start), node = location ? [...loaded.view.nodes.values()].find(n => n.from !== undefined && n.to !== undefined && n.from <= location.offset && n.to >= location.offset) : undefined;

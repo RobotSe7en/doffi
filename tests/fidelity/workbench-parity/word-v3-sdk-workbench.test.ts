@@ -1,20 +1,20 @@
 import { expect as browserExpect } from "@playwright/test";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 import type { WorkbenchBrowser } from "../shared/workbench-v3-harness.js";
 
 let harness: WorkbenchBrowser;
 beforeAll(async () => {
-  harness = await createWorkbenchV3Browser({ hostname: "doffi.lan", entry: `
+  harness = await createWorkbenchBrowser({ hostname: "doffi.lan", entry: `
 ${reactWorkbenchTestHelpers}
 
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
-import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/state.ts")};
+import { wordSelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/state.ts")};
 
-import { parseWordV3Clipboard, wordV3ClipboardContent } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/clipboard.ts")};
-import { printWordV3Session } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word-print.ts")};
-window.wordSDK = { ...core, WordWorkbench, printWordV3Session, wordV3SelectionFormat, parseWordV3Clipboard, wordV3ClipboardContent };
+import { parseWordClipboard, wordClipboardContent } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/clipboard.ts")};
+import { printWordSession } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word-print.ts")};
+window.wordSDK = { ...core, WordWorkbench, printWordSession, wordSelectionFormat, parseWordClipboard, wordClipboardContent };
 window.flushSync = flushSync; window.setReactControlValue = setReactControlValue;
 window.wordMounts = [];
 window.openWordWorkbench = async (options = {}) => {
@@ -126,9 +126,9 @@ describe("Word v3 public SDK workbench", () => {
     await open();
     const result = await harness.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, m = w.currentWord; let captured: unknown;
-      const pending = w.wordSDK.printWordV3Session(m.session, { mode: "system", document });
+      const pending = w.wordSDK.printWordSession(m.session, { mode: "system", document });
       const frame = document.querySelector<HTMLIFrameElement>("[data-doffi-print-frame]")!; frame.contentWindow!.print = () => { const host = frame.contentDocument!.body.firstElementChild as HTMLElement; captured = { pages: host.shadowRoot!.querySelectorAll(".word-v3-page").length, pageRule: /@page doffi_print_0\{size:[\d.]+pt [\d.]+pt;margin:0\}/.test(frame.contentDocument!.head.textContent!) }; frame.contentWindow!.dispatchEvent(new Event("afterprint")); };
-      await pending; let budget = ""; try { await w.wordSDK.printWordV3Session(m.session, { maxPages: 0 }); } catch (error) { budget = (error as { code: string }).code; } let nodes = ""; try { await w.wordSDK.printWordV3Session(m.session, { maxPrintNodes: 1 }); } catch (error) { nodes = (error as { code: string }).code; } return { captured, budget, nodes, frames: document.querySelectorAll("[data-doffi-print-frame]").length };
+      await pending; let budget = ""; try { await w.wordSDK.printWordSession(m.session, { maxPages: 0 }); } catch (error) { budget = (error as { code: string }).code; } let nodes = ""; try { await w.wordSDK.printWordSession(m.session, { maxPrintNodes: 1 }); } catch (error) { nodes = (error as { code: string }).code; } return { captured, budget, nodes, frames: document.querySelectorAll("[data-doffi-print-frame]").length };
     }); expect(result.captured).toMatchObject({ pageRule: true }); expect((result.captured as { pages: number }).pages).toBeGreaterThan(0); expect(result).toMatchObject({ budget: "InvalidOperation", nodes: "ResourceLimitExceeded", frames: 0 });
     const popupEvent = harness.page.waitForEvent("popup"); await harness.page.getByRole("button", { name: "打印预览", exact: true }).click(); const popup = await popupEvent; await popup.locator("[data-print-pages]").waitFor(); expect(Number(await popup.locator("[data-print-pages]").getAttribute("data-print-pages"))).toBeGreaterThan(0); await popup.close();
   });
@@ -161,8 +161,8 @@ it("ignores cold non-body stories, preserves external strike/highlight and gates
     await m.session.ensureChunksLoaded(["s0.c0", "s0.c1"]);
     const styles = m.session.getStyles(), descriptors = styles.word.chunks, story = { ...descriptors[0], chunkId: "cold-header", sectionIndex: undefined };
     const facade = new Proxy(m.session, { get(target, key) { if (key === "getStyles") return () => ({ ...styles, word: { ...styles.word, chunks: [descriptors[0], story, ...descriptors.slice(1)] } }); const value = Reflect.get(target, key); return typeof value === "function" ? value.bind(target) : value; } });
-    const before = m.session.loadedChunkIds.slice(), format = a.wordV3SelectionFormat(facade, { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c1", nodeId: "p1", offset: 4 } });
-    const content = a.parseWordV3Clipboard({ html: '<p><s>A</s><del>B</del><strike>C</strike><span style="text-decoration:line-through;background-color:#ffff00">D</span><span style="background-color:transparent">E</span><span style="background-color:rgba(0,0,0,0)">F</span></p>' }, document);
+    const before = m.session.loadedChunkIds.slice(), format = a.wordSelectionFormat(facade, { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c1", nodeId: "p1", offset: 4 } });
+    const content = a.parseWordClipboard({ html: '<p><s>A</s><del>B</del><strike>C</strike><span style="text-decoration:line-through;background-color:#ffff00">D</span><span style="background-color:transparent">E</span><span style="background-color:rgba(0,0,0,0)">F</span></p>' }, document);
     const runs = content.blocks[0].runs, strike = runs.slice(0, 4).every((run: any) => run.marks.strike), highlight = runs[3].marks.background, clear = runs.slice(4).every((run: any) => !run.marks.background);
     m.e.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }); m.e.changedSelection();
     const data = new DataTransfer(); data.setData("text/html", '<p><s style="background-color:#ffff00">paste</s></p>'); data.setData("text/plain", "paste"); m.e.canvas.stage.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: data })); await m.e.idle();
@@ -382,7 +382,7 @@ it.each(["image/png","image/jpeg","image/webp"])("inserts native pasted %s files
 it("accumulates paragraph indents, echoes mixed properties and protects a deselected zero tab stop",async()=>{await open();const mixed=await harness.page.evaluate(async()=>{const m=(window as any).currentWord,e=m.e;await e.commands.indentList(1);await e.commands.indentList(1);const added=e.getState().selection.paragraphProperties["margin-left"];await e.commands.indentList(-1);await e.commands.indentList(-1);const zero=e.getState().selection.paragraphProperties["margin-left"];await m.session.setParagraphProperties("p1",{properties:{"margin-left":"36pt","background-color":"#abcdef"}});e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0},{chunkId:"s0.c1",nodeId:"p1",offset:4});e.changedSelection();await e.idle();return{added,zero,mixed:e.getState().selection.mixedParagraphProperties};});expect(mixed).toMatchObject({added:"48pt",zero:"0pt",mixed:{"margin-left":true,"background-color":true}});await command("paragraph-dialog");const dialog=harness.page.getByRole("dialog",{name:"段落",exact:true});await browserExpect(dialog.getByLabel("左缩进（磅）",{exact:true})).toHaveAttribute("placeholder","混合");await dialog.getByRole("button",{name:"取消",exact:true}).click();await harness.page.evaluate(async()=>{const m=(window as any).currentWord;m.e.selection.set({chunkId:"s0.c0",nodeId:"p0",offset:0});m.e.changedSelection();await m.e.commands.setParagraphTabStops({defaultInterval:36,stops:[{position:0,alignment:"left",leader:"none"}]});});await command("tabs-dialog");const tabs=harness.page.getByRole("dialog",{name:"制表位",exact:true});await tabs.getByLabel("现有制表位",{exact:true}).evaluate((list:HTMLSelectElement)=>{list.selectedIndex=-1;});await tabs.getByRole("button",{name:"删除",exact:true}).click();await tabs.getByRole("button",{name:"确定",exact:true}).click();await tabs.waitFor({state:"detached"});expect(await harness.page.evaluate(()=>(window as any).currentWord.e.getState().selection.tabs.stops[0].position)).toBe(0);expect(harness.errors).toEqual([]);});
 
 
-it("keeps cold paragraph properties conservatively mixed without loading intervening chunks",async()=>{const result=await harness.page.evaluate(async()=>{const global=window as any,m=await global.openWordWorkbench({paragraphs:Array.from({length:200},(_,i)=>"paragraph "+i)});await m.session.ensureChunksLoaded(["s0.c199"]);const before=m.session.loadedChunkIds.slice(),cold=!m.session.getChunk("s0.c100"),state=global.wordSDK.wordV3SelectionFormat(m.session,{anchor:{chunkId:"s0.c0",nodeId:"p0",offset:0},focus:{chunkId:"s0.c199",nodeId:"p199",offset:4}});return{cold,unchanged:before.join()===m.session.loadedChunkIds.join(),mixed:state.mixedParagraphProperties};});expect(result).toMatchObject({cold:true,unchanged:true,mixed:{"margin-left":true,"background-color":true,"line-height":true,"--word-kinsoku":true}});});
+it("keeps cold paragraph properties conservatively mixed without loading intervening chunks",async()=>{const result=await harness.page.evaluate(async()=>{const global=window as any,m=await global.openWordWorkbench({paragraphs:Array.from({length:200},(_,i)=>"paragraph "+i)});await m.session.ensureChunksLoaded(["s0.c199"]);const before=m.session.loadedChunkIds.slice(),cold=!m.session.getChunk("s0.c100"),state=global.wordSDK.wordSelectionFormat(m.session,{anchor:{chunkId:"s0.c0",nodeId:"p0",offset:0},focus:{chunkId:"s0.c199",nodeId:"p199",offset:4}});return{cold,unchanged:before.join()===m.session.loadedChunkIds.join(),mixed:state.mixedParagraphProperties};});expect(result).toMatchObject({cold:true,unchanged:true,mixed:{"margin-left":true,"background-color":true,"line-height":true,"--word-kinsoku":true}});});
 
 it("opens list settings at the selected third level with its authored parameters", async () => {
   await open(); await harness.page.evaluate(async () => { const m = (window as any).currentWord; await m.session.defineWordNumbering({ numberingId: "SelectedLevel", levels: [0, 1, 2].map(level => ({ level, start: level + 3, format: "decimal", text: `%${level + 1}.`, suffix: "tab", indent: 36 + level * 12, hanging: 9 })) }); await m.e.commands.setSelectedList("SelectedLevel", 2); });
@@ -421,7 +421,7 @@ it("keeps paragraph presets editable and skips blank mixed values including alig
 });
 
 it("includes empty paragraphs in paragraph and outline mixed state", async () => {
-  const result = await harness.page.evaluate(async () => { const a = (window as any).wordSDK, m = await (window as any).openWordWorkbench({ paragraphs: ["first", "", "last"] }); await m.session.setParagraphProperties("p1", { align: "center", outlineLevel: 2, properties: { "margin-left": "36pt", "background-color": "#abcdef" } }); await m.session.ensureChunksLoaded(["s0.c0", "s0.c1", "s0.c2"]); const state = a.wordV3SelectionFormat(m.session, { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c2", nodeId: "p2", offset: 4 } }); return { mixed: state.mixed, props: state.mixedParagraphProperties, errors: m.errors }; });
+  const result = await harness.page.evaluate(async () => { const a = (window as any).wordSDK, m = await (window as any).openWordWorkbench({ paragraphs: ["first", "", "last"] }); await m.session.setParagraphProperties("p1", { align: "center", outlineLevel: 2, properties: { "margin-left": "36pt", "background-color": "#abcdef" } }); await m.session.ensureChunksLoaded(["s0.c0", "s0.c1", "s0.c2"]); const state = a.wordSelectionFormat(m.session, { anchor: { chunkId: "s0.c0", nodeId: "p0", offset: 0 }, focus: { chunkId: "s0.c2", nodeId: "p2", offset: 4 } }); return { mixed: state.mixed, props: state.mixedParagraphProperties, errors: m.errors }; });
   expect(result).toMatchObject({ mixed: { align: true, outlineLevel: true }, props: { "margin-left": true, "background-color": true }, errors: [] });
 });
 
@@ -443,7 +443,7 @@ it("copies five-role table styles without defaults or false conflicts within the
     await m.session.defineWordStyle({ styleId: "ClipboardTable", kind: "table", rowBandSize: 2, columnBandSize: 3, paragraph: { "margin-top": "2pt" }, font: { color: "#123456" }, table: { border: "3pt double #123456" }, cell: { border: "1pt solid #abcdef", padding: "4pt" }, row: { "--word-row-repeat-header": "1", "break-inside": "avoid" }, conditions: [{ region: "firstRow", cell: { padding: "6pt", "background-color": "#ddeeff" }, font: { "font-weight": "bold" } }] });
     const view = m.session.getChunk("s0.c0"), table = view.nodes.get(tableId), paragraphs: any[] = []; const collect = (n: any) => { if (n.text !== undefined) paragraphs.push(n); else n.children.forEach(collect); }; collect(table);
     await m.session.applyStyle(paragraphs[0].nodeId, "ClipboardTable"); m.e.selection.set({ chunkId: "s0.c0", nodeId: paragraphs[0].nodeId, offset: 0 }, { chunkId: "s0.c0", nodeId: paragraphs.at(-1).nodeId, offset: paragraphs.at(-1).text.length });
-    const content = a.wordV3ClipboardContent(m.session, m.e.selection), input = content.styles.find((s: any) => s.styleId === "ClipboardTable"), count = m.session.getStyles().word.metadata.word.styles.length, point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
+    const content = a.wordClipboardContent(m.session, m.e.selection), input = content.styles.find((s: any) => s.styleId === "ClipboardTable"), count = m.session.getStyles().word.metadata.word.styles.length, point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
     await m.session.pasteContent({ anchor: point, focus: point }, content); const countAfter = m.session.getStyles().word.metadata.word.styles.length; await m.session.undo();
     const target = await (window as any).openWordWorkbench(); await target.session.pasteContent({ anchor: point, focus: point }, content); const styles = target.session.getStyles(), style = styles.word.metadata.word.styles.find((s: any) => s.styleId === "ClipboardTable"), resolver = new a.SourceStyleResolver([styles.themeCss], a.DEFAULT_DOCUMENT_READ_LIMITS);
     return { input, count, countAfter, table: resolver.specifiedClass(style.components.table), cell: resolver.specifiedClass(style.components.cell), conditional: resolver.specifiedClass(style.conditions[0].components.cell), errors: [...m.errors, ...target.errors] };

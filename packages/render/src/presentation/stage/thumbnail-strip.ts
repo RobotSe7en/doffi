@@ -1,10 +1,10 @@
 import { presentationTablePaint } from "./table-paint.js";
 import { DocumentError, evaluatePresentationCustomGeometry, evaluatePresentationPreset } from "@doffi/core";
 import type { PresentationKernelSession, PresentationStyles, SlideNodeView } from "@doffi/core";
-import { paintPresentationV3ChartThumbnail, planPresentationV3ChartThumbnail, thumbnailChartPalette } from "./chart-thumbnail.js";
+import { paintPresentationChartThumbnail, planPresentationChartThumbnail, thumbnailChartPalette } from "./chart-thumbnail.js";
 import { svgPath } from "../../drawing/svg.js";
-import { PresentationV3SceneBuilder, presentationV3Text } from "./scene.js";
-import type { PresentationV3Scene, PresentationV3SceneObject } from "./scene.js";
+import { PresentationSceneBuilder, presentationText } from "./scene.js";
+import type { PresentationScene, PresentationSceneObject } from "./scene.js";
 
 export interface PresentationThumbnailStripOptions {
   readonly width?: number;
@@ -43,7 +43,7 @@ export class PresentationThumbnailCache {
 function release(source: HTMLCanvasElement | ImageBitmap): void { if ("close" in source) source.close(); else { source.width = 0; source.height = 0; } }
 /** Direct low-resolution 2D projection. It creates no slide DOM and never reads
  * offscreen slide media; already decoded active media can be shared by the host. */
-export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: PresentationV3Scene, imageSource?: PresentationThumbnailStripOptions["imageSource"], assets?: PresentationStyles["presentation"]["assets"]): void {
+export function paintPresentationThumbnail(canvas: HTMLCanvasElement, scene: PresentationScene, imageSource?: PresentationThumbnailStripOptions["imageSource"], assets?: PresentationStyles["presentation"]["assets"]): void {
   const context = canvas.getContext("2d"); if (!context) throw new DocumentError("UnsupportedFeature", "A standard 2D canvas is required.");
   context.clearRect(0, 0, canvas.width, canvas.height); context.save(); context.scale(canvas.width / scene.width, canvas.height / scene.height);
   const background = scene.resolver.get(scene.source);
@@ -84,7 +84,7 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
     const right = parseFloat(box?.["padding-right"] ?? "0") || 0;
     let y = parseFloat(box?.["padding-top"] ?? "0") || 0;
     for (const paragraph of paragraphs) {
-      const text = presentationV3Text(paragraph);
+      const text = presentationText(paragraph);
       if (!text) continue;
       let run = paragraph;
       while (run.children[0] && run.children[0].tagName !== "#text") run = run.children[0];
@@ -103,7 +103,7 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
     }
     context.restore();
   };
-  const paint = (object: PresentationV3SceneObject): void => {
+  const paint = (object: PresentationSceneObject): void => {
     const { geometry: g, definition, node } = object, style = scene.resolver.get(object.source);
     if (node.attributes["data-office-hidden"] === "true") return;
     context.save(); context.translate(g.x + g.width / 2, g.y + g.height / 2); context.rotate(g.rotation * Math.PI / 180); context.scale(g.flipH ? -1 : 1, g.flipV ? -1 : 1); context.translate(-g.width / 2, -g.height / 2);
@@ -124,7 +124,7 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
       const chart = scene.charts.find(c => c.chartId === definition.chartId), data = scene.dataSets.find(d => d.dataSetId === chart?.dataSetId);
       if (chart && data) {
         const palette = thumbnailChartPalette(canvas.ownerDocument, chart, data, scene.resolver, style);
-        paintPresentationV3ChartThumbnail(context, planPresentationV3ChartThumbnail(chart, data, g.width, g.height), g.width, g.height, palette);
+        paintPresentationChartThumbnail(context, planPresentationChartThumbnail(chart, data, g.width, g.height), g.width, g.height, palette);
       }
     } else if (definition.kind === "table") {
       const table = node.children.find(child => child.tagName === "table") ?? node;
@@ -161,7 +161,7 @@ export function paintPresentationV3Thumbnail(canvas: HTMLCanvasElement, scene: P
         if (path.fill && definition.kind === "geometry" && style["--office-fill-kind"] !== "none") context.fill(shape);
         if (path.stroke && definition.kind !== "text" && style["--office-line-kind"] !== "none") context.stroke(shape);
       }
-      if (presentationV3Text(node)) paintText(node, g.width, g.height);
+      if (presentationText(node)) paintText(node, g.width, g.height);
     }
     context.restore();
   };
@@ -174,7 +174,7 @@ export class PresentationThumbnailStrip {
   readonly cache: PresentationThumbnailCache;
   readonly ready: Promise<void>;
   private readonly track: HTMLElement;
-  private readonly builder: PresentationV3SceneBuilder;
+  private readonly builder: PresentationSceneBuilder;
   private readonly slots = new Map<string, { button: HTMLButtonElement; canvas: HTMLCanvasElement }>();
   private readonly pending = new Map<string, { readonly version: number; readonly promise: Promise<void> }>();
   private readonly cold = new Set<string>();
@@ -198,7 +198,7 @@ export class PresentationThumbnailStrip {
     this.width = options.width ?? 200; const size = session.getStyles().presentation.metadata.presentation.size; this.height = Math.max(1, Math.round(this.width * size.height / size.width)); this.pitch = options.pitch ?? this.height + 30;
     if (!Number.isFinite(this.pitch) || this.pitch < this.height || this.pitch > 2048 || !Number.isFinite(this.width) || this.width < 16 || this.width > 1024 || !Number.isSafeInteger(options.overscan ?? 2) || (options.overscan ?? 2) < 0 || (options.overscan ?? 2) > 10) throw new DocumentError("InvalidOperation", "Invalid thumbnail viewport.");
     const document = container.ownerDocument; this.element = document.createElement("nav"); this.element.className = "presentation-v3-thumbnails"; this.element.setAttribute("aria-label", "幻灯片缩略图"); this.element.style.cssText = `position:relative;overflow:auto;height:100%;min-height:120px;width:${this.width + 24}px;background:#f1f3f6`;
-    this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationV3SceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
+    this.track = document.createElement("div"); this.track.style.cssText = "position:relative;width:100%"; this.element.append(this.track); container.append(this.element); this.builder = new PresentationSceneBuilder(session.getStyles()); this.cache = new PresentationThumbnailCache(options.maxEntries, options.maxBytes);
     const schedule = (): void => { if (!this.frame && !this.disposed) this.frame = document.defaultView!.requestAnimationFrame(() => { this.frame = 0; void this.refresh().catch(error => options.onError?.(error)); }); };
     this.element.addEventListener("scroll", schedule, { passive: true }); this.disposers.push(() => this.element.removeEventListener("scroll", schedule));
     const unpin = session.protectReadChunks?.(() => new Set([...this.slots.keys(), ...this.pending.keys()]),
@@ -302,7 +302,7 @@ export class PresentationThumbnailStrip {
                 this.background = { key: bg.sha256, image };
               }
               const canvas = this.element.ownerDocument.createElement("canvas"); canvas.width = this.width; canvas.height = this.height;
-              paintPresentationV3Thumbnail(canvas, scene, sha => this.options.imageSource?.(sha) ?? (sha === this.background?.key ? this.background.image : undefined), this.session.getStyles().presentation.assets);
+              paintPresentationThumbnail(canvas, scene, sha => this.options.imageSource?.(sha) ?? (sha === this.background?.key ? this.background.image : undefined), this.session.getStyles().presentation.assets);
               let source: HTMLCanvasElement | ImageBitmap = canvas;
               const createBitmap = this.element.ownerDocument.defaultView!.createImageBitmap;
               if (typeof createBitmap === "function") { try { source = await createBitmap(canvas); canvas.width = 0; canvas.height = 0; } catch { source = canvas; } }

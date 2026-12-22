@@ -48,7 +48,7 @@ export interface WorkbookSheetDescriptor {
     readonly drawingChanges?: readonly import("./drawings.js").WorkbookDrawingChange[];
     readonly drawingOrder?: readonly string[];
     readonly objectHyperlinks?: readonly import("../../contracts/workbook.js").WorkbookObjectHyperlink[];
-    readonly commentThreads?: readonly import("./comments.js").WorkbookV3CommentThread[];
+    readonly commentThreads?: readonly import("./comments.js").WorkbookCommentThread[];
     readonly commentAxis?: number;
     readonly commentsChanged?: boolean;
     readonly printVersion?: string;
@@ -89,17 +89,17 @@ export interface WorkbookSharedData {
     readonly sourceSheets?: readonly { readonly sheetId: string; readonly name: string }[];
     /** Still-active direct writes whose previous style has been retired. */
     readonly retiredAgentStyles?: readonly string[];
-    readonly catalogStamp?: import("./structure.js").WorkbookV3CatalogStamp;
-    readonly axisEdits?: readonly import("./structure.js").WorkbookV3AxisEdit[];
+    readonly catalogStamp?: import("./structure.js").WorkbookCatalogStamp;
+    readonly axisEdits?: readonly import("./structure.js").WorkbookAxisEdit[];
     readonly sheets: readonly WorkbookSheetDescriptor[];
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];
     readonly cellStyles?: import("../../contracts/workbook-cell-styles.js").WorkbookCellStyles;
     readonly assets?: Readonly<Record<string, WorkbookAssetReference>>;
-    readonly visualRules?: readonly import("./visual-rules.js").WorkbookV3NativeVisualRule[];
-    readonly richTextCells?: readonly WorkbookV3RichTextCell[];
-    readonly axisSizes?: readonly WorkbookV3AxisSize[];
-    readonly filterOverrides?: Readonly<Record<string, import("./filter-state.js").WorkbookV3FilterRecord>>;
+    readonly visualRules?: readonly import("./visual-rules.js").WorkbookNativeVisualRule[];
+    readonly richTextCells?: readonly WorkbookRichTextCell[];
+    readonly axisSizes?: readonly WorkbookAxisSize[];
+    readonly filterOverrides?: Readonly<Record<string, import("./filter-state.js").WorkbookFilterRecord>>;
     readonly nativeWorkbookPart?: string;
     readonly nativeMetadata?: KernelValue;
     readonly auxiliaryContent?: string;
@@ -169,12 +169,12 @@ export function checkWorkbookCoordinate(row: number, column: number): void {
         throw new Error("Invalid workbook coordinate.");
 }
 const workbookErrors = new Set<string>(WorkbookErrorValueSchema.options);
-export const isWorkbookV3ErrorValue = (value: unknown): value is string => typeof value === "string" && workbookErrors.has(value);
+export const isWorkbookErrorValue = (value: unknown): value is string => typeof value === "string" && workbookErrors.has(value);
 export function checkWorkbookCell(cell: WorkbookCell): void {
-    if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean" || cell.error === true && !isWorkbookV3ErrorValue(cell.value))
+    if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean" || cell.error === true && !isWorkbookErrorValue(cell.value))
         throw new Error("Invalid workbook cell value.");
 }
-export interface WorkbookV3Filter {
+export interface WorkbookFilter {
     readonly operator: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains";
     readonly value: WorkbookCellValue;
 }
@@ -190,7 +190,7 @@ export interface WorkbookSheetRange {
     };
 }
 
-export interface WorkbookV3AxisSize {
+export interface WorkbookAxisSize {
     readonly sheetId: string;
     readonly axis: "row" | "column";
     readonly index: number;
@@ -202,7 +202,7 @@ export interface WorkbookV3AxisSize {
     readonly clock: number;
 }
 
-export interface WorkbookV3RichTextCell {
+export interface WorkbookRichTextCell {
     readonly sheetId: string;
     readonly row: number;
     readonly column: number;

@@ -1,21 +1,21 @@
 import { clipboardRasters } from "./clipboard-images.js";
 import { bindWordMargin, wordMarginPage } from "./line-selection.js";
 import { wordParagraphContentEnd } from "@doffi/core";
-import { parseWordV3Clipboard, wordV3ClipboardContent, wordV3ClipboardHtml } from "./clipboard.js";
-import type { WordV3PasteData } from "./clipboard.js";
+import { parseWordClipboard, wordClipboardContent, wordClipboardHtml } from "./clipboard.js";
+import type { WordPasteData } from "./clipboard.js";
 import type { WordClipboardContent, WordPasteMode, WordKernelSession, WordFormat } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
-import { wordV3DomBoundary, wordV3DomPage, wordV3DomPoint, wordV3NativeSelection, type WordV3Point, WordV3Selection } from "./selection.js";
-import type { WordV3Commands } from "./commands.js";
-import { wordV3SelectionFormat, wordV3TableContext, wordV3TableCells, wordV3ListState } from "./state.js";
-import type { WordV3Pins } from "./table-resize.js";
-export interface WordV3InputHost {
-  readonly session: WordKernelSession; readonly canvas: VirtualizedWordCanvas; readonly selection: WordV3Selection; readonly pins: WordV3Pins;
+import { wordDomBoundary, wordDomPage, wordDomPoint, wordNativeSelection, type WordPoint, WordSelection } from "./selection.js";
+import type { WordCommands } from "./commands.js";
+import { wordSelectionFormat, wordTableContext, wordTableCells, wordListState } from "./state.js";
+import type { WordPins } from "./table-resize.js";
+export interface WordInputHost {
+  readonly session: WordKernelSession; readonly canvas: VirtualizedWordCanvas; readonly selection: WordSelection; readonly pins: WordPins;
   readonly editable: boolean;
-  readonly commands: WordV3Commands;
+  readonly commands: WordCommands;
   compositionChanged(): void;
   readonly typingFormat?: WordFormat | undefined;
-  advanceTyping?(point: WordV3Point): void;
+  advanceTyping?(point: WordPoint): void;
   clearTypingFormat?(): void;
   run<T>(work: () => Promise<T>): Promise<T>;
   changedSelection(): void;
@@ -24,11 +24,11 @@ export interface WordV3InputHost {
   refresh(): Promise<void>;
   error(error: unknown): void;
 }
-interface PendingSelection { readonly selection: WordV3Selection; readonly page: number | undefined }
+interface PendingSelection { readonly selection: WordSelection; readonly page: number | undefined }
 type NativeEndpoints = Pick<Selection, "anchorNode" | "anchorOffset" | "focusNode" | "focusOffset">;
-interface NativeSegment { readonly point: WordV3Point; readonly element: HTMLElement; readonly before: string; readonly from: number; readonly to: number; readonly pageIndex?: number }
+interface NativeSegment { readonly point: WordPoint; readonly element: HTMLElement; readonly before: string; readonly from: number; readonly to: number; readonly pageIndex?: number }
 /** Events never mutate a second document model: native DOM is a transient IME buffer. */
-export class WordV3Input {
+export class WordInput {
   private readonly unsubs: (() => void)[] = [];
   private segment: NativeSegment | undefined;
   private composition: NativeSegment | undefined;
@@ -39,12 +39,12 @@ export class WordV3Input {
   private pendingPlainTextPasteUntil = 0;
   private suspendedNative: NativeEndpoints | undefined;
   private pendingSelection: PendingSelection | undefined;
-  private inputPoint: WordV3Point | undefined;
+  private inputPoint: WordPoint | undefined;
   private rememberNative(native: Selection | null): void {
     this.suspendedNative = native ? { anchorNode: native.anchorNode, anchorOffset: native.anchorOffset, focusNode: native.focusNode, focusOffset: native.focusOffset } : undefined;
   }
   suspendSelection(): () => void {
-    if (!this.selectionSuspensions) this.rememberNative(wordV3NativeSelection(this.host.canvas.stage));
+    if (!this.selectionSuspensions) this.rememberNative(wordNativeSelection(this.host.canvas.stage));
     this.selectionSuspensions++;
     return () => {
       this.selectionSuspensions--;
@@ -55,7 +55,7 @@ export class WordV3Input {
       }
     };
   }
-  constructor(readonly host: WordV3InputHost) {
+  constructor(readonly host: WordInputHost) {
     const stage = host.canvas.stage, doc = stage.ownerDocument;
     const listen = (target: EventTarget, name: string, callback: EventListener): void => { target.addEventListener(name, callback); this.unsubs.push(() => target.removeEventListener(name, callback)); };
     listen(stage, "beforeinput", event => this.beforeInput(event as InputEvent));
@@ -96,7 +96,7 @@ export class WordV3Input {
     void task.catch(error => { pending?.selection.clear(); this.host.error(error); });
   }
   capture(): boolean {
-    const stage = this.host.canvas.stage, native = wordV3NativeSelection(stage);
+    const stage = this.host.canvas.stage, native = wordNativeSelection(stage);
     const root = stage.getRootNode() as ShadowRoot;
     if (!native || root.activeElement !== stage && !stage.contains(root.activeElement)) return false;
     if (this.selectionSuspensions) {
@@ -109,24 +109,24 @@ export class WordV3Input {
       if (!native.anchorNode?.parentElement?.closest("[data-word-source-node]") ||
           !native.focusNode?.parentElement?.closest("[data-word-source-node]")) return false;
     }
-    const anchor = wordV3DomPoint(stage, native.anchorNode, native.anchorOffset), focus = wordV3DomPoint(stage, native.focusNode, native.focusOffset);
+    const anchor = wordDomPoint(stage, native.anchorNode, native.anchorOffset), focus = wordDomPoint(stage, native.focusNode, native.focusOffset);
     if (!anchor || !focus) return false;
     if (this.selectionSuspensions) {
-      const valid = (point: WordV3Point): boolean => point.offset <= (this.host.session.getChunk(point.chunkId)?.nodes.get(point.nodeId)?.text?.length ?? -1);
+      const valid = (point: WordPoint): boolean => point.offset <= (this.host.session.getChunk(point.chunkId)?.nodes.get(point.nodeId)?.text?.length ?? -1);
       if (!valid(anchor) || !valid(focus)) return false;
-      const selection = this.pendingSelection?.selection ?? new WordV3Selection(this.host.session);
+      const selection = this.pendingSelection?.selection ?? new WordSelection(this.host.session);
       selection.set(anchor, focus);
-      this.pendingSelection = { selection, page: wordV3DomPage(native.focusNode) };
+      this.pendingSelection = { selection, page: wordDomPage(native.focusNode) };
       this.rememberNative(native);
       return false;
     }
-    this.host.selection.set(anchor, focus); if (this.host.editable) this.host.pins.pin("focus", focus, wordV3DomPage(native.focusNode)); return true;
+    this.host.selection.set(anchor, focus); if (this.host.editable) this.host.pins.pin("focus", focus, wordDomPage(native.focusNode)); return true;
   }
   restore(): void {
     if (this.pendingSelection && !this.composing) this.applyPending(this.pendingSelection);
     const range = this.host.selection.range; if (!range || this.composing) return;
-    const anchor = wordV3DomBoundary(this.host.canvas.stage, range.anchor, this.host.pins.pageForPoint(range.anchor)), focus = wordV3DomBoundary(this.host.canvas.stage, range.focus, this.host.pins.pageForPoint(range.focus));
-    const native = wordV3NativeSelection(this.host.canvas.stage);
+    const anchor = wordDomBoundary(this.host.canvas.stage, range.anchor, this.host.pins.pageForPoint(range.anchor)), focus = wordDomBoundary(this.host.canvas.stage, range.focus, this.host.pins.pageForPoint(range.focus));
+    const native = wordNativeSelection(this.host.canvas.stage);
     if (!native) return;
     if (anchor && focus) native.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
     // A virtual range may span an unmounted endpoint. An older native caret is
@@ -136,7 +136,7 @@ export class WordV3Input {
   }
   /** Only the current committed input can scroll a mounted caret. Undo, remote
    * edits, large logical selections and later paints have no input point. */
-  revealInputCaret(point: WordV3Point, boundary: { node: Node; offset: number }): boolean {
+  revealInputCaret(point: WordPoint, boundary: { node: Node; offset: number }): boolean {
     const typed = this.inputPoint;
     if (!typed || this.composing || typed.nodeId !== point.nodeId || typed.chunkId !== point.chunkId || typed.offset !== point.offset) return false;
     const { stage, element } = this.host.canvas;
@@ -157,11 +157,11 @@ export class WordV3Input {
     this.capture();
     if (this.pendingSelection) this.applyPending(this.pendingSelection);
     const point = this.host.selection.range?.focus; if (!point) return undefined;
-    const boundary = wordV3DomBoundary(this.host.canvas.stage, point, this.host.pins.pageForPoint(point)), parent = boundary?.node.nodeType === 1 ? boundary.node as HTMLElement : boundary?.node.parentElement;
+    const boundary = wordDomBoundary(this.host.canvas.stage, point, this.host.pins.pageForPoint(point)), parent = boundary?.node.nodeType === 1 ? boundary.node as HTMLElement : boundary?.node.parentElement;
     const element = parent?.closest<HTMLElement>("p,h1,h2,h3,h4,h5,h6,li,blockquote"); if (!element) return undefined;
     const spans = [...element.querySelectorAll<HTMLElement>("[data-word-source-node]")].filter(e => e.dataset.wordSourceNode === point.nodeId), from = Math.min(point.offset, ...spans.map(e => Number(e.dataset.wordFrom))), to = Math.max(point.offset, ...spans.map(e => Number(e.dataset.wordTo)));
     const node = this.host.session.getChunk(point.chunkId)?.nodes.get(point.nodeId); if (!node) return undefined;
-    return { point, element, from, to, before: node.text!.slice(from, to), ...(wordV3DomPage(element) === undefined ? {} : { pageIndex: wordV3DomPage(element)! }) };
+    return { point, element, from, to, before: node.text!.slice(from, to), ...(wordDomPage(element) === undefined ? {} : { pageIndex: wordDomPage(element)! }) };
   }
   private startComposition(): void {
     if (!this.host.editable) return;
@@ -244,7 +244,7 @@ export class WordV3Input {
     this.inputPoint = next;
     this.host.pins.release("focus");
   }
-  private async adjacent(point: WordV3Point, backward: boolean): Promise<WordV3Point | undefined> {
+  private async adjacent(point: WordPoint, backward: boolean): Promise<WordPoint | undefined> {
     const descriptors = this.host.session.getStyles().word.chunks.filter(d => d.sectionIndex !== undefined), start = descriptors.findIndex(d => d.chunkId === point.chunkId);
     for (let i = start; i >= 0 && i < descriptors.length; i += backward ? -1 : 1) {
       const id = descriptors[i]!.chunkId; await this.host.session.ensureChunksLoaded([id]);
@@ -278,12 +278,12 @@ export class WordV3Input {
     if (event.key === "Escape") { this.host.commands.setFormatPainter("off"); this.host.changedSelection(); return; }
     if (this.host.editable && modifier && !event.altKey && !event.shiftKey && key === "d") {event.preventDefault();this.host.request?.("font");}
     else if (this.host.editable && modifier && event.altKey && key === "v") {event.preventDefault();this.host.request?.("paste-special");}
-    else if (this.host.editable && event.key === "Tab") {event.preventDefault();this.capture();this.execute(async()=>{const context=this.host.selection.range?.focus;if(!context)return;const cell=wordV3TableContext(this.host.session,context);if(cell){const table=this.host.session.getChunk(cell.chunkId)?.nodes.get(cell.tableId),cells=table?wordV3TableCells(table).cells:[],at=cells.findIndex(c=>c.node.nodeId===cell.cellNodeId),next=cells[at+(event.shiftKey?-1:1)];if(next){const find=(node:import("@doffi/core").WordNodeView):import("@doffi/core").WordNodeView|undefined=>node.text!==undefined?node:node.children.map(find).find(Boolean);const paragraph=find(next.node);if(paragraph){this.host.selection.set({chunkId:cell.chunkId,nodeId:paragraph.nodeId,offset:0});this.host.changedSelection();this.restore();}}return;}const node=this.host.session.getChunk(context.chunkId)?.nodes.get(context.nodeId),list=node?wordV3ListState(this.host.session,node):undefined;if(context.offset===0&&list?.numberingId){await this.host.session.setListNumbering(await this.host.commands.paragraphTargets(),list.numberingId,Math.max(0,Math.min(8,list.level+(event.shiftKey?-1:1))));return;}await this.host.session.insertTab(context,context.offset);this.host.selection.set({...context,offset:context.offset+1});this.host.changedSelection();});}
+    else if (this.host.editable && event.key === "Tab") {event.preventDefault();this.capture();this.execute(async()=>{const context=this.host.selection.range?.focus;if(!context)return;const cell=wordTableContext(this.host.session,context);if(cell){const table=this.host.session.getChunk(cell.chunkId)?.nodes.get(cell.tableId),cells=table?wordTableCells(table).cells:[],at=cells.findIndex(c=>c.node.nodeId===cell.cellNodeId),next=cells[at+(event.shiftKey?-1:1)];if(next){const find=(node:import("@doffi/core").WordNodeView):import("@doffi/core").WordNodeView|undefined=>node.text!==undefined?node:node.children.map(find).find(Boolean);const paragraph=find(next.node);if(paragraph){this.host.selection.set({chunkId:cell.chunkId,nodeId:paragraph.nodeId,offset:0});this.host.changedSelection();this.restore();}}return;}const node=this.host.session.getChunk(context.chunkId)?.nodes.get(context.nodeId),list=node?wordListState(this.host.session,node):undefined;if(context.offset===0&&list?.numberingId){await this.host.session.setListNumbering(await this.host.commands.paragraphTargets(),list.numberingId,Math.max(0,Math.min(8,list.level+(event.shiftKey?-1:1))));return;}await this.host.session.insertTab(context,context.offset);this.host.selection.set({...context,offset:context.offset+1});this.host.changedSelection();});}
     else if (modifier && !event.altKey && !event.shiftKey && (key === "p" || key === "g")) { event.preventDefault(); this.host.request?.(key === "p" ? "print" : "goto"); }
     else if (this.host.editable && modifier && event.key === "Enter") invoke(() => commands.insertPageBreak());
     else if (this.host.editable && modifier && !event.altKey && ["e", "l", "r", "j"].includes(key)) invoke(() => commands.setParagraphProperties({ align: key === "e" ? "center" : key === "l" ? "left" : key === "r" ? "right" : "justify" }));
     else if (this.host.editable && modifier && ["[", "]"].includes(key)) invoke(() => {
-      const pending = this.host.typingFormat, raw = pending && Object.prototype.hasOwnProperty.call(pending, "fontSize") ? pending.fontSize : wordV3SelectionFormat(this.host.session, this.host.selection.range)?.fontSize;
+      const pending = this.host.typingFormat, raw = pending && Object.prototype.hasOwnProperty.call(pending, "fontSize") ? pending.fontSize : wordSelectionFormat(this.host.session, this.host.selection.range)?.fontSize;
       const size = typeof raw === "number" ? raw : raw ? parseFloat(raw) * (/px$/i.test(raw) ? .75 : 1) : 12;
       return commands.setFontSize(Math.min(1638, Math.max(1, (Number.isFinite(size) ? size : 12) + (key === "]" ? 1 : -1))));
     });
@@ -305,11 +305,11 @@ export class WordV3Input {
   private pointerdown(event: PointerEvent): void {
     if (wordMarginPage(event)) return;
     this.host.clearTypingFormat?.();
-    const target = (event.composedPath()[0] as Node), native = wordV3NativeSelection(this.host.canvas.stage);
+    const target = (event.composedPath()[0] as Node), native = wordNativeSelection(this.host.canvas.stage);
     if (!this.host.canvas.stage.contains(target)) return;
     const view = this.host.canvas.stage.ownerDocument as Document & { caretRangeFromPoint?(x: number, y: number): Range | null; caretPositionFromPoint?(x: number, y: number): { offsetNode: Node; offset: number } | null };
     const hit = view.caretRangeFromPoint?.(event.clientX, event.clientY), position = view.caretPositionFromPoint?.(event.clientX, event.clientY);
-    let point = wordV3DomPoint(this.host.canvas.stage, hit?.startContainer ?? position?.offsetNode ?? native?.focusNode ?? target, hit?.startOffset ?? position?.offset ?? native?.focusOffset ?? 0);
+    let point = wordDomPoint(this.host.canvas.stage, hit?.startContainer ?? position?.offsetNode ?? native?.focusNode ?? target, hit?.startOffset ?? position?.offset ?? native?.focusOffset ?? 0);
     if (!point) {
       const element = target.nodeType === 1 ? target as Element : target.parentElement, span = element?.closest<HTMLElement>("[data-word-source-node]");
       if (span) {
@@ -318,13 +318,13 @@ export class WordV3Input {
         for (let text = walker.nextNode(); text; text = walker.nextNode()) for (let offset = 0; offset <= text.textContent!.length; offset++) {
           const probe = view.createRange(); probe.setStart(text, offset); probe.collapse(true); const rect = probe.getClientRects()[0]; if (!rect) continue;
           const next = Math.abs(event.clientX - rect.left) + Math.abs(event.clientY - (rect.top + rect.height / 2)) * 2;
-          if (next < distance) { distance = next; point = wordV3DomPoint(this.host.canvas.stage, text, offset); }
+          if (next < distance) { distance = next; point = wordDomPoint(this.host.canvas.stage, text, offset); }
         }
       }
     }
     if (!point) return;
     if (event.shiftKey && this.host.selection.range) { event.preventDefault(); this.host.selection.extend(point); this.host.changedSelection(); }
-    else { this.host.selection.set(point); if (this.host.editable) this.host.pins.pin("focus", point, wordV3DomPage(target)); }
+    else { this.host.selection.set(point); if (this.host.editable) this.host.pins.pin("focus", point, wordDomPage(target)); }
   }
   private clipboard(event: ClipboardEvent, cut: boolean): void {
     if (cut && !this.host.editable) { event.preventDefault(); return; }
@@ -333,8 +333,8 @@ export class WordV3Input {
     const prepared = this.host.selection.clipboardText();
     if (prepared !== undefined && event.clipboardData) {
       event.clipboardData.setData("text/plain", prepared);
-      const content = wordV3ClipboardContent(this.host.session, this.host.selection);
-      if (content) event.clipboardData.setData("text/html", wordV3ClipboardHtml(content));
+      const content = wordClipboardContent(this.host.session, this.host.selection);
+      if (content) event.clipboardData.setData("text/html", wordClipboardHtml(content));
       if (cut) this.execute(() => this.host.selection.delete());
       return;
     }
@@ -350,14 +350,14 @@ export class WordV3Input {
     });
   }
 
-  async paste(data: WordV3PasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> {
+  async paste(data: WordPasteData | WordClipboardContent | string, mode: WordPasteMode = "keepSource"): Promise<void> {
     if (!this.host.editable) throw new Error("Word paste requires edit mode.");
     if (this.composing) throw new Error("Finish IME composition before pasting.");
     const range = this.host.selection.range; if (!range) return;
     const files = mode !== "plainText" && typeof data === "object" && "images" in data ? data.images : undefined;
     const images = files?.length ? await clipboardRasters(files) : [];
     if (this.disposed || !this.host.editable || this.composing) return;
-    const content = parseWordV3Clipboard(data, this.host.canvas.stage.ownerDocument,images);
+    const content = parseWordClipboard(data, this.host.canvas.stage.ownerDocument,images);
     const point = await this.host.session.pasteContent(range, content, { mode });
     this.host.selection.set(point); this.host.pins.release("focus"); this.host.changedSelection();
   }

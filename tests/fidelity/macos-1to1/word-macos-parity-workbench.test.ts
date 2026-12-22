@@ -4,14 +4,14 @@ import { expect, it } from "vitest";
 import { readDocumentZip, writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { wordProducerDrawingFixture } from "./word-producer-drawing-fixture.js";
 import { macosWordDocx, macosWordTypography, wordParagraph, wordRun } from "./word-showcase-fixture.js";
-import { createWorkbenchV3Browser, reactWorkbenchTestHelpers, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, reactWorkbenchTestHelpers, workbenchRepository } from "../shared/workbench-v3-harness.js";
 
 /** These cases retain the user assertions from the macOS 2026-11-26/27
  * word-gap-closure / word-parity-1to1 / word-parity-wave2 UI cases. The input is
  * independent native OOXML; every change goes through today's Kernel session. */
 async function openMacParityWorkbench(input?: Uint8Array) {
   const bytes = Buffer.from(input ?? await readFile(workbenchRepository + "/examples/docx/01-text-numbering.docx"));
-  const h = await createWorkbenchV3Browser({ viewport: { width: 1440, height: 1000 }, entry: `
+  const h = await createWorkbenchBrowser({ viewport: { width: 1440, height: 1000 }, entry: `
 ${reactWorkbenchTestHelpers}
 import {InMemoryChunkStore,createWordKernelSession} from "@doffi/core";
 import {exportChunkedPackageToDocx,importDocxToChunkedPackage} from ${JSON.stringify(workbenchRepository + "/packages/office/src/docx-chunk-codec.ts")};

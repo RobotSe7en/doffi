@@ -1,26 +1,26 @@
 import { measureTable, plan, store } from "../shared/word-table.js";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 import { nativeTextBoxGridFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
 import { InMemoryChunkStore } from "@doffi/core";
 import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
 import { readDocumentZip, importDocxToChunkedPackage } from "@doffi/office";
-import { createWordV3Browser, wordStoreData, startWordV3MeasureTrace } from "../shared/word-browser-harness.mjs";
+import { createWordBrowser, wordStoreData, startWordMeasureTrace } from "../shared/word-browser-harness.mjs";
 vi.setConfig({ testTimeout: 5000 });
 const enc = new TextEncoder(), dec = new TextDecoder();
-let harness: Awaited<ReturnType<typeof createWordV3Browser>>;
-beforeAll(async () => { harness = await createWordV3Browser(); }, 120000);
+let harness: Awaited<ReturnType<typeof createWordBrowser>>;
+beforeAll(async () => { harness = await createWordBrowser(); }, 120000);
 afterAll(async () => { await harness?.close(); });
 async function install(source: InMemoryChunkStore): Promise<void> {
   await harness.page.evaluate(async data => {
-    const w = window as unknown as { wordV3Store(data: unknown): Promise<unknown>; testStore: unknown };
-    w.testStore = await w.wordV3Store(data);
+    const w = window as unknown as { wordStore(data: unknown): Promise<unknown>; testStore: unknown };
+    w.testStore = await w.wordStore(data);
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
   it.each(["fixed", "autofit"])("reuses complete floating batches around an edit and repaginates a 120-row %s table", async layout => {
-    const files = new Map(readDocumentZip(completeDocxV3Fixture({ images: true, tableRows: 120 })));
+    const files = new Map(readDocumentZip(completeDocxFixture({ images: true, tableRows: 120 })));
     const xml = dec.decode(files.get("word/document.xml")!);
     const drawing = xml.match(/<w:drawing.*?<\/w:drawing>/s)![0]
       .replace("<wp:inline>", '<wp:anchor simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>1800000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>')
@@ -44,7 +44,7 @@ describe("Word v3 actual Chromium", () => {
       const node = (text: string) => [...view.nodes.values()].find((n: any) => n.text === text).nodeId;
       let mode = "all";
       const create = (reuseUnchangedSuffix: boolean) => new api.OffscreenMeasurePool(host, session, new api.WordLayoutIndex(session.getStyles().word),
-        { reuseUnchangedSuffix, fonts: w.wordV3Fonts, revisionDisplay: () => mode });
+        { reuseUnchangedSuffix, fonts: w.wordFonts, revisionDisplay: () => mode });
       const pool = create(true);
       const equivalent: boolean[] = [];
       const check = async () => {
@@ -107,7 +107,7 @@ describe("Word v3 actual Chromium", () => {
       const session = api.createWordKernelSession({ actorId: "keep", store: w.testStore, clientOptions: { inlineFallback: true } });
       await session.open();
       const create = (reuseUnchangedSuffix: boolean) => new api.OffscreenMeasurePool(document.getElementById("host"),
-        session, new api.WordLayoutIndex(session.getStyles().word), { reuseUnchangedSuffix, fonts: w.wordV3Fonts });
+        session, new api.WordLayoutIndex(session.getStyles().word), { reuseUnchangedSuffix, fonts: w.wordFonts });
       const pool = create(true);
       try {
         const old = await pool.request(id, "viewport");
@@ -137,12 +137,12 @@ describe("Word v3 actual Chromium", () => {
     await install(source);
     const result=await harness.page.evaluate(async()=>{
       const w=window as unknown as Record<string,any>,api=w.wordV3,s=api.createWordKernelSession({actorId:"merges",store:w.testStore,clientOptions:{inlineFallback:true}});
-      await s.open(); const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordV3Fonts});
+      await s.open(); const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordFonts});
       try {
         await canvas.ready;await canvas.measureAll();
         const rows=[...canvas.stage.querySelectorAll("tr")] as HTMLTableRowElement[];
         const tops=rows.map(row=>row.getBoundingClientRect().top*.75);
-        return {pages:canvas.layout.pageCount(),local:w.wordV3Fonts.some((face:any)=>face.family==="DengXian"),tops};
+        return {pages:canvas.layout.pageCount(),local:w.wordFonts.some((face:any)=>face.family==="DengXian"),tops};
       } finally {canvas.dispose();await s.dispose()}
     });
     expect(result.pages).toBe(1);
@@ -159,10 +159,10 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string,any>>(`(async()=>{
       const api=window.wordV3,s=api.createWordKernelSession({actorId:"mixed",store:window.testStore,clientOptions:{inlineFallback:true}});
       await s.open();
-      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:window.wordV3Fonts});
+      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:window.wordFonts});
       try {
         await canvas.ready;await canvas.measureAll();
-        const pages=canvas.layout.pageCount(), local=window.wordV3Fonts.some(face=>face.family==="SimSun");
+        const pages=canvas.layout.pageCount(), local=window.wordFonts.some(face=>face.family==="SimSun");
         await canvas.jumpToPage(pages-1);await canvas.syncViewport();
         const final=canvas.stage.querySelector('[data-word-page-index="'+(pages-1)+'"]').textContent.trim();
         return {pages,final,local};
@@ -181,7 +181,7 @@ describe("Word v3 actual Chromium", () => {
       const w=window as unknown as Record<string,any>,api=w.wordV3,s=api.createWordKernelSession({actorId:"break",store:w.testStore,clientOptions:{inlineFallback:true}});
       await s.open();
       const split=await s.insertSectionBreak("p0",2,kind);
-      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordV3Fonts});
+      const canvas=new api.VirtualizedWordCanvas(document.getElementById("host"),s,{background:false,fonts:w.wordFonts});
       try {
         await canvas.ready;await canvas.measureAll();
         const block=canvas.layout.getChunk("s0.c0").blocks.find((n:any)=>n.blockId===split.nodeId);
@@ -196,7 +196,7 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string, number>>(`(async()=>{
       const api=window.wordV3,session=api.createWordKernelSession({actorId:"eviction",store:window.testStore,clientOptions:{inlineFallback:true}});
       await session.open();
-      const host=document.getElementById("host"),canvas=new api.VirtualizedWordCanvas(host,session,{fonts:window.wordV3Fonts,background:false});
+      const host=document.getElementById("host"),canvas=new api.VirtualizedWordCanvas(host,session,{fonts:window.wordFonts,background:false});
       try {
         await canvas.ready;
         for(const id of canvas.layout.chunkIds) await canvas.measurePool.request(id,"background");
@@ -224,7 +224,7 @@ describe("Word v3 actual Chromium", () => {
       const session = api.createWordKernelSession({actorId:"ahead",store:w.testStore,clientOptions:{inlineFallback:true}});
       await session.open();
       const host = document.getElementById("host")!;
-      const canvas = new api.VirtualizedWordCanvas(host,session,{fonts:w.wordV3Fonts,background:false});
+      const canvas = new api.VirtualizedWordCanvas(host,session,{fonts:w.wordFonts,background:false});
       const frame = window.requestAnimationFrame;
       try {
         // Paint with only the first source ready. Hold this frame while the
@@ -258,7 +258,7 @@ describe("Word v3 actual Chromium", () => {
     await install(source);
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const w=window.wordV3,session=w.createWordKernelSession({actorId:'words',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const host=document.getElementById('host'),id=session.getChunk('s0.c0').blocks[0].nodeId,canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordV3Fonts});
+      const host=document.getElementById('host'),id=session.getChunk('s0.c0').blocks[0].nodeId,canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordFonts});
       const read=()=>{const p=canvas.stage.querySelector('[data-node-id="'+id+'"]');return {flow:p.closest('section')!==null,paragraph:getComputedStyle(p).textDecorationLine,textRuns:p.querySelectorAll('.sdk-word-text-run').length,words:[...p.querySelectorAll('.sdk-word-text-run')].some(n=>n.style.getPropertyValue('--word-underline-style')==='words')}};
       try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const before=read();
         await session.insertText(id,5,' New');await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();
@@ -275,13 +275,13 @@ describe("Word v3 actual Chromium", () => {
   it("recomposes only changed plain paragraphs while preserving cached siblings and keep-next lookahead", async () => {
     await install(await store(plan(Array.from({ length: 9 }, (_, i) => `<p data-node-id="p${i}" class="word-normal"${i === 7 ? ' style="break-after:avoid"' : ''}>中文 ABC 𠀀️ ${i}</p>`).join(""))));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
-      const w=window.wordV3,session=w.createWordKernelSession({actorId:'mixed-language',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();window.__wordV3DigestCalls=0;
-      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});let fresh;
+      const w=window.wordV3,session=w.createWordKernelSession({actorId:'mixed-language',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();window.__wordDigestCalls=0;
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{fonts:window.wordFonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});let fresh;
       try{await pool.measureAll();const before=pool.languageCache.stats.restoredBlocks,id=index.chunkIds[0];
         await session.formatText('p0',0,2,{bold:true,eastAsia:'"Doffi Kai SC"'});pool.invalidate([id]);await pool.measureAll();
         const restored=pool.languageCache.stats.restoredBlocks-before,actual=pool.get(id),freshIndex=new w.WordLayoutIndex(session.getStyles().word);
-        fresh=new w.OffscreenMeasurePool(host,session,freshIndex,{fonts:window.wordV3Fonts,onMeasured:r=>freshIndex.updateChunkMetrics(r.chunkId,r.metrics)});await fresh.measureAll();
-        const expected=fresh.get(id);return {restored,fragments:JSON.stringify(actual.fragments)===JSON.stringify(expected.fragments),metrics:JSON.stringify(actual.metrics)===JSON.stringify(expected.metrics),digest:window.__wordV3DigestCalls};
+        fresh=new w.OffscreenMeasurePool(host,session,freshIndex,{fonts:window.wordFonts,onMeasured:r=>freshIndex.updateChunkMetrics(r.chunkId,r.metrics)});await fresh.measureAll();
+        const expected=fresh.get(id);return {restored,fragments:JSON.stringify(actual.fragments)===JSON.stringify(expected.fragments),metrics:JSON.stringify(actual.metrics)===JSON.stringify(expected.metrics),digest:window.__wordDigestCalls};
       }finally{fresh?.dispose();pool.dispose();await session.dispose();host.replaceChildren();}
     })()`);
     expect(result.restored).toBeGreaterThanOrEqual(7); expect(result.fragments).toBe(true); expect(result.metrics).toBe(true); expect(result.digest).toBe(0);
@@ -296,7 +296,7 @@ describe("Word v3 actual Chromium", () => {
       const create = () => {
         const index = new api.WordLayoutIndex(session.getStyles().word);
         return new api.OffscreenMeasurePool(document.getElementById("host"), session, index, {
-          fonts: w.wordV3Fonts, onMeasured: (r: any) => index.updateChunkMetrics(r.chunkId, r.metrics),
+          fonts: w.wordFonts, onMeasured: (r: any) => index.updateChunkMetrics(r.chunkId, r.metrics),
         });
       };
       const pool = create();
@@ -325,7 +325,7 @@ describe("Word v3 actual Chromium", () => {
     await install(await store(plan('<p data-node-id="p0" class="word-normal">首段</p><p data-node-id="p1" class="word-normal">中文ABC</p>', 1)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const w=window.wordV3,session=w.createWordKernelSession({actorId:'font-cache',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{reuseUnchangedSuffix:true,fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const host=document.getElementById('host'),index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(host,session,index,{reuseUnchangedSuffix:true,fonts:window.wordFonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
       try{await pool.measureAll();const id=index.chunkIds[1],first=index.chunkIds[0],before=pool.get(id),restored=pool.languageCache.stats.restoredBlocks;pool.fontState.requests.clear();
         index.updateChunkMetrics(first,{...index.getChunk(first),heightPx:index.getChunk(first).heightPx+3});await pool.request(id,'viewport');
         const reused=pool.languageCache.stats.restoredBlocks>restored,requestEntries=pool.fontState.requests.size,reprojected=pool.get(id)!==before;
@@ -341,8 +341,8 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<{ cold: string[]; first: boolean; invalidateReads: string[]; pinned: boolean; rangeStill: boolean; released: boolean; noOld: boolean; tail: boolean; nodes: number; pages: number; poolEmpty: boolean; digest: number; disposed: number[]; splitMounted: boolean; preserved: boolean; protectedDuringRefinement: boolean }>(`(async () => {
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3, store=window.testStore, reads=[], slices=[];
       const read=store.readChunk.bind(store); store.readChunk=async id=>{reads.push(id);return read(id)};
-      const session=createWordKernelSession({actorId:'test',store,clientOptions:{inlineFallback:true}});await session.open();window.__wordV3DigestCalls=0;
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false,onSlice:ms=>slices.push(ms)});await canvas.ready;
+      const session=createWordKernelSession({actorId:'test',store,clientOptions:{inlineFallback:true}});await session.open();window.__wordDigestCalls=0;
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false,onSlice:ms=>slices.push(ms)});await canvas.ready;
       const cold=[...reads], first=canvas.stage.querySelector('[data-node-id="p0"]'),earlyPin=canvas.pinBlock('s0.c0','p0');
       await session.insertText('p0',0,'改'); const before=reads.length; await canvas.invalidateChunks(['s0.c0']); const invalidateReads=reads.slice(before);
       await canvas.measureAll(); const protectedDuringRefinement=first===canvas.stage.querySelector('[data-node-id="p0"]');canvas.unpin(earlyPin);await canvas.syncViewport(); const firstStable=canvas.stage.querySelector('[data-node-id="p0"]');
@@ -357,7 +357,7 @@ describe("Word v3 actual Chromium", () => {
       const splitMounted=Boolean(canvas.stage.querySelector('[data-node-id="'+split+'"]')),preserved=unchanged===canvas.stage.querySelector('[data-node-id="p0"]');canvas.unpin(preservePin);
       const poolEmpty=canvas.measurePool.element.childNodes.length===0;
       const stage=canvas.stage,pool=canvas.measurePool.element;canvas.dispose();await session.dispose();
-      return {cold,first:Boolean(first),invalidateReads,pinned,rangeStill,released,noOld,tail,nodes,pages,poolEmpty,splitMounted,preserved,protectedDuringRefinement,digest:window.__wordV3DigestCalls,disposed:[stage.childNodes.length,pool.childNodes.length]};
+      return {cold,first:Boolean(first),invalidateReads,pinned,rangeStill,released,noOld,tail,nodes,pages,poolEmpty,splitMounted,preserved,protectedDuringRefinement,digest:window.__wordDigestCalls,disposed:[stage.childNodes.length,pool.childNodes.length]};
     })()`);
     expect(result.cold).toEqual(["s0.c0"]); expect(result.first).toBe(true);
     expect(result.invalidateReads).toEqual([]); expect(result.pinned).toBe(true); expect(result.rangeStill).toBe(true); expect(result.released).toBe(true);
@@ -372,7 +372,7 @@ describe("Word v3 actual Chromium", () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">前段</p><p class="word-normal" data-node-id="p1">后段</p>', 1)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const w=window.wordV3,session=w.createWordKernelSession({actorId:'subpixel',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const index=new w.WordLayoutIndex(session.getStyles().word),pool=new w.OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordFonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
       try{await pool.measureAll();const [first,last]=index.chunkIds,before=pool.get(last),prefix=index.getChunk(first);index.updateChunkMetrics(first,{...prefix,heightPx:prefix.heightPx+.02});
       const expected=index.chunkStartInset(last),after=await pool.request(last,'background'),unchanged=await pool.request(last,'background');
       return {remeasured:after!==before,inset:after.metrics.startInsetPx,expected,cached:unchanged===after};}finally{pool.dispose();await session.dispose()}
@@ -390,7 +390,7 @@ describe("Word v3 actual Chromium", () => {
       session.ensureChunksLoaded=async ids=>(await ensure(ids)).map(v=>{const d=styles.word.chunks.find(d=>d.chunkId===v.chunkId),root=v.nodes.get(d.rootNodeId),nodes=new Map(v.nodes);nodes.set(d.rootNodeId,{...root,properties:{...root.properties,styleAncestry:[{kind:'element',tagName:'body',attributes:{style:d.sectionIndex===0?'--section-value:red;--only-first:11':'--section-value:blue'},children:[]},...(root.properties.styleAncestry??[]).filter(a=>a.tagName!=='body')]}});return {...v,nodes}});
       const host=document.createElement('div');document.body.append(host);const root=host.attachShadow({mode:'open'}),measure=document.createElement('div');root.append(measure);
       const values=[],computed=window.getComputedStyle;window.getComputedStyle=function(e,...args){const css=computed.call(window,e,...args);if(e.matches('p[data-node-id]'))values.push([e.dataset.nodeId,css.getPropertyValue('--section-value').trim(),css.getPropertyValue('--only-first').trim()]);return css};
-      const index=new WordLayoutIndex(styles.word),pool=new OffscreenMeasurePool(measure,session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)}),before=pool.element.style.cssText,theme=root.querySelector('style[data-sdk-source-styles]');
+      const index=new WordLayoutIndex(styles.word),pool=new OffscreenMeasurePool(measure,session,index,{fonts:window.wordFonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)}),before=pool.element.style.cssText,theme=root.querySelector('style[data-sdk-source-styles]');
       let themeMutations=0;const observer=new MutationObserver(rs=>{for(const r of rs)for(const n of [...r.addedNodes,...r.removedNodes])if(n===theme||n.nodeType===1&&n.matches('style[data-sdk-source-styles]'))themeMutations++});observer.observe(root,{childList:true,subtree:true});
       try{await pool.measureAll();pool.invalidate(index.chunkIds);await pool.measureAll();return {values,unchanged:before===pool.element.style.cssText,empty:pool.element.childNodes.length,themes:root.querySelectorAll('style[data-sdk-source-styles]').length,themeMutations};}
       finally{window.getComputedStyle=computed;observer.disconnect();pool.dispose();host.remove();await session.dispose()}
@@ -402,7 +402,7 @@ describe("Word v3 actual Chromium", () => {
   });
   it("positions h4 and table margins exactly once in viewport fragments", async () => {
     await install(await store(plan('<h4 data-node-id="heading" style="margin-top:30px;margin-bottom:10px">四级标题</h4><table data-node-id="table" style="margin-top:25px;margin-bottom:10px"><tbody><tr data-node-id="row"><td data-node-id="cell"><p class="word-normal" data-node-id="text">表格</p></td></tr></tbody></table>')));
-    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'margins',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const fragments=canvas.measurePool.get('s0.c0').fragments;const result=['heading','table'].map(id=>{const e=canvas.stage.querySelector('[data-node-id="'+id+'"]'),body=e.closest('.word-v3-body');return {id,expected:fragments.find(f=>f.blockId===id).topPx,actual:e.getBoundingClientRect().top-body.getBoundingClientRect().top,margin:getComputedStyle(e).marginTop}});canvas.dispose();await session.dispose();return result})()`);
+    const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'margins',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const fragments=canvas.measurePool.get('s0.c0').fragments;const result=['heading','table'].map(id=>{const e=canvas.stage.querySelector('[data-node-id="'+id+'"]'),body=e.closest('.word-v3-body');return {id,expected:fragments.find(f=>f.blockId===id).topPx,actual:e.getBoundingClientRect().top-body.getBoundingClientRect().top,margin:getComputedStyle(e).marginTop}});canvas.dispose();await session.dispose();return result})()`);
     for (const item of result as unknown as { expected: number; actual: number; margin: string }[]) { expect(item.actual).toBeCloseTo(item.expected, 1); expect(item.margin).toBe("0px"); }
   });
   it("shrinks dense overscan before the DOM limit and rejects excessive explicit pins", async () => {
@@ -410,7 +410,7 @@ describe("Word v3 actual Chromium", () => {
     await install(await store(plan(tables, 1)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'dense',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const host=document.getElementById('host'),height=host.style.height;host.style.height='1300px';const errors=[];
-      const canvas=mountVirtualizedWordCanvas(host,session,{fonts:window.wordV3Fonts,overscan:8,background:false,onError:e=>errors.push(e.code)});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(4);await canvas.syncViewport();
+      const canvas=mountVirtualizedWordCanvas(host,session,{fonts:window.wordFonts,overscan:8,background:false,onError:e=>errors.push(e.code)});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(4);await canvas.syncViewport();
       const query=canvas.stage.querySelectorAll.bind(canvas.stage);canvas.stage.querySelectorAll=function(s){if(s==='*')throw Error('whole-stage scan');return query(s)};
       await canvas.syncViewport();const count=query('*').length,mountedWindow=canvas.window(),visible=[canvas.layout.pageAtScrollY(canvas.element.scrollTop),canvas.layout.pageAtScrollY(canvas.element.scrollTop+canvas.element.clientHeight)],visibleMounted=visible.every(i=>canvas.stage.querySelector('[data-word-page-index="'+i+'"]'));
       const before=[...errors];canvas.pinPageRange(0,9);let rejection;try{await canvas.syncViewport()}catch(e){rejection=e.code}for(let i=0;i<4;i++)await new Promise(r=>requestAnimationFrame(r));rejection??=errors.find(e=>e==='ResourceLimitExceeded');canvas.dispose();host.style.height=height;await session.dispose();return {count,mounted:mountedWindow.mountedPages.length,visibleMounted,before,rejection};
@@ -420,9 +420,9 @@ describe("Word v3 actual Chromium", () => {
   it.each([false, true])("batches paragraphs (page breaks: %s) without background progress and bounds the keep probe", async pageBreaks => {
     await install(await store(plan(Array.from({ length: 24 }, (_, i) => `<p class="word-normal" data-node-id="p${i}"${pageBreaks ? ' style="break-before:page"' : ''}>正文 ${i}</p>`).join(""), 24)));
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
-      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool,createWordChunkDom,wordTableRowSlice,releaseWordChunkScope}=window.wordV3;const session=createWordKernelSession({actorId:'batches',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();let units=0,progress=0;const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onProgress:()=>progress++,onUnitStart:()=>units++});const measured=await pool.request('s0.c0','background');
+      const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool,createWordChunkDom,wordTableRowSlice,releaseWordChunkScope}=window.wordV3;const session=createWordKernelSession({actorId:'batches',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();let units=0,progress=0;const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordFonts,onProgress:()=>progress++,onUnitStart:()=>units++});const measured=await pool.request('s0.c0','background');
       const view=session.getChunk('s0.c0'),descriptor=index.descriptor('s0.c0'),p=view.blocks[0],row=i=>({nodeId:'r'+i,kind:'row',tagName:'tr',attributes:{'data-node-id':'r'+i},properties:{},children:[]}),table={nodeId:'big',kind:'table',tagName:'table',attributes:{'data-node-id':'big'},properties:{},children:Array.from({length:520},(_,i)=>row(i))};let probes=0;
-      const probe=()=>{probes++;return wordTableRowSlice(table,0,1,false)};const options={limits:pool.limits,fonts:window.wordV3Fonts,scope:pool.element,sharedThemeStyle:document.querySelector('style[data-sdk-source-styles]'),blocks:[p],lookahead:probe};let dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,options);const normalRows=dom.flow.querySelectorAll('tr').length;dom.dispose();
+      const probe=()=>{probes++;return wordTableRowSlice(table,0,1,false)};const options={limits:pool.limits,fonts:window.wordFonts,scope:pool.element,sharedThemeStyle:document.querySelector('style[data-sdk-source-styles]'),blocks:[p],lookahead:probe};let dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,options);const normalRows=dom.flow.querySelectorAll('tr').length;dom.dispose();
       const keep={...p,attributes:{...p.attributes,style:'break-after:avoid'}};dom=await createWordChunkDom(document,pool.element,view,session.getStyles(),descriptor,{...options,blocks:[keep]});const keepRows=dom.flow.querySelectorAll('tr').length;dom.dispose();pool.dispose();await session.dispose();return {units,progress,blocks:measured.metrics.blocks.length,pageCount:measured.metrics.pageCount,starts:measured.metrics.blocks.map(block=>block.startPage),normalRows,keepRows,probes};
     })()`);
     expect(result.units).toBeLessThanOrEqual(4); expect(result.progress).toBe(0); expect(result.blocks).toBe(24); expect(result.normalRows).toBe(0); expect(result.keepRows).toBe(1); expect(result.probes).toBe(1);
@@ -445,10 +445,10 @@ describe("Word v3 actual Chromium", () => {
     await importDocxToChunkedPackage(new Uint8Array(await readFile(new URL(`../../../examples/docx/${name}.docx`, import.meta.url))), s, { documentId: name, blocksPerChunk: 2 });
     await install(s);
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
-      const {createWordKernelSession,mountVirtualizedWordCanvas,renderWordV3Print}=window.wordV3;
+      const {createWordKernelSession,mountVirtualizedWordCanvas,renderWordPrint}=window.wordV3;
       const session=createWordKernelSession({actorId:'parity',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();
-      const print=await renderWordV3Print(session,{fonts:window.wordV3Fonts});const ownership=p=>{const nodes=[...p.querySelectorAll('.word-v3-body [data-node-id]')];return [nodes[0]?.dataset.nodeId??null,nodes[nodes.length-1]?.dataset.nodeId??null]};
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;await canvas.measureAll();
+      const print=await renderWordPrint(session,{fonts:window.wordFonts});const ownership=p=>{const nodes=[...p.querySelectorAll('.word-v3-body [data-node-id]')];return [nodes[0]?.dataset.nodeId??null,nodes[nodes.length-1]?.dataset.nodeId??null]};
       const pairs=[];for(let i=0;i<print.pages.length;i++){await canvas.jumpToPage(i);await canvas.syncViewport();pairs.push([ownership(canvas.stage.querySelector('[data-word-page-index="'+i+'"]')),ownership(print.pages[i])]);}
       const result={canvas:canvas.layout.pageCount(),print:print.pages.length,pairs};print.dispose();canvas.dispose();await session.dispose();return result;
     })()`);
@@ -459,7 +459,7 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<{ pages: number; left: number; right: number; splitLines: number }>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'columns',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(0);await canvas.syncViewport();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.jumpToPage(0);await canvas.syncViewport();
       const textRect=id=>{const node=canvas.stage.querySelector('[data-node-id="'+id+'"]'),walker=document.createTreeWalker(node,4),range=document.createRange();range.selectNodeContents(walker.nextNode());return range.getBoundingClientRect()};
       const result={pages:canvas.layout.pageCount(),left:textRect('p0').left,right:textRect('p5').left,splitLines:canvas.stage.querySelectorAll('p .sdk-page-gap').length};canvas.dispose();await session.dispose();return result;
     })()`);
@@ -490,7 +490,7 @@ describe("Word v3 actual Chromium", () => {
       const w = window as unknown as Record<string, any>;
       const session = w.wordV3.createWordKernelSession({ actorId: "mixed-flow", store: w.testStore, clientOptions: { inlineFallback: true } });
       await session.open();
-      const canvas = new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"), session, { fonts: w.wordV3Fonts, background: false });
+      const canvas = new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"), session, { fonts: w.wordFonts, background: false });
       try {
         await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
         const pages = [...(canvas.stage as HTMLElement).querySelectorAll(".word-v3-page")];
@@ -524,7 +524,7 @@ describe("Word v3 actual Chromium", () => {
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;
       const session=createWordKernelSession({actorId:'continuation',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();await session.mergeParagraphs('p0','p1');
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;await canvas.measureAll();await canvas.syncViewport();
       const result={paragraphs:canvas.stage.querySelectorAll('p').length,text:canvas.stage.querySelector('p')?.textContent,projection:canvas.stage.querySelector('[data-word-source-node="p1"]')?.dataset.wordFrom};canvas.dispose();await session.dispose();return result;
     })()`);
     expect(result).toEqual({ paragraphs: 1, text: "甲乙丙丁", projection: "0" });
@@ -535,7 +535,7 @@ describe("Word v3 actual Chromium", () => {
       const {createWordKernelSession,WordLayoutIndex,OffscreenMeasurePool}=window.wordV3,reads=[],slices=[];
       const store=window.testStore,read=store.readChunk.bind(store);store.readChunk=async id=>{reads.push(id);return read(id)};
       const session=createWordKernelSession({actorId:'pool',store,clientOptions:{inlineFallback:true}});await session.open();reads.length=0;
-      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,sliceBudgetMs:5,onSlice:ms=>slices.push(ms),onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordFonts,sliceBudgetMs:5,onSlice:ms=>slices.push(ms),onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
       const stale=pool.request('s0.c1','background').catch(e=>e.code);pool.preempt();const cancelled=await stale;
       const near=pool.request('s0.c2','nearby'),target=pool.request('s0.c3','viewport');await Promise.all([near,target]);
       const empty=pool.element.childNodes.length;const pending=pool.request('s0.c1','background').catch(e=>e.code);pool.dispose();const disposed=await pending;
@@ -551,7 +551,7 @@ describe("Word v3 actual Chromium", () => {
       let release,started;const waiting=new Promise(r=>{started=r}),gate=new Promise(r=>{release=r});
       store.readChunk=async id=>{if(id==='s0.c1'){started();await gate}return read(id)};
       const session=createWordKernelSession({actorId:'cancel-active',store,clientOptions:{inlineFallback:true}});await session.open();
-      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordV3Fonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
+      const index=new WordLayoutIndex(session.getStyles().word),pool=new OffscreenMeasurePool(document.getElementById('host'),session,index,{fonts:window.wordFonts,onMeasured:r=>index.updateChunkMetrics(r.chunkId,r.metrics)});
       const stale=pool.request('s0.c1','viewport').catch(e=>e.code);await waiting;pool.preempt(true);
       const target=await Promise.race([pool.request('s0.c3','viewport'),new Promise((_,reject)=>setTimeout(()=>reject(new Error('target remained blocked behind old read')),1000))]);
       const cancelled=await stale;release();await session.ensureChunksLoaded(['s0.c1']);await new Promise(r=>setTimeout(r,0));
@@ -561,7 +561,7 @@ describe("Word v3 actual Chromium", () => {
   });
   it("settles a genuinely empty section and releases its blank page", async () => {
     await install(await store(plan("")));
-    const result = await harness.page.evaluate<{ pages: number; dom: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'empty',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;const result={pages:canvas.layout.pageCount(),dom:canvas.stage.querySelectorAll('[data-word-page-index]').length};canvas.dispose();await session.dispose();return result;})()`);
+    const result = await harness.page.evaluate<{ pages: number; dom: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'empty',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;const result={pages:canvas.layout.pageCount(),dom:canvas.stage.querySelectorAll('[data-word-page-index]').length};canvas.dispose();await session.dispose();return result;})()`);
     expect(result).toEqual({ pages: 1, dom: 1 });
   });
   it("lets a newer canvas jump own the target window while the older read is still pending", async () => {
@@ -571,7 +571,7 @@ describe("Word v3 actual Chromium", () => {
       let release,started;const waiting=new Promise(r=>{started=r}),gate=new Promise(r=>{release=r});
       store.readChunk=async id=>{if(id==='s0.c90'){started();await gate}return read(id)};
       const session=createWordKernelSession({actorId:'jump-race',store,clientOptions:{inlineFallback:true}});await session.open();
-      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;
+      const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;
       const old=canvas.jumpToNode('p1800','s0.c90').then(()=> 'unexpected success',e=>e.code);await waiting;
       await canvas.jumpToNode('p1999','s0.c99');await canvas.syncViewport();const target=Boolean(canvas.stage.querySelector('[data-node-id="p1999"]'));
       const stale=await old;release();await session.ensureChunksLoaded(['s0.c90']);await new Promise(r=>setTimeout(r,0));await canvas.syncViewport();
@@ -584,16 +584,16 @@ describe("Word v3 actual Chromium", () => {
   it("uses authored paragraph-mark formatting through run wrappers and after insert/undo", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0"><span data-node-id="mark0" data-word-paragraph-mark="true" style="font-size:24pt"></span></p>')));
     const result = await harness.page.evaluate<{ empty: number; edited: number; undo: number }>(`(async()=>{
-      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'mark-format',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;await canvas.measureAll();const size=()=>parseFloat(getComputedStyle(canvas.stage.querySelector('p[data-node-id="p0"]')).fontSize);const empty=size();await session.insertText('p0',0,'x');await canvas.invalidateChunks(['s0.c0']);const edited=size();await session.undo();await canvas.invalidateChunks(['s0.c0']);const undo=size();canvas.dispose();await session.dispose();return {empty,edited,undo};})()`);
+      const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const session=createWordKernelSession({actorId:'mark-format',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;await canvas.measureAll();const size=()=>parseFloat(getComputedStyle(canvas.stage.querySelector('p[data-node-id="p0"]')).fontSize);const empty=size();await session.insertText('p0',0,'x');await canvas.invalidateChunks(['s0.c0']);const edited=size();await session.undo();await canvas.invalidateChunks(['s0.c0']);const undo=size();canvas.dispose();await session.dispose();return {empty,edited,undo};})()`);
     expect(result.empty).toBe(32); expect(result.edited).toBe(16); expect(result.undo).toBe(32);
   });
   it("releases its private metric face from the shared host document", async () => {
     await install(await store(plan('<p class="word-normal" data-node-id="p0">中文字体</p>')));
-    const result = await harness.page.evaluate<{ before: number; during: number; after: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const count=()=>[...document.fonts].filter(f=>f.family.startsWith('Doffi Metric Probe ')).length;const before=count();const session=createWordKernelSession({actorId:'font-dispose',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordV3Fonts,background:false});await canvas.ready;const during=count();canvas.dispose();await session.dispose();return {before,during,after:count()};})()`);
+    const result = await harness.page.evaluate<{ before: number; during: number; after: number }>(`(async()=>{const {createWordKernelSession,mountVirtualizedWordCanvas}=window.wordV3;const count=()=>[...document.fonts].filter(f=>f.family.startsWith('Doffi Metric Probe ')).length;const before=count();const session=createWordKernelSession({actorId:'font-dispose',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const canvas=mountVirtualizedWordCanvas(document.getElementById('host'),session,{fonts:window.wordFonts,background:false});await canvas.ready;const during=count();canvas.dispose();await session.dispose();return {before,during,after:count()};})()`);
     expect(result.during).toBe(result.before + 1); expect(result.after).toBe(result.before);
   });
   it("calibrates trace occupancy independently of asynchronous waiting", async () => {
-    const stop = await startWordV3MeasureTrace(harness.browser);
+    const stop = await startWordMeasureTrace(harness.browser);
     await harness.page.evaluate(() => { performance.mark("doffi-word-v3-unit-start"); const start = performance.now(); while (performance.now() - start < 20) { /* known synchronous workload */ } performance.mark("doffi-word-v3-unit-end"); });
     const trace = await stop(); expect(trace.maxMeasureTaskMs).toBeGreaterThanOrEqual(18); expect(trace.measuredTasks).toBeGreaterThan(0);
   });
@@ -606,6 +606,6 @@ describe("Word v3 actual Chromium", () => {
 
 it("repaints native run shading on a retained page without overriding highlights",async()=>{
  await install(await store(plan('<p data-node-id="p0">shading sample</p>')));
- const result=await harness.page.evaluate<Record<string,any>>(`(async()=>{const w=window.wordV3,session=w.createWordKernelSession({actorId:'retained-shading',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const host=document.getElementById('host'),canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordV3Fonts});try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const page=canvas.stage.querySelector('.word-v3-page');const update=async(format)=>{await session.formatText('p0',0,7,format);await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();const run=canvas.stage.querySelector('.sdk-word-text-run');return{background:getComputedStyle(run).backgroundColor,authored:run.style.getPropertyValue('--sdk-word-authored-background'),same:page===canvas.stage.querySelector('.word-v3-page')}};return{shaded:await update({runShading:'#aabbcc'}),highlighted:await update({background:'#ffff00'})};}finally{canvas.dispose();await session.dispose();host.replaceChildren();}})()`);
+ const result=await harness.page.evaluate<Record<string,any>>(`(async()=>{const w=window.wordV3,session=w.createWordKernelSession({actorId:'retained-shading',store:window.testStore,clientOptions:{inlineFallback:true}});await session.open();const host=document.getElementById('host'),canvas=new w.VirtualizedWordCanvas(host,session,{background:false,fonts:window.wordFonts});try{await canvas.ready;await canvas.measureAll();await canvas.syncViewport();const page=canvas.stage.querySelector('.word-v3-page');const update=async(format)=>{await session.formatText('p0',0,7,format);await canvas.invalidateChunks(['s0.c0']);await canvas.measureAll();await canvas.syncViewport();const run=canvas.stage.querySelector('.sdk-word-text-run');return{background:getComputedStyle(run).backgroundColor,authored:run.style.getPropertyValue('--sdk-word-authored-background'),same:page===canvas.stage.querySelector('.word-v3-page')}};return{shaded:await update({runShading:'#aabbcc'}),highlighted:await update({background:'#ffff00'})};}finally{canvas.dispose();await session.dispose();host.replaceChildren();}})()`);
  expect(result.shaded).toMatchObject({background:"rgb(170, 187, 204)",authored:"#aabbcc",same:true});expect(result.highlighted).toMatchObject({background:"rgb(255, 255, 0)",same:true});
 });

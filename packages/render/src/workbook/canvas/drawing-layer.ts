@@ -1,6 +1,6 @@
 import { WorkbookDrawingControls, type WorkbookDrawingInteraction } from "./drawing-controls.js";
 import { createWorkbookNumberFormatter, DocumentError } from "@doffi/core";
-import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import { projectWorkbookPreview } from "@doffi/core/internal";
 import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, WorkbookKernelSession, WorkbookSheetAxisMetrics } from "@doffi/core";
 import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { WorkbookContentSources } from "../content-source.js";
@@ -11,18 +11,18 @@ import type { WorkbookDrawingDiagnostic, WorkbookDrawingLayout } from "../drawin
 import type { WorkbookViewportLayout, WorkbookPane } from "../viewport.js";
 import type { WorkbookWindowFrame } from "../window-loader.js";
 import { FontProbeCache } from "../../font-probe-cache.js";
-import { WorkbookV3DrawingAssets } from "./drawing-assets.js";
+import { WorkbookDrawingAssets } from "./drawing-assets.js";
 import type { FontResolution } from "../../contracts.js";
 
 /** A bounded object projection above the Canvas grid. It never creates cell
  * DOM, imports Office bytes or owns an alternate editable document model. */
-export class WorkbookV3DrawingLayer {
+export class WorkbookDrawingLayer {
   readonly element: HTMLDivElement;
   private readonly source: HTMLDivElement;
   private readonly view: HTMLDivElement;
   private readonly style: HTMLStyleElement;
   private readonly probes = new FontProbeCache();
-  private readonly assets = new WorkbookV3DrawingAssets();
+  private readonly assets = new WorkbookDrawingAssets();
   private sources: WorkbookContentSources | undefined;
   private snapshot: LegacyWorkbookSnapshot | undefined;
   private dimensions: WorkbookDrawingDimensions | undefined;
@@ -67,7 +67,7 @@ export class WorkbookV3DrawingLayer {
       for (const object of native?.objects ?? []) this.contentSheets.add(object.sheetId);
       for (const sheet of shared.sheets) if (sheet.drawingCopies?.length) this.contentSheets.add(sheet.sheetId);
       const notes = new Set((native?.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
-      const annotations = notes.size && shared.axisEdits?.length ? projectWorkbookV3Preview(shared, this.session.getManifest().documentId, this.session.previewRevision, this.session.getStyles().themeCss).annotations : native?.annotations ?? [];
+      const annotations = notes.size && shared.axisEdits?.length ? projectWorkbookPreview(shared, this.session.getManifest().documentId, this.session.previewRevision, this.session.getStyles().themeCss).annotations : native?.annotations ?? [];
       for (const annotation of annotations) if (notes.has(annotation.annotationId) && annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells") this.contentSheets.add(annotation.anchor.sheetId);
     }
     return this.contentSheets.has(sheetId);
@@ -83,7 +83,7 @@ export class WorkbookV3DrawingLayer {
     const styles = this.session.getStyles();
     const snapshot = this.snapshot && this.snapshotShared === styles.workbook && this.themeCss === styles.themeCss
       ? { ...this.snapshot, manifest: { ...this.snapshot.manifest, revision } }
-      : projectWorkbookV3Preview(styles.workbook, this.session.getManifest().documentId, revision, styles.themeCss);
+      : projectWorkbookPreview(styles.workbook, this.session.getManifest().documentId, revision, styles.themeCss);
     const objects = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === sheetId);
     const ids = new Set(snapshot.annotations.filter(annotation => annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells" && annotation.anchor.sheetId === sheetId).map(annotation => annotation.annotationId));
     const anchors: WorkbookDrawingAnchor[] = [...objects.map(object => object.anchor), ...(snapshot.metadata.workbook.comments ?? []).flatMap(comment => ids.has(comment.annotationId) && comment.format === "classic" && comment.box?.visible ? [comment.box.anchor] : [])];

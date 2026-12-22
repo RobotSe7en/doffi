@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@doffi/core/internal";
-import { wordV3NodePage } from "../../../packages/render/src/word/page-projection.js";
+import { wordNodePage } from "../../../packages/render/src/word/page-projection.js";
 import { WordLayoutIndex } from "../../../packages/render/src/word/layout-index.js";
 
 function index(count = 100): WordLayoutIndex {
@@ -64,8 +64,8 @@ it("keeps terminal zero-height field anchors on their own section's last physica
     {...source.chunks[0]!,chunkId:"body",sectionIndex:0},{...source.chunks[0]!,chunkId:"field",sectionIndex:0},{...source.chunks[0]!,chunkId:"next",sectionIndex:1},
   ]});
   const pitch=layout.pitchForChunk("body");layout.updateChunkMetrics("body",exact(pitch,1));layout.updateChunkMetrics("field",{...exact(0,1),blocks:[{blockId:"xe",relTopPx:0,heightPx:0,startPage:0,endPage:0,splitOffsets:[]}]});layout.updateChunkMetrics("next",exact(pitch,1));
-  expect(layout.pageCount()).toBe(2);expect(layout.firstPageForChunk("field")).toBe(0);expect(wordV3NodePage(layout,"field","xe")).toBe(0);expect(layout.firstPageForChunk("next")).toBe(1);
-  layout.updateChunkMetrics("body",exact(pitch*2,2));expect(wordV3NodePage(layout,"field","xe")).toBe(1);expect(layout.firstPageForChunk("next")).toBe(2);
+  expect(layout.pageCount()).toBe(2);expect(layout.firstPageForChunk("field")).toBe(0);expect(wordNodePage(layout,"field","xe")).toBe(0);expect(layout.firstPageForChunk("next")).toBe(1);
+  layout.updateChunkMetrics("body",exact(pitch*2,2));expect(wordNodePage(layout,"field","xe")).toBe(1);expect(layout.firstPageForChunk("next")).toBe(2);
 });
 
 it("retains measured source and block metrics outside an edited physical section", () => {

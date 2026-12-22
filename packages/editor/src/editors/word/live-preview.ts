@@ -2,7 +2,7 @@ import { wordMarkCssEntries } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
 import type { WordEditorController } from "./editor.js";
 /** Only inline declarations change; child-list observers and Kernel never see a draft. */
-export class WordV3LivePreview {
+export class WordLivePreview {
     private readonly originals = new Map<HTMLElement, string | null>();
     private readonly controller: AbortController;
     constructor(private readonly editor: WordEditorController) { const view = editor.canvas.element.ownerDocument.defaultView!; this.controller = new view.AbortController(); const signal = this.controller.signal; editor.canvas.element.addEventListener("scroll", () => this.clear(), { signal, passive: true }); view.addEventListener("blur", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("compositionstart", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("keydown", e => { if (e.key === "Escape")

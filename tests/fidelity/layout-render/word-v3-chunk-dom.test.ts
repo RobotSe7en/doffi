@@ -3,7 +3,7 @@ import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@do
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
 import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord, WordLanguageProjectionCache } from "../../../packages/render/src/word/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../../../packages/render/src/word-font-probe.js";
-import { wordV3FieldsFromRecords } from "../../../packages/render/src/word/field-records.js";
+import { wordFieldsFromRecords } from "../../../packages/render/src/word/field-records.js";
 import { WordTaskScheduler } from "../../../packages/render/src/word/task-scheduler.js";
 const node = (nodeId: string, tagName = "p", attributes: Readonly<Record<string, string>> = {}, children: readonly WordNodeView[] = []): WordNodeView => ({ nodeId, tagName, kind: "paragraph", attributes: { "data-node-id": nodeId, ...attributes }, properties: {}, children });
 describe("chunk-local Word bridge", () => {
@@ -42,8 +42,8 @@ describe("chunk-local Word bridge", () => {
   });
   it("lets local field records override global controls and permanently retires nested caches", () => {
     const toc = { nodeId: "toc", instruction: "TOC", resultState: "cached" as const, endNodeId: "old-end" }, nested = { nodeId: "page", instruction: "PAGEREF old", resultState: "cached" as const };
-    expect(wordV3FieldsFromRecords([toc, nested], [{ field: "fields", index: 0, value: { nodeId: "toc", instruction: "TOC", resultState: "cached" } }, { field: "fieldRemovals", index: 1, value: ["page"] }, { field: "fields", index: 2, value: nested }])).toEqual([{ nodeId: "toc", instruction: "TOC", resultState: "cached" }]);
-    expect(() => wordV3FieldsFromRecords([], [{ field: "fieldRemovals", index: 0, value: [false] }])).toThrow();
+    expect(wordFieldsFromRecords([toc, nested], [{ field: "fields", index: 0, value: { nodeId: "toc", instruction: "TOC", resultState: "cached" } }, { field: "fieldRemovals", index: 1, value: ["page"] }, { field: "fields", index: 2, value: nested }])).toEqual([{ nodeId: "toc", instruction: "TOC", resultState: "cached" }]);
+    expect(() => wordFieldsFromRecords([], [{ field: "fieldRemovals", index: 0, value: [false] }])).toThrow();
   });
   it("rejects untyped metadata before it reaches CSS-generating legacy composers", () => {
     expect(() => validateWordChunkRecord({ field: "controls", index: 0, value: { nodeId: "control", kind: "script" } })).toThrow();

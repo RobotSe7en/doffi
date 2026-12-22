@@ -11,13 +11,13 @@ import { WorkbookDefinedNameSchema, WorkbookSheetSchema, WorkbookCoordinateSchem
 import type { WorkbookSheet, WorkbookRange } from "../../contracts/workbook.js";
 import { ItemIdSchema } from "../../chunk-package/schema.js";
 import { parseFormula } from "../formula.js";
-import { validateV3FilterState } from "./filter-state.js";
-import { validateWorkbookV3VisualRule } from "./visual-rules.js";
+import { validateWorkbookFilterState } from "./filter-state.js";
+import { validateWorkbookVisualRule } from "./visual-rules.js";
 import type { ItemId, KernelValue } from "../../kernel/types.js";
 import { checkWorkbookCell, checkWorkbookCoordinate } from "./types.js";
 import type { WorkbookSharedData, WorkbookSheetDescriptor } from "./types.js";
 
-export interface WorkbookV3AxisEdit {
+export interface WorkbookAxisEdit {
   readonly sheetId: string; readonly axis: "row" | "column"; readonly action: "insert" | "delete"; readonly index: number; readonly count: number;
   /** Present only for compact catalog versions. Legacy shifts already have cell deltas. */
   readonly shift?: CatalogVersion & {
@@ -25,13 +25,13 @@ export interface WorkbookV3AxisEdit {
     readonly rows: number;
     readonly columns: number;
     readonly template?: number;
-    readonly seeds: readonly import("./cell-operations.js").WorkbookV3CellOperationValue[];
+    readonly seeds: readonly import("./cell-operations.js").WorkbookCellOperationValue[];
   };
   /** Transaction-time offsets preserve fixed position/size across unequal
    * dimensions. Keys identify an object or a native note box, never authority. */
   readonly drawingOffsets?: Readonly<Record<string, { readonly fromPt: number; readonly toPt: number }>>;
 }
-export interface WorkbookV3Catalog {
+export interface WorkbookCatalog {
   readonly sheets: readonly WorkbookSheetDescriptor[];
   readonly styles?: readonly KernelValue[];
   readonly numberFormats?: KernelValue;
@@ -43,14 +43,14 @@ export interface WorkbookV3Catalog {
   readonly definedNames: KernelValue;
   readonly richTextCells: NonNullable<WorkbookSharedData["richTextCells"]>;
   readonly visualRules: NonNullable<WorkbookSharedData["visualRules"]>;
-  readonly axisEdits: readonly WorkbookV3AxisEdit[];
+  readonly axisEdits: readonly WorkbookAxisEdit[];
 }
 export type CatalogPart = "appearance" | "structure";
 export interface CatalogVersion { readonly opId: ItemId; readonly clock: number; readonly ordinal?: number }
-export interface WorkbookV3CatalogStamp extends CatalogVersion {
+export interface WorkbookCatalogStamp extends CatalogVersion {
   readonly parts?: Partial<Record<CatalogPart, CatalogVersion>>;
 }
-export interface CatalogChange extends WorkbookV3Catalog {
+export interface CatalogChange extends WorkbookCatalog {
   readonly part?: CatalogPart;
   /** A visibility-only transaction can retain the current axes and formula
    * bridge when its structural predecessor is also the local winner. */
@@ -58,11 +58,11 @@ export interface CatalogChange extends WorkbookV3Catalog {
   /** Count of cell envelopes committed with this directory, after packing. */
   readonly writeCount?: number;
 }
-export function workbookV3SheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
+export function workbookSheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
   const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
   return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
-export function validateWorkbookV3Catalog(value: CatalogChange, shared: WorkbookSharedData, sharedThemeCss?: string): void {
+export function validateWorkbookCatalog(value: CatalogChange, shared: WorkbookSharedData, sharedThemeCss?: string): void {
   const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount", "axisBase"];
   if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
   if (value.part !== undefined && value.part !== "appearance" && value.part !== "structure") throw new Error("Invalid workbook catalog part.");
@@ -79,7 +79,7 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   if (!Array.isArray(value.sheets) || !value.sheets.length || !Array.isArray(value.axisSizes) || !Array.isArray(value.formulaIndex) || !Array.isArray(value.richTextCells) || !Array.isArray(value.visualRules)) throw new Error("Invalid workbook catalog lists.");
   const ids = new Set<string>(), names = new Set<string>();
   for (const sheet of value.sheets) {
-    const metadata = WorkbookSheetSchema.parse(workbookV3SheetMetadata(sheet));
+    const metadata = WorkbookSheetSchema.parse(workbookSheetMetadata(sheet));
     for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
     for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
     if (sheet.drawingCopies) {
@@ -129,7 +129,7 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
       }
     }
   }
-  if (!value.sheets.some(sheet => workbookV3SheetMetadata(sheet).visibility === "visible")) throw new Error("At least one worksheet must remain visible.");
+  if (!value.sheets.some(sheet => workbookSheetMetadata(sheet).visibility === "visible")) throw new Error("At least one worksheet must remain visible.");
   const existingFormulas = new Map((shared.formulaIndex ?? []).map(formula => [formula.sheetId + "\0" + formula.row + "\0" + formula.column, formula.expression]));
   for (const formula of value.formulaIndex) {
     if (!formula || Object.keys(formula).sort().join() !== "column,expression,row,sheetId" || !ids.has(formula.sheetId) || typeof formula.expression !== "string") throw new Error("Invalid catalog formula.");
@@ -138,7 +138,7 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   if (!Array.isArray(value.definedNames)) throw new Error("Invalid named definitions.");
   for (const name of value.definedNames) { const definition = WorkbookDefinedNameSchema.parse(name); if (definition.sheetId && !ids.has(definition.sheetId)) throw new Error("Unknown name scope."); parseFormula(definition.expression, definition.origin); }
   if (!value.filterOverrides || typeof value.filterOverrides !== "object" || Array.isArray(value.filterOverrides)) throw new Error("Invalid filter catalog.");
-  for (const [id, record] of Object.entries(value.filterOverrides)) { if (!ids.has(id) || !record) throw new Error("Unknown filter scope."); validateV3FilterState(record.state); }
+  for (const [id, record] of Object.entries(value.filterOverrides)) { if (!ids.has(id) || !record) throw new Error("Unknown filter scope."); validateWorkbookFilterState(record.state); }
   for (const size of value.axisSizes) {
     const sheet = value.sheets.find(sheet => sheet.sheetId === size?.sheetId);
     if (!size || !sheet || !["row", "column"].includes(size.axis) || !Number.isSafeInteger(size.index) || size.index < 0 || size.index >= (size.axis === "row" ? sheet.rowCount : sheet.columnCount) || size.pixels !== null && (!Number.isFinite(size.pixels) || size.pixels < 0 || size.pixels > (size.axis === "row" ? 409 / .75 : 1785)) || !Number.isSafeInteger(size.clock) || size.clock < 0) throw new Error("Invalid catalog axis size.");
@@ -148,7 +148,7 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   for (const cell of value.richTextCells) { if (!cell || !ids.has(cell.sheetId) || typeof cell.text !== "string" || !Array.isArray(cell.runs) || cell.runs.some((run: { text?: unknown }) => !run || typeof run.text !== "string")) throw new Error("Invalid rich cell catalog."); WorkbookCoordinateSchema.parse({ row: cell.row, column: cell.column }); }
   const ruleIds = new Set<string>();
   for (const rule of value.visualRules) {
-    validateWorkbookV3VisualRule(rule);
+    validateWorkbookVisualRule(rule);
     if (!ids.has(rule.sheetId)) throw new Error("Unknown visual rule scope.");
     if (ruleIds.has(rule.ruleId)) throw new Error("Duplicate visual rule identity.");
     ruleIds.add(rule.ruleId);
@@ -158,10 +158,10 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   validateAxisShifts(value.axisEdits);
   for (const edit of value.axisEdits) if (edit.drawingOffsets !== undefined) {
     if (!edit.drawingOffsets || typeof edit.drawingOffsets !== "object" || Array.isArray(edit.drawingOffsets)) throw new Error("Invalid drawing offsets after structural edit.");
-    for (const offsets of Object.values(edit.drawingOffsets as NonNullable<WorkbookV3AxisEdit["drawingOffsets"]>)) if (!offsets || ![offsets.fromPt, offsets.toPt].every(value => Number.isFinite(value) && Math.abs(value) <= 27273042316900 / 12700)) throw new Error("Invalid drawing offsets after structural edit.");
+    for (const offsets of Object.values(edit.drawingOffsets as NonNullable<WorkbookAxisEdit["drawingOffsets"]>)) if (!offsets || ![offsets.fromPt, offsets.toPt].every(value => Number.isFinite(value) && Math.abs(value) <= 27273042316900 / 12700)) throw new Error("Invalid drawing offsets after structural edit.");
   }
 }
-export function validateAxisShifts(edits: readonly WorkbookV3AxisEdit[]): void {
+export function validateAxisShifts(edits: readonly WorkbookAxisEdit[]): void {
   let prior: CatalogVersion | undefined;
   for (const { shift, action, axis, count, index } of edits) if (shift) {
     ItemIdSchema.parse(shift.opId);
@@ -180,13 +180,13 @@ export function validateAxisShifts(edits: readonly WorkbookV3AxisEdit[]): void {
     }
   }
 }
-export function workbookV3ShiftIndex(value: number, edit: WorkbookV3AxisEdit): number | undefined {
+export function workbookShiftIndex(value: number, edit: WorkbookAxisEdit): number | undefined {
   if (edit.action === "delete" && value >= edit.index && value < edit.index + edit.count) return undefined;
   return value < edit.index ? value : value + (edit.action === "insert" ? edit.count : -edit.count);
 }
-export function workbookV3ShiftRange(range: WorkbookRange, edit: WorkbookV3AxisEdit): WorkbookRange | undefined {
+export function workbookShiftRange(range: WorkbookRange, edit: WorkbookAxisEdit): WorkbookRange | undefined {
   const first = range.from[edit.axis], last = range.to[edit.axis];
-  let from = workbookV3ShiftIndex(first, edit), to = workbookV3ShiftIndex(last, edit);
+  let from = workbookShiftIndex(first, edit), to = workbookShiftIndex(last, edit);
   if (edit.action === "delete") {
     if (first >= edit.index && last < edit.index + edit.count) return undefined;
     from ??= edit.index; to ??= edit.index - 1;
@@ -195,13 +195,13 @@ export function workbookV3ShiftRange(range: WorkbookRange, edit: WorkbookV3AxisE
   return { from: { ...range.from, [edit.axis]: from }, to: { ...range.to, [edit.axis]: to } };
 }
 /** Shift typed ranges, rule origins, absolute filter columns and their formula sources together. */
-export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3AxisEdit | undefined, rewrite?: (expression: string, from: { row: number; column: number }, to: { row: number; column: number }) => string, origin = { row: 0, column: 0 }, formulaContext = false): KernelValue {
-  if (value === null || typeof value !== "object") return typeof value === "string" && value.startsWith("=") && formulaContext && rewrite ? rewrite(value, origin, edit ? { ...origin, [edit.axis]: workbookV3ShiftIndex(origin[edit.axis], edit) ?? edit.index } : origin) : value;
-  if (Array.isArray(value)) return value.map(item => workbookV3ShiftMetadata(item, edit, rewrite, origin, formulaContext)).filter(item => item !== null);
+export function workbookShiftMetadata(value: KernelValue, edit: WorkbookAxisEdit | undefined, rewrite?: (expression: string, from: { row: number; column: number }, to: { row: number; column: number }) => string, origin = { row: 0, column: 0 }, formulaContext = false): KernelValue {
+  if (value === null || typeof value !== "object") return typeof value === "string" && value.startsWith("=") && formulaContext && rewrite ? rewrite(value, origin, edit ? { ...origin, [edit.axis]: workbookShiftIndex(origin[edit.axis], edit) ?? edit.index } : origin) : value;
+  if (Array.isArray(value)) return value.map(item => workbookShiftMetadata(item, edit, rewrite, origin, formulaContext)).filter(item => item !== null);
   const object = value as Readonly<Record<string, KernelValue>>, range = value as unknown as WorkbookRange;
-  if (range.from && range.to && typeof range.from.row === "number" && typeof range.from.column === "number" && typeof range.to.row === "number" && typeof range.to.column === "number") return (edit ? workbookV3ShiftRange(range, edit) ?? null : range) as unknown as KernelValue;
-  if (edit && typeof object.row === "number" && typeof object.column === "number") return { ...object, [edit.axis]: workbookV3ShiftIndex(object[edit.axis] as number, edit) ?? edit.index };
-  if (typeof object.column === "number" && edit?.axis === "column" && workbookV3ShiftIndex(object.column, edit) === undefined) return null;
+  if (range.from && range.to && typeof range.from.row === "number" && typeof range.from.column === "number" && typeof range.to.row === "number" && typeof range.to.column === "number") return (edit ? workbookShiftRange(range, edit) ?? null : range) as unknown as KernelValue;
+  if (edit && typeof object.row === "number" && typeof object.column === "number") return { ...object, [edit.axis]: workbookShiftIndex(object[edit.axis] as number, edit) ?? edit.index };
+  if (typeof object.column === "number" && edit?.axis === "column" && workbookShiftIndex(object.column, edit) === undefined) return null;
   const ownOrigin = object.origin as unknown as { row: number; column: number } | undefined;
   if (ownOrigin && typeof ownOrigin.row === "number" && typeof ownOrigin.column === "number") origin = ownOrigin;
   const result: Record<string, KernelValue> = {};
@@ -219,7 +219,7 @@ export function workbookV3ShiftMetadata(value: KernelValue, edit: WorkbookV3Axis
       const shift = edit.index < boundary ? edit.action === "insert" ? edit.count : -Math.min(edit.count, boundary - edit.index) : 0;
       result.frozen = { ...frozen, [key]: boundary + shift }; continue;
     }
-    const shifted = key === "column" && edit?.axis === "column" && typeof item === "number" ? workbookV3ShiftIndex(item, edit) ?? null : workbookV3ShiftMetadata(item, edit, rewrite, origin, /^(?:expression|formulas|activeFormula|calculatedFormula|totalFormula)$/.test(key));
+    const shifted = key === "column" && edit?.axis === "column" && typeof item === "number" ? workbookShiftIndex(item, edit) ?? null : workbookShiftMetadata(item, edit, rewrite, origin, /^(?:expression|formulas|activeFormula|calculatedFormula|totalFormula)$/.test(key));
     if (shifted !== null || item === null) result[key] = shifted;
   }
   if (Object.prototype.hasOwnProperty.call(object, "range") && !Object.prototype.hasOwnProperty.call(result, "range")) return null;

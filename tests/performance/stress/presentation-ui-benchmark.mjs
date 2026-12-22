@@ -4,12 +4,12 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { cpus } from "node:os";
 import { createPresentationKernelSession } from "@doffi/core";
-import { createPresentationV3Browser, presentationV3Fixture, presentationV3Video } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser, presentationFixture, presentationVideo } from "../../fidelity/shared/presentation-v3-harness.mjs";
 const cache = resolve(".cache/phase4-2-presentation-ui"); await mkdir(cache, { recursive: true });
-const fixture = await presentationV3Fixture(200, true), browser = await createPresentationV3Browser();
+const fixture = await presentationFixture(200, true), browser = await createPresentationBrowser();
 let report;
 try {
-  const video = await presentationV3Video(browser.page); browser.streams.set("/media/audio.wav", fixture.wav); browser.streams.set("/media/video.webm", video);
+  const video = await presentationVideo(browser.page); browser.streams.set("/media/audio.wav", fixture.wav); browser.streams.set("/media/video.webm", video);
   const preparation = createPresentationKernelSession({ actorId: "fixture", store: fixture.store, clientOptions: { inlineFallback: true } }); await preparation.open();
   for (let index = 0; index < 200; index++) {
     const id = `slide.${index}`;
@@ -22,7 +22,7 @@ try {
     const p=window.presentationV3,store=window.testStore,reads=[],ranges=[],playable=[],assetIndex=p.decodeChunkManifest(await store.readManifest()).assetIndex;
     const read=store.readChunk.bind(store),range=store.readRange.bind(store);store.readChunk=async id=>{reads.push(id);return read(id)};store.readRange=async(...args)=>{ranges.push(args);return range(...args)};
     store.resolvePlayableUrl=async(sha,mime)=>{playable.push({sha,mime});return mime.startsWith('video/')?'/media/video.webm':mime.startsWith('audio/')?'/media/audio.wav':undefined};
-    window.__presentationV3DigestCalls=0;const start=performance.now();window.session=p.createPresentationKernelSession({actorId:'benchmark',allowDirectCommit:true,store,clientOptions:{inlineFallback:true}});await session.open();
+    window.__presentationDigestCalls=0;const start=performance.now();window.session=p.createPresentationKernelSession({actorId:'benchmark',allowDirectCommit:true,store,clientOptions:{inlineFallback:true}});await session.open();
     window.editor=p.mountPresentationEditor(document.getElementById('host'),session,{onError:error=>{window.presentationBenchmarkError=String(error)}});await editor.ready;await editor.stage.settled();await new Promise(requestAnimationFrame);const coldOpenMs=performance.now()-start;
     const coldReads=reads.slice(),coldMediaReads=ranges.slice(),coldPlayable=playable.slice(),firstThumbs=editor.thumbnails.mountedCount,firstDom=editor.element.querySelectorAll('*').length+editor.stage.root.querySelectorAll('*').length;
     const bytes=()=>editor.stage.media.residentBytes+editor.thumbnails.cache.residentBytes+[...editor.thumbnails.element.querySelectorAll('canvas')].reduce((sum,canvas)=>sum+canvas.width*canvas.height*4,0);
@@ -35,9 +35,9 @@ try {
     editor.select(['shape-0']);await editor.moveSelection(12,8);await session.undo();await session.redo();await editor.stage.refresh();await editor.beginTextEdit('text-0');const input=editor.stage.slide.querySelector('[contenteditable=true]'),before=session.getSlide('slide.0').nodes.get('text-0').text;input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));input.append(document.createTextNode('中文输入𠀀'));input.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertCompositionText',data:'中文输入𠀀',isComposing:true}));const imeUncommitted=session.getSlide('slide.0').nodes.get('text-0').text===before;input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:'中文输入𠀀'}));await editor.finishTextEdit();await editor.idle();const imeCommitted=session.getSlide('slide.0').nodes.get('text-0').text===before+'中文输入𠀀';
     const element=editor.stage.element,page=editor.stage.slide;time=performance.now();editor.setMode('readonly');editor.setMode('edit');const modeSwitchMs=performance.now()-time,sameStage=editor.stage.element===element&&editor.stage.slide===page;
     peakBytes=Math.max(peakBytes,bytes());peakThumbs=Math.max(peakThumbs,editor.thumbnails.cache.size);peakThumbDom=Math.max(peakThumbDom,editor.thumbnails.mountedCount);sampling=false;
-    const hotAssetDigestCalls=window.__presentationV3DigestCalls,stage=editor.stage,strip=editor.thumbnails,media=stage.media,mountedSlides=stage.mountedSlideCount;editor.dispose();const disposed={dom:document.getElementById('host').querySelectorAll('*').length,thumbs:strip.cache.size,thumbnailBytes:strip.cache.residentBytes,mediaBytes:media.residentBytes};await session.dispose();
+    const hotAssetDigestCalls=window.__presentationDigestCalls,stage=editor.stage,strip=editor.thumbnails,media=stage.media,mountedSlides=stage.mountedSlideCount;editor.dispose();const disposed={dom:document.getElementById('host').querySelectorAll('*').length,thumbs:strip.cache.size,thumbnailBytes:strip.cache.residentBytes,mediaBytes:media.residentBytes};await session.dispose();
     const percentile=(values,p)=>values.slice().sort((a,b)=>a-b)[Math.min(values.length-1,Math.floor(values.length*p))]??0;
-    return {coldOpenMs,coldSlide150Ms,slideSwitchesMs:switches,modeSwitchMs,sameStage,firstThumbs,firstDom,coldReads,coldMediaReads,coldPlayable,playback,nonImageBinaryReads:ranges.filter(r=>!assetIndex[r[0]]?.mimeType.startsWith('image/')).length,peakBytes,peakThumbs,peakThumbDom,mountedSlides,imeUncommitted,imeCommitted,hotAssetDigestCalls,digestThroughDispose:window.__presentationV3DigestCalls,disposed,frameIntervals,rafTimes,scrollWork,frameP50Ms:percentile(frameIntervals,.5),frameP95Ms:percentile(frameIntervals,.95),droppedFrames:frameIntervals.reduce((n,ms)=>n+Math.max(0,Math.round(ms/(1000/60))-1),0),error:window.presentationBenchmarkError??null};
+    return {coldOpenMs,coldSlide150Ms,slideSwitchesMs:switches,modeSwitchMs,sameStage,firstThumbs,firstDom,coldReads,coldMediaReads,coldPlayable,playback,nonImageBinaryReads:ranges.filter(r=>!assetIndex[r[0]]?.mimeType.startsWith('image/')).length,peakBytes,peakThumbs,peakThumbDom,mountedSlides,imeUncommitted,imeCommitted,hotAssetDigestCalls,digestThroughDispose:window.__presentationDigestCalls,disposed,frameIntervals,rafTimes,scrollWork,frameP50Ms:percentile(frameIntervals,.5),frameP95Ms:percentile(frameIntervals,.95),droppedFrames:frameIntervals.reduce((n,ms)=>n+Math.max(0,Math.round(ms/(1000/60))-1),0),error:window.presentationBenchmarkError??null};
   })()`);
   report.pageErrors = errors; report.environment = { measuredAt: new Date().toISOString(), node: process.version, browser: browser.browser.version(), platform: process.platform, arch: process.arch, cpu: cpus()[0]?.model, ime: "Actual Chromium DOM composition events; OS input method hardware is unverified", exactLegacyBrowsers: "unverified" };
   report.workload = { slides: 200, highDefinitionPointers: 200, width: 4096, height: 2304, imageByteLength: fixture.image.length, imageSha256: fixture.imageSha256, charts: 200, audioPointers: 10, videoPointers: 10, nativeAudioBytes: fixture.wav.length, nativeVideoBytes: video.length, masterInheritance: true };

@@ -41,7 +41,7 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
           dispose() { this.disposed++; marker.remove(); return Promise.resolve(); } };
         (window.reactV3Mounted ??= []).push(editor); return editor;
       }`;
-    } }], build: { target: "es2019", outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "ReactV3Test", fileName: () => "test.js" } } });
+    } }], build: { target: "es2019", outDir: resolve(directory, "dist"), lib: { entry, formats: ["iife"], name: "ReactTest", fileName: () => "test.js" } } });
     const script = await readFile(resolve(directory, "dist/test.js"));
     server.on("request", (request, response) => {
       response.setHeader("Content-Type", request.url === "/test.js" ? "text/javascript; charset=utf-8" : "text/html; charset=utf-8");
@@ -104,8 +104,8 @@ function setValue(element,value){const view=element.ownerDocument.defaultView,pr
 window.workbenchReact={core,components,createSession,createElement,Component,StrictMode,createRoot,flushSync,setValue};`;
 
 it("updates native React workbenches without rebuilding canvases and keeps props silent during IME and pending work", async () => {
-  const { createWorkbenchV3Browser } = await import("../shared/workbench-v3-harness.js");
-  const h = await createWorkbenchV3Browser({ entry: realWorkbenchEntry });
+  const { createWorkbenchBrowser } = await import("../shared/workbench-v3-harness.js");
+  const h = await createWorkbenchBrowser({ entry: realWorkbenchEntry });
   try {
     const results = await h.page.evaluate(async () => {
       const { components, createSession, createElement, createRoot, flushSync, setValue } = (window as unknown as Record<string, any>).workbenchReact, results = [], tick = (): Promise<void> => new Promise(yes => setTimeout(yes, 30));
@@ -156,8 +156,8 @@ it("updates native React workbenches without rebuilding canvases and keeps props
 });
 
 it("resets omitted busy props, ignores retired-session ready failures, releases throwing callbacks and survives StrictMode double effects", async () => {
-  const { createWorkbenchV3Browser } = await import("../shared/workbench-v3-harness.js");
-  const h = await createWorkbenchV3Browser({ reactMode: "development", plugins: [{ name: "editor-lifetime-observer", enforce: "pre", resolveId(source, importer) {
+  const { createWorkbenchBrowser } = await import("../shared/workbench-v3-harness.js");
+  const h = await createWorkbenchBrowser({ reactMode: "development", plugins: [{ name: "editor-lifetime-observer", enforce: "pre", resolveId(source, importer) {
     if (importer?.includes("/react-workbench/") && /\/editors\/(word|workbook|presentation)\/(editor|index)\.js$/.test(source)) return "\0workbench-editor-lifetime:" + /\/editors\/(word|workbook|presentation)\//.exec(source)![1]; return null;
   }, load(id) {
     if (!id.startsWith("\0workbench-editor-lifetime:")) return null;

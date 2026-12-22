@@ -15,9 +15,9 @@ it("projects a 662-line TOC candidate without mutating source, ItemIds or unrela
 
 it("normalizes a native cross-chunk begin/end TOC with nested PAGEREF caches while preserving same-paragraph surroundings", async () => {
   const { InMemoryChunkStore, createWordKernelSession } = await import("@doffi/core"), { importDocxToChunkedPackage } = await import("@doffi/office");
-  const { completeDocxV3Fixture } = await import("../shared/docx-v3-complete-fixture.js"), { planWordTocRefresh } = await import("@doffi/core");
+  const { completeDocxFixture } = await import("../shared/docx-v3-complete-fixture.js"), { planWordTocRefresh } = await import("@doffi/core");
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "native-complex-toc", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 12, revisions: 0, tableRows: 2, complexToc: true, tocRows: 6, tocSharedText: true }), store, { documentId: "native-complex-toc", blocksPerChunk: 2 });
+  await importDocxToChunkedPackage(completeDocxFixture({ headings: 12, revisions: 0, tableRows: 2, complexToc: true, tocRows: 6, tocSharedText: true }), store, { documentId: "native-complex-toc", blocksPerChunk: 2 });
   const session = createWordKernelSession({ actorId: "candidate", store, clientOptions: { inlineFallback: true } }); await session.open();
   try {
     const ids = session.getStyles().word.chunks.filter(descriptor => descriptor.sectionIndex !== undefined).map(descriptor => descriptor.chunkId); await session.ensureChunksLoaded(ids);

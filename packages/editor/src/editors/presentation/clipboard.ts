@@ -16,7 +16,7 @@ const windows = new WeakMap<Window, SharedClipboard>();
 
 /** Only workbenches in the same Window share a live Doffi object reference.
  * Native clipboard data contains a correlation marker and harmless text only. */
-export class PresentationV3ObjectClipboard {
+export class PresentationObjectClipboard {
   private readonly owner = Symbol();
   private readonly shared: SharedClipboard;
   private cached: Capture | undefined;

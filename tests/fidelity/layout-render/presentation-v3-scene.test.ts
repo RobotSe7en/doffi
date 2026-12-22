@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
 import { createPresentationKernelSession } from "@doffi/core";
-import { PresentationV3SceneBuilder } from "../../../packages/render/src/presentation/stage/scene.js";
-import { presentationV3Fixture } from "../shared/presentation-v3-harness.mjs";
+import { PresentationSceneBuilder } from "../../../packages/render/src/presentation/stage/scene.js";
+import { presentationFixture } from "../shared/presentation-v3-harness.mjs";
 it("projects one independent slide with shared inherited shapes and current CRDT geometry", async () => {
-  const { store } = await presentationV3Fixture(3), session = createPresentationKernelSession({ actorId: "scene", store, clientOptions: { inlineFallback: true } }); await session.open();
-  const builder = new PresentationV3SceneBuilder(session.getStyles()), scene = builder.build(session.getSlide("slide.0")!);
+  const { store } = await presentationFixture(3), session = createPresentationKernelSession({ actorId: "scene", store, clientOptions: { inlineFallback: true } }); await session.open();
+  const builder = new PresentationSceneBuilder(session.getStyles()), scene = builder.build(session.getSlide("slide.0")!);
   const rebuilt = builder.build(session.getSlide("slide.0")!);
   expect(rebuilt.resolver).not.toBe(scene.resolver);
   expect(rebuilt.resolver.get(rebuilt.source)).toEqual(scene.resolver.get(scene.source));
@@ -14,11 +14,11 @@ it("projects one independent slide with shared inherited shapes and current CRDT
 });
 
 it("resolves slide/layout/master image backgrounds from direct image children in source order", async () => {
-  const { store, imageSha256 } = await presentationV3Fixture(3), styles = await store.readStyles(), extension = styles.tokens.presentation!;
+  const { store, imageSha256 } = await presentationFixture(3), styles = await store.readStyles(), extension = styles.tokens.presentation!;
   const shared = structuredClone(extension.data) as unknown as import("@doffi/core").PresentationSharedData;
   const image = { kind: "element" as const, tagName: "img", attributes: { "data-office-background-image": "true", src: "assets/image.png" }, children: [] };
   const attach = (node: import("@doffi/core").PresentationSourceNode): import("@doffi/core").PresentationSourceNode => node.kind === "element" ? { ...node, children: node.attributes["data-node-id"] === "master-root-default" ? [...node.children, image] : node.children.map(attach) } : node;
   await store.writeStyles({ ...styles.tokens, presentation: { ...extension, data: { ...shared, shell: attach(shared.shell) } as unknown as import("@doffi/core").KernelValue } }, styles.themeCss);
-  const session = createPresentationKernelSession({ actorId: "background", store, clientOptions: { inlineFallback: true } }); await session.open(); const scene = new PresentationV3SceneBuilder(session.getStyles()).build(session.getSlide("slide.0")!);
+  const session = createPresentationKernelSession({ actorId: "background", store, clientOptions: { inlineFallback: true } }); await session.open(); const scene = new PresentationSceneBuilder(session.getStyles()).build(session.getSlide("slide.0")!);
   expect(scene.background?.sha256).toBe(imageSha256); expect(scene.background?.path).toBe("assets/image.png"); await session.dispose();
 });

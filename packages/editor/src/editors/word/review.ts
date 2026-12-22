@@ -1,4 +1,4 @@
-import type { WordV3Point } from "./selection.js";
+import type { WordPoint } from "./selection.js";
 import type { WordChunkView, WordKernelSession, WordRevision, WordNodeView } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
 interface RevisionEntry {id:string;chunkId:string;revision?:WordRevision}
@@ -15,7 +15,7 @@ function position(node:WordNodeView,id:string,inside=false): {nodeId:string;from
 }
 /** Batch review remains one session command; opening the list loads only chunks
  * declared by the revision index, never a full-document DOM. */
-export class WordV3Review {
+export class WordReview {
   readonly element: HTMLElement;
   private readonly toggle: HTMLButtonElement;
   private readonly panel: HTMLElement;
@@ -54,7 +54,7 @@ export class WordV3Review {
   }
   private paintedActive: string|undefined;
   private buttonsEnabled=false;
-  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void,private readonly select?: (a:WordV3Point,b:WordV3Point)=>void) {
+  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void,private readonly select?: (a:WordPoint,b:WordPoint)=>void) {
     const document = canvas.element.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.wordV3Review = ""; this.element.contentEditable = "false";
     this.element.style.cssText = "position:absolute;left:12px;z-index:8;pointer-events:auto;font:13px sans-serif";

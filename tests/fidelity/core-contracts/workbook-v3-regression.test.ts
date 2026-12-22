@@ -1,7 +1,7 @@
 import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook/columnar/index.js";
-import type { WorkbookV3NativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
+import type { WorkbookNativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
 import * as codec from "../../../packages/core/src/workbook/columnar/codec.js";
 import { InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
@@ -148,7 +148,7 @@ it("preflights cell edits without allocating discarded OpLog bytes before explic
 });
 
 it("resolves visual rules with single prepare, cached revision hit and stopIfTrue scalar gating", async () => {
-  const rule: WorkbookV3NativeVisualRule = {
+  const rule: WorkbookNativeVisualRule = {
     ruleId: "vr-bar", sheetId: "s", ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], origin: { row: 0, column: 0 },
     priority: 2, showValue: true, stopIfTrue: false, dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90,
     fillClass: "fill", gradient: false, border: false, direction: "context", axisPosition: "none",

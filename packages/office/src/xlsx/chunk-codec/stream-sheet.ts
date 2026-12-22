@@ -1,5 +1,5 @@
 import { CellValueType, decodeWorkbookTile, encodeWorkbookTile, DocumentError, type ColumnarTile } from "@doffi/core";
-import type { ColumnarWorkbookStore, WorkbookPackageStore, WorkbookSheetDescriptor, DocumentReadLimits, WorkbookCell, WorkbookV3AxisSize, WorkbookFilterState, WorkbookKernelSession } from "@doffi/core";
+import type { ColumnarWorkbookStore, WorkbookPackageStore, WorkbookSheetDescriptor, DocumentReadLimits, WorkbookCell, WorkbookAxisSize, WorkbookFilterState, WorkbookKernelSession } from "@doffi/core";
 import { deflateSync, inflateSync, Inflate } from "fflate/browser";
 import { SaxesParser } from "saxes";
 import { createXmlStreamDecoder, encodeUtf8 } from "../../ooxml/codecs.js";
@@ -274,7 +274,7 @@ interface StreamOutput {
   limits: DocumentReadLimits;
   maxZipBytes: number;
   touched: ReadonlySet<string> | undefined;
-  sizes: readonly WorkbookV3AxisSize[];
+  sizes: readonly WorkbookAxisSize[];
   filter: WorkbookFilterState | undefined;
   onEdits(count: number): void;
   check(): void;

@@ -8,25 +8,25 @@ import { importDocxToChunkedPackage } from "@doffi/office";
 import type { WordRenderReport } from "@doffi/render/contracts";
 import type { NodeWebFont } from "../../../packages/node/src/render.js";
 import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { createWordV3Browser, wordStoreData } from "../shared/word-browser-harness.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { createWordBrowser, wordStoreData } from "../shared/word-browser-harness.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
 it("matches every live physical page and fragment boundary with Node PDF for a complex native DOCX and a Chinese native fixture", async () => {
-  const harness = await createWordV3Browser(), results: unknown[] = [];
+  const harness = await createWordBrowser(), results: unknown[] = [];
   try {
-    const definitions = await harness.page.evaluate(() => (window as unknown as Record<string, any>).wordV3Fonts.map(({ load: _load, ...definition }: Record<string, unknown>) => definition)), webFonts: NodeWebFont[] = (definitions as Omit<NodeWebFont, "path" | "load">[]).map((definition, index) => ({ ...definition, path: resolve(root, harness.fontEvidence[index]!.file) }));
+    const definitions = await harness.page.evaluate(() => (window as unknown as Record<string, any>).wordFonts.map(({ load: _load, ...definition }: Record<string, unknown>) => definition)), webFonts: NodeWebFont[] = (definitions as Omit<NodeWebFont, "path" | "load">[]).map((definition, index) => ({ ...definition, path: resolve(root, harness.fontEvidence[index]!.file) }));
     const browserExecutable = resolveLocalBrowserExecutable();
-    for (const [name, bytes] of [["complex-native-toc-table-notes", completeDocxV3Fixture({ headings: 42, revisions: 12, tableRows: 100, complexToc: true, tocRows: 12, tocSharedText: true, images: true })], ["native-chinese-fonts", new Uint8Array(await readFile(resolve(root, "examples/docx/09-chinese-fonts.docx")))]] as const) {
+    for (const [name, bytes] of [["complex-native-toc-table-notes", completeDocxFixture({ headings: 42, revisions: 12, tableRows: 100, complexToc: true, tocRows: 12, tocSharedText: true, images: true })], ["native-chinese-fonts", new Uint8Array(await readFile(resolve(root, "examples/docx/09-chinese-fonts.docx")))]] as const) {
       const store = new InMemoryChunkStore({ formatVersion: 2, documentId: name, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
       await importDocxToChunkedPackage(bytes, store, { documentId: name, blocksPerChunk: 4, tableRowsPerChunk: 32 });
       const live = await harness.page.evaluate(async data => {
-        const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "live-pages", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-        const canvas = new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts });
-        try { await canvas.ready; await canvas.measureAll(); const pages = []; w.__wordV3DigestCalls = 0;
-          for (let index = 0; index < canvas.layout.pageCount(); index++) { await canvas.jumpToPage(index); await canvas.syncViewport(); const page = canvas.stage.querySelector('[data-word-page-index="' + index + '"]'); if (!page) throw new Error("Missing live page"); pages.push(w.wordV3.readWordV3PageBoundary(page)); }
-          return { pages, digest: w.__wordV3DigestCalls };
+        const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "live-pages", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+        const canvas = new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordFonts });
+        try { await canvas.ready; await canvas.measureAll(); const pages = []; w.__wordDigestCalls = 0;
+          for (let index = 0; index < canvas.layout.pageCount(); index++) { await canvas.jumpToPage(index); await canvas.syncViewport(); const page = canvas.stage.querySelector('[data-word-page-index="' + index + '"]'); if (!page) throw new Error("Missing live page"); pages.push(w.wordV3.readWordPageBoundary(page)); }
+          return { pages, digest: w.__wordDigestCalls };
         } finally { canvas.dispose(); await session.dispose(); }
       }, await wordStoreData(store));
       const lifecycle: string[] = [], output = await renderToPdfPng(store, { ...(browserExecutable ? { browserExecutable } : {}), webFonts, timeoutMs: 60000, maxPixels: 256 * 1024 * 1024, maxInputBytes: 256 * 1024 * 1024, onLifecycle: event => lifecycle.push(event) });

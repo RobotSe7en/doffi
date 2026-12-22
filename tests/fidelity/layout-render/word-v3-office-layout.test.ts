@@ -10,11 +10,11 @@ const unzipSync = (bytes: Uint8Array): Record<string, Uint8Array> => Object.from
 const zipSync = (files: Record<string, Uint8Array>): Uint8Array => writeOpcZip(new Map(Object.entries(files)));
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
+import { createWordEditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
-let harness: Awaited<ReturnType<typeof createWordV3EditorBrowser>>;
+let harness: Awaited<ReturnType<typeof createWordEditorBrowser>>;
 beforeAll(async () => {
-  harness = await createWordV3EditorBrowser();
+  harness = await createWordEditorBrowser();
   const built = await build({ configFile: false, logLevel: "error", build: { write: false, target: "es2019", minify: false, lib: { entry: resolve("packages/editor/src/editors/word/dom.ts"), name: "Reconcile", formats: ["iife"] } } });
   const result = Array.isArray(built) ? built[0]! : built; if (!("output" in result)) throw new Error("Unexpected reconciliation watcher."); const bundle = result.output.find(item => item.type === "chunk"); if (!bundle || bundle.type !== "chunk") throw new Error("Missing reconciliation bundle."); await harness.page.addScriptTag({ content: bundle.code });
 }, 120000);
@@ -36,15 +36,15 @@ async function inspect(bytes: Uint8Array, tableRowsPerChunk = 128, tight = false
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "office-layout", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(bytes, store, { documentId: "office-layout", blocksPerChunk: 16, tableRowsPerChunk });
   return harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) });
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (e: Error) => errors.push(e.message) });
     await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const canvas = editor.canvas as import("../../../packages/render/src/word/virtualized-canvas.js").VirtualizedWordCanvas, stage = canvas.stage;
     const snapshot = () => [...stage.querySelectorAll<HTMLElement>(".word-v3-fragment")].map(node => {
       const page = node.closest<HTMLElement>(".word-v3-page")!.getBoundingClientRect(), rect = node.getBoundingClientRect();
       return [node.closest<HTMLElement>(".word-v3-page")!.dataset.wordPageIndex, node.dataset.wordBlockId, node.dataset.wordLayer, Math.round((rect.left - page.left) * 64) / 64, Math.round((rect.top - page.top) * 64) / 64, Math.round(rect.width * 64) / 64, node.textContent];
     }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    const before = snapshot(); w.__wordV3DigestCalls = 0;
+    const before = snapshot(); w.__wordDigestCalls = 0;
     const target = canvas.layout.chunkIds.flatMap((id: string) => session.getChunk(id)?.blocks ?? []).find((node: any) => node.text?.length > 3);
     if (target) { await session.insertText({ chunkId: session.getStyles().word.nodeChunks[target.nodeId], nodeId: target.nodeId }, 1, "Z"); await editor.refresh(); await session.undo(); await editor.refresh(); }
     const after = snapshot();
@@ -75,10 +75,10 @@ async function inspect(bytes: Uint8Array, tableRowsPerChunk = 128, tight = false
     const exclusions = stage.querySelectorAll(".sdk-word-center-exclusion").length;
     const fragments = canvas.layout.chunkIds.flatMap((id: string) => canvas.measurePool.get(id)?.fragments ?? []).map((f: any) => ({ layer: f.layer ?? "body", blockId: f.blockId, top: f.topPx, left: f.leftPx }));
     const chunkId = canvas.layout.chunkIds[0]!, view = session.getChunk(chunkId), descriptor = canvas.layout.descriptor(chunkId), parent = document.createElement("div"); document.body.append(parent);
-    const dom = await w.wordV3.createWordChunkDom(document, parent, view, session.getStyles(), descriptor, { limits: canvas.measurePool.limits, fonts: w.wordV3Fonts });
+    const dom = await w.wordV3.createWordChunkDom(document, parent, view, session.getStyles(), descriptor, { limits: canvas.measurePool.limits, fonts: w.wordFonts });
     const active = { floating: dom.floatingTables.active, centered: dom.centeredWrap.active }; dom.dispose(); parent.remove();
     const emptyLayers = ["behind", "front"].map(layer => stage.querySelectorAll(".word-v3-" + layer + " [data-word-chunk-id]").length);
-    const result = { emptyLayers, floats, paints, exclusions, fragments, active, same: JSON.stringify(before) === JSON.stringify(after), digest: w.__wordV3DigestCalls, errors, pages: canvas.layout.pageCount() };
+    const result = { emptyLayers, floats, paints, exclusions, fragments, active, same: JSON.stringify(before) === JSON.stringify(after), digest: w.__wordDigestCalls, errors, pages: canvas.layout.pageCount() };
     await editor.dispose(); await session.dispose(); return result;
   }, { ...await wordStoreData(store), tight });
 }
@@ -110,16 +110,16 @@ describe("Word v3 Office layout", () => {
     const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "office-layout", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
     await importDocxToChunkedPackage(fixture(p("stable body text", drawing(behind, false)) + p("TAIL")), store, { documentId: "office-layout" });
     const result = await harness.page.evaluate(async ({ data, behind }) => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "retained-layers", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordV3Fonts }); await canvas.ready; await canvas.measureAll();
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "retained-layers", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), session, { background: false, fonts: w.wordFonts }); await canvas.ready; await canvas.measureAll();
       const id = canvas.layout.chunkIds[0], paragraph = session.getChunk(id).blocks.find((node: any) => node.runs?.some((run: any) => run.embed)), drawing = paragraph.runs.find((run: any) => run.embed), layer = behind ? "behind" : "front";
       // The held stage belongs to this test, so background canvas paint cannot replace it.
       await session.deleteText(paragraph.nodeId, drawing.from, drawing.to); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll();
       const stage = document.createElement("div"), page = document.createElement("div"), body = document.createElement("div");
       page.className = "word-v3-page"; page.dataset.wordPageIndex = "0"; body.className = "word-v3-body";
       for (const name of ["behind", "body", "front"]) { const element = name === "body" ? body : document.createElement("div"); element.className = "word-v3-" + name; page.append(element); }
-      const { chunk } = w.wordV3.createWordV3ChunkLayer(document, id, "body", session.getChunk(id), canvas.layout.descriptor(id), session.getStyles()); body.append(chunk); stage.append(page); document.getElementById("host")!.append(stage);
-      const held = { stage, session, layout: canvas.layout, measurePool: canvas.measurePool }, reconcile = () => w.Reconcile.reconcileWordV3Fragments(held, [id], new Set([page]), { chunkId: id, nodeId: paragraph.nodeId, offset: 1 });
+      const { chunk } = w.wordV3.createWordChunkLayer(document, id, "body", session.getChunk(id), canvas.layout.descriptor(id), session.getStyles()); body.append(chunk); stage.append(page); document.getElementById("host")!.append(stage);
+      const held = { stage, session, layout: canvas.layout, measurePool: canvas.measurePool }, reconcile = () => w.Reconcile.reconcileWordFragments(held, [id], new Set([page]), { chunkId: id, nodeId: paragraph.nodeId, offset: 1 });
       const counts: number[] = [], count = () => counts.push(page.querySelectorAll(".word-v3-" + layer + " [data-word-chunk-id]").length);
       reconcile(); count(); const flow = chunk.querySelector("section")!, stable = flow.querySelector("p");
       await session.undo(); canvas.measurePool.invalidate([id]); await canvas.measurePool.measureAll(); reconcile(); count();
@@ -151,13 +151,13 @@ async function nativeFlow(body: string, height = 8000, blocksPerChunk = 128) {
   await importDocxToChunkedPackage(fixture(body, height), store, { documentId: "native-flow", blocksPerChunk });
   return harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>;
-    const session = w.wordV3.createWordKernelSession({ actorId: "native-flow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const session = w.wordV3.createWordKernelSession({ actorId: "native-flow", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await session.open();
-    const fonts = w.wordV3Fonts;
+    const fonts = w.wordFonts;
     const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts } });
     await editor.ready;
     await editor.canvas.measureAll();
-    const print = await w.wordV3.renderWordV3Print(session, { fonts });
+    const print = await w.wordV3.renderWordPrint(session, { fonts });
     const geometry = (page: HTMLElement) => {
       const body = page.querySelector<HTMLElement>(".word-v3-body")!;
       const top = body.getBoundingClientRect().top;

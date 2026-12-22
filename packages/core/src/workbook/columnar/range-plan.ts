@@ -4,7 +4,7 @@ import { DocumentError } from "../../errors.js";
 import { parseFormula } from "../formula.js";
 import type { WorkbookCell, WorkbookSheetRange, ColumnarTile } from "./types.js";
 import { checkWorkbookCell, CellValueType } from "./types.js";
-import type { WorkbookV3FillOptions } from "./fill.js";
+import type { WorkbookFillOptions } from "./fill.js";
 import { checkRange } from "./range-task.js";
 import type { RangeTask, TileScanner } from "./range-task.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -130,7 +130,7 @@ export function decodePlan(store: ColumnarWorkbookStore, value: unknown, persist
 }
 export type DecodedPlan = ReturnType<typeof decodePlan>;
 
-export async function prepareFill(store: ColumnarWorkbookStore, source: WorkbookSheetRange, target: WorkbookSheetRange, options: WorkbookV3FillOptions,
+export async function prepareFill(store: ColumnarWorkbookStore, source: WorkbookSheetRange, target: WorkbookSheetRange, options: WorkbookFillOptions,
     scan: TileScanner, task: RangeTask): Promise<RangePlan> {
     if (sizeOf(source) > 65536) throw new DocumentError("ResourceLimitExceeded", "Fill template exceeds its compact seed budget.");
     const seeds = new Array<WorkbookCell>(sizeOf(source));

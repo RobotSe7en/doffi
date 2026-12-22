@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { WorkbookChart, WorkbookMetadata, WorkbookObject, WorkbookObjectHyperlink } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
-import type { WorkbookV3Catalog } from "./structure.js";
+import type { WorkbookCatalog } from "./structure.js";
 import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 import type { WorkbookPasteTarget } from "./range-content.js";
 import { moveDrawingAnchor, rewriteChartEdit, type WorkbookDrawingChange } from "./drawings.js";
@@ -62,8 +62,8 @@ export type DrawingTransfer = {
 
 /** Keep a native object reference and just the edited scalars. A copied chart
  * owns its identity and data references but image bytes share the same CAS. */
-export function transferDrawings(catalog: WorkbookV3Catalog, store: ColumnarWorkbookStore,
-    workbook: WorkbookMetadata, sourceId: string, command: DrawingTransfer, allocate: () => string): WorkbookV3Catalog {
+export function transferDrawings(catalog: WorkbookCatalog, store: ColumnarWorkbookStore,
+    workbook: WorkbookMetadata, sourceId: string, command: DrawingTransfer, allocate: () => string): WorkbookCatalog {
     const { source, target, cut, copySheet } = command;
     const from = catalog.sheets.find(s => s.sheetId === sourceId), to = catalog.sheets.find(s => s.sheetId === target.sheetId);
     if (!from || !to) throw new DocumentError("RevisionConflict", "绘图所在工作表已删除。");

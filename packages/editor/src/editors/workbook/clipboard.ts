@@ -21,7 +21,7 @@ export function parseWorkbookTSV(text: string, maxCells = 100000): readonly (rea
 }
 
 /** Bounded same-session source snapshot. The Promise is created only by copy/cut. */
-export interface WorkbookV3ClipboardSnapshot {
+export interface WorkbookClipboardSnapshot {
   readonly sheetId: string;
   readonly from: { readonly row: number; readonly column: number };
   readonly to: { readonly row: number; readonly column: number };

@@ -2,7 +2,7 @@ import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 
 /** Deliberately interleave non-body descriptors between two section chunks. */
-export async function wordV3StoryStore(): Promise<InMemoryChunkStore> {
+export async function wordStoryStore(): Promise<InMemoryChunkStore> {
   const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "story-selection" }));
   const metadata = JSON.parse(dec.decode(files.get("metadata.json")!));
   metadata.sections[0].headers = { default: "header" }; metadata.sections[0].footers = { default: "footer" };

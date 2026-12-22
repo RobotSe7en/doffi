@@ -26,7 +26,7 @@ import {
 } from "./WorkbookPanels.js";
 export type {
   WorkbookWorkbenchProps,
-  WorkbookV3WorkbenchInstance,
+  WorkbookWorkbenchInstance,
 } from "../contracts.js";
 export function WorkbookWorkbench(props: WorkbookWorkbenchProps): ReactElement {
   const root = useRef<HTMLElement | null>(null),

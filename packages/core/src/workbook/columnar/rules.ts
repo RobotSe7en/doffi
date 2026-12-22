@@ -5,9 +5,9 @@ import {DocumentError} from "../../errors.js";
 import {createOpaqueId} from "../../identifiers.js";
 import {parseFormula} from "../formula.js";
 import type {KernelValue} from "../../kernel/types.js";
-import {workbookV3SheetMetadata} from "./structure.js";
-import type {WorkbookV3Catalog} from "./structure.js";
-import type {WorkbookV3NativeVisualRule} from "./visual-rules.js";
+import {workbookSheetMetadata} from "./structure.js";
+import type {WorkbookCatalog} from "./structure.js";
+import type {WorkbookNativeVisualRule} from "./visual-rules.js";
 import type {WorkbookSheetDescriptor} from "./types.js";
 
 const color = z.string().regex(/^#[\da-f]{6}$/i);
@@ -22,7 +22,7 @@ export const ruleEditSchema = z.discriminatedUnion("kind", [
     z.strictObject({kind:z.literal("move"),version,ruleId,offset:z.union([z.literal(-1),z.literal(1)])}),
 ]);
 export type WorkbookRuleEdit = z.infer<typeof ruleEditSchema>;
-type Rule = WorkbookConditionalRule | WorkbookDataValidation | WorkbookV3NativeVisualRule;
+type Rule = WorkbookConditionalRule | WorkbookDataValidation | WorkbookNativeVisualRule;
 export function workbookRuleVersion(sheet:WorkbookSheetDescriptor,id:string):string {
     return sheet.ruleVersions?.[id] ?? id;
 }
@@ -48,9 +48,9 @@ function checkRule(rule:Rule) {
         for (const stop of rule.stops) if (stop.kind==="formula") parseFormula(stop.expression,rule.origin);
     }
 }
-export function changeRule(catalog:WorkbookV3Catalog,sheetId:string,edit:WorkbookRuleEdit):WorkbookV3Catalog {
+export function changeRule(catalog:WorkbookCatalog,sheetId:string,edit:WorkbookRuleEdit):WorkbookCatalog {
     const sheet=catalog.sheets.find(s=>s.sheetId===sheetId) ?? error("工作表不存在。");
-    const metadata=workbookV3SheetMetadata(sheet);
+    const metadata=workbookSheetMetadata(sheet);
     const conditional=metadata.conditionalRules ?? [], validation=metadata.dataValidations ?? [];
     const visual=catalog.visualRules.filter(r=>r.sheetId===sheetId);
     const ordered=[...conditional,...visual].sort((a,b)=>a.priority-b.priority);
@@ -117,6 +117,6 @@ export function changeRule(catalog:WorkbookV3Catalog,sheetId:string,edit:Workboo
     if(edit.kind==="validation") metadata.dataValidations.push(edit.rule);
     metadata.conditionalRules=ordered.filter((r):r is WorkbookConditionalRule=>!("dialect" in r));
     return {...catalog,themeCss,visualRules:[...catalog.visualRules.filter(r=>r.sheetId!==sheetId),
-        ...ordered.filter((r):r is WorkbookV3NativeVisualRule=>"dialect" in r)],
+        ...ordered.filter((r):r is WorkbookNativeVisualRule=>"dialect" in r)],
         sheets:catalog.sheets.map(s=>s!==sheet?s:{...s,metadata:metadata as unknown as KernelValue,rulesChanged:true,ruleVersions:versions})};
 }

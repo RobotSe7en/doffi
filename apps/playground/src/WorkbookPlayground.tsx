@@ -1,21 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createWorkbookKernelSession, InMemoryWorkbookChunkStore } from "@doffi/core";
 import type { WorkbookLink, WorkbookKernelSession, KernelMessageEndpoint } from "@doffi/core";
-import type { WorkbookV3WorkbenchInstance } from "@doffi/editor/react";
+import type { WorkbookWorkbenchInstance } from "@doffi/editor/react";
 import { WorkbookWorkbench } from "@doffi/editor/react";
 import { DEFAULT_OFFICE_FILE_BYTES, importXlsxInWorker, exportXlsxInWorker } from "@doffi/office";
 import { downloadBytes } from "./download.js";
-import { renderV3Output } from "./v3-output.js";
+import { renderOutput } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
+import { HostControls, HostFileInput } from "./HostControls.js";
 import { blankWorkbookStyleLabels, initializeBlankWorkbook } from "./workbook/blank-xlsx.js";
 function codecWorker(): KernelMessageEndpoint {
   return new Worker(new URL("./workbook/xlsx-codec-worker.ts", import.meta.url), {type: "module"}) as unknown as KernelMessageEndpoint;
 }
-interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; workbench?: WorkbookV3WorkbenchInstance }
+interface OpenedWorkbook { readonly store: InMemoryWorkbookChunkStore; readonly session: WorkbookKernelSession; workbench?: WorkbookWorkbenchInstance }
 const examples = [["01-values-text.xlsx", "数值与文本"], ["02-styles-dates.xlsx", "样式与日期"], ["03-structure.xlsx", "行列与合并"], ["04-formulas-names.xlsx", "公式与名称"], ["05-native-table.xlsx", "原生表格"], ["06-rules-validation.xlsx", "条件格式与验证"], ["07-three-charts.xlsx", "基础图表"], ["08-images-shapes.xlsx", "图片与形状"], ["09-classic-notes.xlsx", "经典批注"], ["10-modern-threads.xlsx", "现代批注"], ["11-print-layout.xlsx", "打印布局"], ["12-multi-sheet-filter.xlsx", "多表筛选"], ["13-date-1904.xlsx", "1904 日期"], ["14-preserved-formulas.xlsx", "公式保真"], ["15-ten-thousand-rows.xlsx", "一万行数据"], ["16-sparse-far-cell.xlsx", "稀疏远端单元格"]] as const;
 /** The host owns authorized bytes, codecs, fonts and session lifetime. */
-export function WorkbookV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
+export function WorkbookPlayground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
   const active = useRef<OpenedWorkbook | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined);
   const [opened, setOpened] = useState<OpenedWorkbook | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建工作簿.xlsx"), [error, setError] = useState(""), [blank, setBlank] = useState(true);
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
@@ -55,17 +55,17 @@ export function WorkbookV3Playground({ initialFile, onBack }: { readonly initial
       if (print) await value.workbench?.flush();
       else { await value.workbench?.editor.settled(); }
       await value.session.flush();
-      if (active.current === value) await renderV3Output(value.store, name, format, print, popup); else popup?.close();
+      if (active.current === value) await renderOutput(value.store, name, format, print, popup); else popup?.close();
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const hostActions = useMemo(() => ({ onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
-    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" exampleLabel="工作簿示例" examples={examples} busy={busy}
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <HostControls fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" exampleLabel="工作簿示例" examples={examples} busy={busy}
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
-    <V3HostFileInput fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
+    <HostFileInput fileInputRef={fileInputRef} kind="Workbook" extension="xlsx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <WorkbookWorkbench macPointScale={/^Mac/.test(navigator.platform)} onOpenHyperlink={openWorkbookLink} fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} {...(blank ? { styleLabels: blankWorkbookStyleLabels } : {})} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

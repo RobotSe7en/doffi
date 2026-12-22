@@ -1,4 +1,4 @@
-import { createColumnarTile, decodeChunkManifest, encodeChunkManifest, encodeWorkbookTile, readWorkbookV3Styles } from "@doffi/core";
+import { createColumnarTile, decodeChunkManifest, encodeChunkManifest, encodeWorkbookTile, readWorkbookStyles } from "@doffi/core";
 import type { InMemoryWorkbookChunkStore, KernelValue } from "@doffi/core";
 import { importXlsxToChunkedPackage, writeDocumentZip } from "@doffi/office";
 
@@ -18,7 +18,7 @@ export async function initializeBlankWorkbook(store: InMemoryWorkbookChunkStore,
     ["xl/styles.xml", xml(`<styleSheet xmlns="${S}"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;¥&quot;#,##0.00"/><numFmt numFmtId="165" formatCode="yyyy-mm-dd"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE7F3ED"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="6"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="2" borderId="0" xfId="0" applyFill="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="9" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`)],
   ]);
   await importXlsxToChunkedPackage(writeDocumentZip(files, { container: "opc" }), store, { documentId });
-  const styles = await store.readStyles(), workbook = readWorkbookV3Styles(styles.tokens), first = workbook.sheets[0]!;
+  const styles = await store.readStyles(), workbook = readWorkbookStyles(styles.tokens), first = workbook.sheets[0]!;
   const tileId = first.sheetId + ".t0.0", next = { ...workbook, sheets: [{ ...first, rowCount: 1000, columnCount: 26, tileIds: [tileId, ...first.tileIds.filter(id => id !== tileId)] }, ...workbook.sheets.slice(1)] };
   const manifest = decodeChunkManifest(await store.readManifest());
   await store.writeManifest(encodeChunkManifest({ ...manifest, outline: [{ nodeId: first.sheetId, chunkId: tileId, title: first.name, level: 0 }], chunkIndex: { ...manifest.chunkIndex, [tileId]: { snapshotPath: `chunks/${tileId}.snap.bin` } } }));

@@ -61,7 +61,7 @@ import { projectWordChunk, reserveNodeIds, wordNativeText, wordNativeOffset, Wor
 import { WordLayoutVersions } from "./layout-versions.js";
 import { readWordStyles, setWordStyles, wordStore, wordValue } from "./storage.js";
 import { isTextBoundary } from "../document/text.js";
-import { cleanWordClipboardText, portableWordField, wordClipboardRunText, wordParagraphContentEnd, WORD_V3_OBJECT, WORD_V3_SEPARATOR } from "./types.js";
+import { cleanWordClipboardText, portableWordField, wordClipboardRunText, wordParagraphContentEnd, WORD_OBJECT, WORD_SEPARATOR } from "./types.js";
 import type { WordParagraphItemRange, WordRecord, WordChunkDescriptor, WordClipboardContent, WordClipboardParagraph, WordClipboardRange, WordClipboardRun, WordPasteMode, WordAnnotation, WordAnnotationView, WordChunkView, WordEmbed, WordInlineOrigin, WordNodeView, WordPackageStore, WordSourceElement, WordStyles } from "./types.js";
 export type WordNodeTarget = string | {
   readonly chunkId: string;
@@ -171,7 +171,7 @@ const finite = (n: number): void => {
   if (!Number.isFinite(n) || n <= 0)
     fail("Word dimensions must be positive finite numbers.");
 };
-const clipboardSource = (run: WordClipboardRun):string => run.text === undefined ? WORD_V3_OBJECT : cleanWordClipboardText(run.text);
+const clipboardSource = (run: WordClipboardRun):string => run.text === undefined ? WORD_OBJECT : cleanWordClipboardText(run.text);
 /** One bounded validator is shared by native clipboard parsing and the kernel command. */
 export function validateWordClipboardContent(value: unknown): asserts value is WordClipboardContent {
   let characters = 0, media = 0, blocks = 0, runs = 0, comments = 0;
@@ -867,7 +867,7 @@ export class WordKernelSession {
   private plainSpan({ index, view, projection }: Loaded, { start, length }: ItemSpan): boolean {
     const first = index.locate(start), last = length === 1 ? first : index.locate({ actor: start.actor, seq: start.seq + length - 1 });
     if (!first || first.deleted || !last || last.deleted || last.offset !== first.offset + length - 1) return false;
-    if (projection.text.slice(first.offset, last.offset + 1).includes(WORD_V3_OBJECT)) return false;
+    if (projection.text.slice(first.offset, last.offset + 1).includes(WORD_OBJECT)) return false;
     for (const node of view.nodes.values()) {
       if (node.from === undefined || node.to === undefined || first.offset < node.from || last.offset >= node.to) continue;
       if (view.headings.some(entry => entry.nodeId === node.nodeId)) return false;
@@ -887,7 +887,7 @@ export class WordKernelSession {
       if (op.branchId !== "main" || op.actorKind === "agent" && op.agentRunId) return false;
       const p = op.payload;
       if (p.kind === "text-insert") {
-        if (p.text.includes(WORD_V3_OBJECT) || p.text.includes(WORD_V3_SEPARATOR)) return false;
+        if (p.text.includes(WORD_OBJECT) || p.text.includes(WORD_SEPARATOR)) return false;
       } else if (p.kind === "text-delete" || p.kind === "text-restore") {
         const source = p.kind === "text-delete" ? before : after;
         for (const span of p.spans) if (!this.plainSpan(source, span)) return false;
@@ -1272,7 +1272,7 @@ export class WordKernelSession {
       }
       const blocks = content.blocks;
       const defaults = mode === "mergeFormat" ? this.paragraphDefaults(chunkId, node) : {};
-      const inline = (p: WordClipboardParagraph, includeMark = true): string => p.runs.map(clipboardSource).join("") + (includeMark && mode === "keepSource" && p.paragraphMark ? WORD_V3_OBJECT : "");
+      const inline = (p: WordClipboardParagraph, includeMark = true): string => p.runs.map(clipboardSource).join("") + (includeMark && mode === "keepSource" && p.paragraphMark ? WORD_OBJECT : "");
       const applyRuns = (id: string, p: WordClipboardParagraph, op: OpEnvelope, base: number, isolateCut: boolean, includeMark = true): void => {
         const origins = [...((tx.value(chunkId, id, "origins") ?? []) as unknown as WordInlineOrigin[])];
         let offset = base; const embeds = [...((tx.value(chunkId, id, "embeds") ?? []) as unknown as WordEmbed[])];
@@ -1303,7 +1303,7 @@ export class WordKernelSession {
             const style=Object.entries(properties??{}).map(([key,item])=>key+":"+item).join(";");
             tx.set(chunkId,this.root(chunkId),"record:drawings:"+nodeId,{field:"drawings",index:1000000+this.serial,value});
             embeds.push({itemId:item(op,from),kind:"drawing",path:[],source:{kind:"element",tagName:"span",
-              attributes:{"data-node-id":nodeId,"data-word-drawing":object.kind,...(style?{style}:{})},children:[{kind:"text",text:WORD_V3_OBJECT}]}});
+              attributes:{"data-node-id":nodeId,"data-word-drawing":object.kind,...(style?{style}:{})},children:[{kind:"text",text:WORD_OBJECT}]}});
           }
           const asset = images.get(run); if (asset) embeds.push({ itemId: item(op, from), kind: "img", path: [], ...asset });
           const marks = mode === "plainText" ? {} : mode === "mergeFormat" ? { ...defaults, ...Object.fromEntries(Object.entries(run.marks??{}).filter(([key])=>!["ascii","hAnsi","eastAsia","cs","fontSize","csFontSize","color","background","runShading"].includes(key))) } : run.marks ?? {};
@@ -1373,7 +1373,7 @@ export class WordKernelSession {
       const leftEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? Infinity) < cut), rightEmbeds = embeds.filter(e => (loaded.index.locate(e.itemId)?.offset ?? -1) >= suffixAt);
       const rightHasParagraphMark = rightEmbeds.some(embed => embed.kind === "paragraph-mark");
       const includeMark = (final: boolean): boolean => !final || end.offset >= wordParagraphContentEnd(last.node) && !rightHasParagraphMark;
-      const text = paragraphFlow.map((entry, index) => inline(entry, includeMark(index === paragraphFlow.length - 1))).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), op = text ? tx.insert(chunkId, cut, text) : undefined;
+      const text = paragraphFlow.map((entry, index) => inline(entry, includeMark(index === paragraphFlow.length - 1))).join(WORD_SEPARATOR + WORD_SEPARATOR), op = text ? tx.insert(chunkId, cut, text) : undefined;
       const leftPathIds = new Set(leftOrigins.flatMap(origin => origin.path.map(p => p.attributes["data-node-id"])).filter(Boolean)), aliases = new Map<string, string>();
       const reidentify = (path: readonly WordSourceElement[]): readonly WordSourceElement[] => path.map(source => {
         const id = source.attributes["data-node-id"]; if (!id || !leftPathIds.has(id)) return source;
@@ -1394,7 +1394,7 @@ export class WordKernelSession {
               const cell = table.rows[r]![c]!, cellId = this.newId("cell"); tx.create(chunkId, cellId, row, String(c).padStart(8, "0"), "cell", "td");
               if(mode==="keepSource")for(const[key,value]of Object.entries(cell.properties??{}))tx.set(chunkId,cellId,"css:"+key,value);
               if (cell.colspan) tx.set(chunkId, cellId, "attr:colspan", String(cell.colspan)); if (cell.rowspan) tx.set(chunkId, cellId, "attr:rowspan", String(cell.rowspan));
-              const cellText = cell.paragraphs.map(paragraph => inline(paragraph)).join(WORD_V3_SEPARATOR + WORD_V3_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_V3_SEPARATOR + cellText + WORD_V3_SEPARATOR); let cellOffset = 1;
+              const cellText = cell.paragraphs.map(paragraph => inline(paragraph)).join(WORD_SEPARATOR + WORD_SEPARATOR), cellOp = tx.insert(chunkId, loaded.index.length, WORD_SEPARATOR + cellText + WORD_SEPARATOR); let cellOffset = 1;
               for (let p = 0; p < cell.paragraphs.length; p++) {
                 const paragraph = cell.paragraphs[p]!, id = this.newId("p"), length = inline(paragraph).length; tx.create(chunkId, id, cellId, String(p).padStart(8, "0"), "paragraph", "p"); tx.set(chunkId, id, "textRange", { start: item(cellOp, cellOffset - 1), end: item(cellOp, cellOffset + length) }); tx.set(chunkId, id, "origins", []); tx.set(chunkId, id, "embeds", []); applyRuns(id, paragraph, cellOp, cellOffset, false); applyParagraph(id, paragraph); cellOffset += length + 2;
               }
@@ -1521,7 +1521,7 @@ export class WordKernelSession {
       const part = (await this.textParts(target, offset))[0]!, { chunkId, node } = part;
       offset = part.from;
       this.textRange(node, offset);
-      const loaded = this.loadedChunk(chunkId), source = loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!, nodeId = this.newId("p"), cut = node.from! + offset, op = tx.insert(chunkId, cut, WORD_V3_SEPARATOR + WORD_V3_SEPARATOR);
+      const loaded = this.loadedChunk(chunkId), source = loaded.projection.nodes.find(n => n.nodeId === node.nodeId)!, nodeId = this.newId("p"), cut = node.from! + offset, op = tx.insert(chunkId, cut, WORD_SEPARATOR + WORD_SEPARATOR);
       tx.create(chunkId, nodeId, source.parentId, this.positionAfter(chunkId, node.nodeId), "paragraph", "p");
       for (const [key, value] of Object.entries(node.properties))
         if (key.startsWith("attr:") || key.startsWith("css:"))
@@ -1857,7 +1857,7 @@ export class WordKernelSession {
     const {id}=resolveSection(this.styles.word,options);
     if(id) {
       const story=await this.pageStory(id),p=story.paragraph??fail("页眉或页脚没有可编辑段落。");
-      return {chunkId:story.chunkId,nodeId:p.nodeId,itemId:tx.insert(story.chunkId,p.from!+wordParagraphContentEnd(p),WORD_V3_OBJECT).opId};
+      return {chunkId:story.chunkId,nodeId:p.nodeId,itemId:tx.insert(story.chunkId,p.from!+wordParagraphContentEnd(p),WORD_OBJECT).opId};
     }
     const {chunkId,nodeId}=this.createPageStory(tx,options,null);
     const range=tx.value(chunkId,nodeId,"textRange") as unknown as WordParagraphItemRange;
@@ -1883,7 +1883,7 @@ export class WordKernelSession {
           const marked=storyEmbeds(root).filter(entry=>records.get(entry.id)?.record.value.watermark);
           if(marked.length) {
             await this.removeDrawingSet(tx,marked.map(entry=>entry.id));
-            if(!mark && !prior && root.children.length===1 && paragraph?.text===WORD_V3_OBJECT.repeat(marked.length)
+            if(!mark && !prior && root.children.length===1 && paragraph?.text===WORD_OBJECT.repeat(marked.length)
               && storyUsers(this.styles.word,id).length===1 && Object.values(section.headers??{}).filter(v=>v===id).length===1) {
               this.setStoryReference(tx,target);
               tx.deleted(chunkId,root.nodeId);
@@ -1906,7 +1906,7 @@ export class WordKernelSession {
         const source:WordSourceElement={kind:"element",tagName:image?"img":"span",
           attributes:{"data-node-id":drawingId,"data-word-drawing":value.kind,
             ...(image?{src:image.path,alt:"水印"}:{style:"--office-line-kind:none;--office-fill-kind:none"})},
-          children:image?[]:[{kind:"text",text:WORD_V3_OBJECT}]};
+          children:image?[]:[{kind:"text",text:WORD_OBJECT}]};
         const embeds=(tx.value(chunkId,nodeId,"embeds")??[]) as unknown as WordEmbed[];
         tx.set(chunkId,nodeId,"embeds",[...embeds,{itemId,kind:"drawing",source,path:[],...image?.asset}]);
         tx.set(chunkId,this.root(chunkId),"record:drawings:"+drawingId,{field:"drawings",index:1000000+this.serial,value});
@@ -2082,7 +2082,7 @@ export class WordKernelSession {
       const part = parts[0]!, { chunkId, node } = part, selected = node.text!.slice(part.from, part.to), id = this.newId("field");
       if ([...selected].length !== 1) fail("Select one character to enclose.");
       tx.delete(chunkId, this.loadedChunk(chunkId).index.spans(node.from! + part.from, node.from! + part.to));
-      const op = tx.insert(chunkId, node.from! + part.from, WORD_V3_OBJECT), source: WordSourceElement = { kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-field":"simple"},children:[{kind:"text",text:selected}] };
+      const op = tx.insert(chunkId, node.from! + part.from, WORD_OBJECT), source: WordSourceElement = { kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-field":"simple"},children:[{kind:"text",text:selected}] };
       tx.set(chunkId,node.nodeId,"embeds",[...(node.properties.embeds as unknown as WordEmbed[] ?? []),{itemId:op.opId,kind:"field",source,path:[]}]);
       tx.set(chunkId,this.root(chunkId),`record:fields:${id}`,{field:"fields",index:1000000,value:{nodeId:id,instruction:` EQ \\o\\ac(${signs[shape]},${selected}) `,resultState:"cached"}});
     });
@@ -2142,13 +2142,13 @@ export class WordKernelSession {
         const embeds = [...(node.properties.embeds ?? []) as unknown as WordEmbed[]], index = embeds.findIndex(e => e.kind === "paragraph-mark"), prior = embeds[index];
         const styles = { ...wordCssProperties(prior?.source.attributes.style ?? ""), ...Object.fromEntries(wordMarkCssEntries(format as Readonly<Record<string,KernelValue>>)) }, source: WordSourceElement = { kind:"element",tagName:"span",attributes:{ ...(prior?.source.attributes ?? {"data-node-id":this.newId("mark"),"data-word-paragraph-mark":"true"}), style:Object.entries(styles).map(([k,v]) => k+":"+v).join(";") },children:[] };
         if (prior) embeds[index] = {...prior,source};
-        else { const op = tx.insert(chunkId,node.to!,WORD_V3_OBJECT); embeds.push({itemId:op.opId,kind:"paragraph-mark",source,path:[]}); }
+        else { const op = tx.insert(chunkId,node.to!,WORD_OBJECT); embeds.push({itemId:op.opId,kind:"paragraph-mark",source,path:[]}); }
         tx.set(chunkId,node.nodeId,"embeds",embeds);
       }
     });
   }
   insertTab(target: WordNodeTarget, offset: number): Promise<void> {
-    return this.edit(async tx => { const part = (await this.textParts(target,offset))[0]!, op = tx.insert(part.chunkId,part.node.from!+part.from,WORD_V3_OBJECT), source: WordSourceElement = {kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("tab"),"data-word-tab":"true"},children:[]}; tx.set(part.chunkId,part.node.nodeId,"embeds",[...(part.node.properties.embeds ?? []) as unknown as WordEmbed[],{itemId:op.opId,kind:"tab",source,path:[]}]); });
+    return this.edit(async tx => { const part = (await this.textParts(target,offset))[0]!, op = tx.insert(part.chunkId,part.node.from!+part.from,WORD_OBJECT), source: WordSourceElement = {kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("tab"),"data-word-tab":"true"},children:[]}; tx.set(part.chunkId,part.node.nodeId,"embeds",[...(part.node.properties.embeds ?? []) as unknown as WordEmbed[],{itemId:op.opId,kind:"tab",source,path:[]}]); });
   }
   setParagraphTabStops(targets: WordNodeTarget | readonly WordNodeTarget[], config: WordTabStops): Promise<void> {
     return this.edit(async tx => {
@@ -2299,7 +2299,7 @@ export class WordKernelSession {
     return result;
   }
   private paragraph(tx: WordTransaction, chunkId: string, parentId: string, position: string, at: number): string {
-    const id = this.newId("p"), op = tx.insert(chunkId, at, WORD_V3_SEPARATOR + WORD_V3_SEPARATOR);
+    const id = this.newId("p"), op = tx.insert(chunkId, at, WORD_SEPARATOR + WORD_SEPARATOR);
     tx.create(chunkId, id, parentId, position, "paragraph", "p");
     tx.set(chunkId, id, "textRange", { start: op.opId, end: item(op, 1) });
     tx.set(chunkId, id, "origins", []);
@@ -2336,7 +2336,7 @@ export class WordKernelSession {
   }
   private textParagraph(tx: WordTransaction, chunkId: string, parentId: string | null, position: string, text: string, pageBreak=false): string {
     if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text)) fail("Invalid paragraph text.");
-    const id=this.newId("p"),op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_V3_SEPARATOR+text+(pageBreak?WORD_V3_OBJECT:"")+WORD_V3_SEPARATOR);
+    const id=this.newId("p"),op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_SEPARATOR+text+(pageBreak?WORD_OBJECT:"")+WORD_SEPARATOR);
     tx.create(chunkId,id,parentId,position,"paragraph","p");tx.set(chunkId,id,"textRange",{start:op.opId,end:item(op,text.length+(pageBreak?2:1))});tx.set(chunkId,id,"origins",[]);tx.set(chunkId,id,"embeds",pageBreak?[{itemId:item(op,text.length+1),kind:"br",source:{kind:"element",tagName:"br",attributes:{"data-node-id":this.newId("break"),"data-word-break":"page",style:"break-after:page"},children:[]},path:[]}]:[]);return id;
   }
   insertCoverPage(input: {readonly title:string;readonly subtitle?:string;readonly author?:string;readonly date?:string;readonly style?:"austin"|"banded"|"facet"|"grid"|"integral"|"slice"|"classic"|"modern"|"minimal"}): Promise<readonly string[]> {
@@ -2518,19 +2518,19 @@ export class WordKernelSession {
     if (note && typeof content==="string") {
       paragraphId=this.newId("p");
       const isNumber=note.type==="normal",marker = isNumber || !content && note.type!=="continuationNotice";
-      const body=(marker?WORD_V3_OBJECT:"")+content;
+      const body=(marker?WORD_OBJECT:"")+content;
       tx.create(chunkId,paragraphId,rootNodeId,"0","paragraph","p");
-      const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_V3_SEPARATOR+body+WORD_V3_SEPARATOR);
+      const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_SEPARATOR+body+WORD_SEPARATOR);
       tx.set(chunkId,paragraphId,"textRange",{start:op.opId,end:item(op,body.length+1)});
       tx.set(chunkId,paragraphId,"origins",[]);
       tx.set(chunkId,paragraphId,"embeds",marker?[{kind:"native-inline",path:[],itemId:item(op,1),source:{
         kind:"element",tagName:"span",attributes:{"data-node-id":this.newId("mark"),...(isNumber?{"data-word-note-number":"true"}:{"data-word-note-separator":note.type})},
-        children:isNumber?[{kind:"text",text:WORD_V3_OBJECT}]:[],
+        children:isNumber?[{kind:"text",text:WORD_OBJECT}]:[],
       }}]:[]);
     } else if (content===null) {
       paragraphId=this.newId("p");
       tx.create(chunkId,paragraphId,rootNodeId,"0","paragraph","p");
-      const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_V3_SEPARATOR+WORD_V3_OBJECT+WORD_V3_SEPARATOR);
+      const op=tx.insert(chunkId,this.loadedChunk(chunkId).index.length,WORD_SEPARATOR+WORD_OBJECT+WORD_SEPARATOR);
       tx.set(chunkId,paragraphId,"textRange",{start:op.opId,end:item(op,2)});
       tx.set(chunkId,paragraphId,"origins",[]);
     } else if (typeof content === "string") paragraphId = this.textParagraph(tx, chunkId, rootNodeId, "0", content);
@@ -2558,7 +2558,7 @@ export class WordKernelSession {
               tx.set(chunkId, id, key, value);
           if (node.text === undefined) { append(id, node.children); continue; }
           paragraphId ??= id;
-          const op = tx.insert(chunkId, this.loadedChunk(chunkId).index.length, WORD_V3_SEPARATOR + node.text + WORD_V3_SEPARATOR);
+          const op = tx.insert(chunkId, this.loadedChunk(chunkId).index.length, WORD_SEPARATOR + node.text + WORD_SEPARATOR);
           tx.set(chunkId, id, "textRange", { start: op.opId, end: item(op, node.text.length + 1) });
           const origins: WordInlineOrigin[] = [], embeds: WordEmbed[] = [];
           for (const run of node.runs ?? []) {
@@ -2616,7 +2616,7 @@ export class WordKernelSession {
       const storyId = object.kind === "textBox" || (object.kind === "shape" && object.text !== undefined)
         ? this.createDrawingStory(tx, chunkId, object.text ?? "") : undefined;
       const definition=WordDrawingSchema.parse({nodeId:id,geometry,layout,...(object.kind==="chart"?{kind:"chart",chart:editedChart(object.chart)}:object.kind==="shape"?{kind:"shape",preset:object.preset,...storyId?{textStoryId:storyId}:{}}:object.kind==="textBox"?{kind:"textBox",textStoryId:storyId}:{kind:"connector",connector:object.kind==="connector"?object.connector:{routing:"straight"}})});
-      const op=tx.insert(chunkId,node.from!+part.from,WORD_V3_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_V3_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
+      const op=tx.insert(chunkId,node.from!+part.from,WORD_OBJECT),source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":id,"data-word-drawing":definition.kind,...Object.keys(properties).length?{style:Object.entries(properties).map(([k,v])=>k+":"+v).join(";")}:{}},children:[{kind:"text",text:WORD_OBJECT}]};tx.set(chunkId,node.nodeId,"embeds",[...(tx.value(chunkId,node.nodeId,"embeds") as unknown as WordEmbed[]??[]),{itemId:op.opId,kind:"drawing",source,path:[]}]);tx.set(chunkId,this.root(chunkId),`record:drawings:${id}`,{field:"drawings",index:1000000+this.serial,value:definition});return id;
     });
   }
   getWordEquation(nodeId:string):DeepReadonly<WordEquationValue>|undefined{
@@ -2630,8 +2630,8 @@ export class WordKernelSession {
     const nodeId=this.newId("equation"),value=equationValue(nodeId,input);
     return this.edit(async tx=>{
       const {chunkId,node,from}=(await this.textParts(target,offset))[0]!;
-      const op=tx.insert(chunkId,node.from!+from,WORD_V3_OBJECT);
-      const source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-equation":"true"},children:[{kind:"text",text:WORD_V3_OBJECT}]};
+      const op=tx.insert(chunkId,node.from!+from,WORD_OBJECT);
+      const source:WordSourceElement={kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-equation":"true"},children:[{kind:"text",text:WORD_OBJECT}]};
       const embeds=(node.properties.embeds??[]) as unknown as WordEmbed[];
       tx.set(chunkId,node.nodeId,"embeds",[...embeds,{itemId:op.opId,kind:"equation",source,path:[]}]);
       tx.set(chunkId,this.root(chunkId),"record:equations:"+nodeId,{field:"equations",index:1000000+this.serial,value});
@@ -2967,7 +2967,7 @@ export class WordKernelSession {
             removed++;
           }
           this.textRange(current, insertion);
-          const op = tx.insert(chunkId, current.from + insertion, WORD_V3_OBJECT);
+          const op = tx.insert(chunkId, current.from + insertion, WORD_OBJECT);
           copies.push({ ...embed, itemId: op.opId, source: clone(embed.source), path: [] });
         }
         tx.set(chunkId, nodeId, "embeds", [...existing, ...copies]);
@@ -3020,7 +3020,7 @@ export class WordKernelSession {
       if (group.kind !== "group") return fail("请选择一个组合。");
       const first = selected[0]!, children = first.source.children.filter((child): child is WordSourceElement => child.kind === "element");
       if (!children.length || children.length > 10000) fail("Invalid group size.");
-      const insertion = children.length > 1 ? tx.insert(chunkId, at + 1, WORD_V3_OBJECT.repeat(children.length - 1)) : undefined;
+      const insertion = children.length > 1 ? tx.insert(chunkId, at + 1, WORD_OBJECT.repeat(children.length - 1)) : undefined;
       const sources = children.map((source, i) => {
         const child = lookup(source.attributes["data-node-id"]!), value = child.record.value;
         const geometry = ungroupedGeometry(group, value);
@@ -3279,7 +3279,7 @@ export class WordKernelSession {
     if(customMark!==undefined&&(!customMark.length||customMark.length>64||/[\u0000-\u001f\ud800-\udfff\ufffc]/u.test(customMark)))fail("注释自定义标记无效。");
     const nodeId=this.newId("reference");
     tx.set(chunkId,this.root(chunkId),"record:noteReferences:"+nodeId,{field:"noteReferences",index:1000000+this.serial,value:{nodeId,noteId,...(customMark?{customMark}:{})}});
-    return {itemId,kind:"note-ref",path:[],source:{kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-note-reference":kind},children:[{kind:"text",text:WORD_V3_OBJECT}]}};
+    return {itemId,kind:"note-ref",path:[],source:{kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-note-reference":kind},children:[{kind:"text",text:WORD_OBJECT}]}};
   }
   insertNote(target:WordNodeTarget,offset:number,kind:"footnote"|"endnote",text:string,customMark?:string) {
     return this.edit(async tx=>{
@@ -3289,7 +3289,7 @@ export class WordKernelSession {
         !view.blocks.some(function contains(b:WordNodeView):boolean{return b===node||b.children.some(contains);}))fail("脚注和尾注只能插入正文。");
       await this.ensure(this.definitionChunk());
       const story=this.noteStory(tx,kind,text);
-      const op=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_V3_OBJECT);
+      const op=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_OBJECT);
       const marker=this.addNoteReference(tx,chunkId,op.opId,kind,story.noteId,customMark);
       tx.set(chunkId,node.nodeId,"embeds",[...(node.properties.embeds as unknown as WordEmbed[]??[]),marker]);
       return {...story,referenceId:marker.source.attributes["data-node-id"]!};
@@ -3319,7 +3319,7 @@ export class WordKernelSession {
       if(text.length>65536||/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffc]/u.test(text))fail("注释内容无效。");
       const part=await this.readNote(noteId);
       const {node,chunkId}=await this.target(part);
-      if(part.text.includes(WORD_V3_OBJECT))fail("此注释包含其他对象，请在其故事中编辑。");
+      if(part.text.includes(WORD_OBJECT))fail("此注释包含其他对象，请在其故事中编辑。");
       this.deletePart(tx,{...part,node});
       this.insertFormatted(tx,chunkId,node,node.from!+part.from,text);
     });
@@ -3400,7 +3400,7 @@ export class WordKernelSession {
       const {node,chunkId,from}=(await this.textParts(target,offset))[0]!;
       const id=this.newId("sdt"), control=controlDefinition({...input,level:"inline",nodeId:id});
       const source=fillControl(control,initial);
-      const op=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_V3_OBJECT);
+      const op=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_OBJECT);
       const previous=(node.properties.embeds??[]) as unknown as WordEmbed[];
       tx.set(chunkId,node.nodeId,"embeds",[...previous,{itemId:op.opId,kind:"native-inline",source,path:[]}]);
       tx.set(chunkId,this.root(chunkId),"record:controls:"+id,{field:"controls",index:1000000+this.serial,value:control});
@@ -3453,7 +3453,7 @@ export class WordKernelSession {
       const part = (await this.textParts(target, offset))[0]!, { chunkId, node } = part;
       offset = part.from;
       if(kind==="img")source=this.imageDrawing(tx,chunkId,source);
-      const op = tx.insert(chunkId, node.from! + offset, WORD_V3_OBJECT), embed: WordEmbed = { itemId: op.opId, kind, source, path: [], ...asset };
+      const op = tx.insert(chunkId, node.from! + offset, WORD_OBJECT), embed: WordEmbed = { itemId: op.opId, kind, source, path: [], ...asset };
       tx.set(chunkId, node.nodeId, "embeds", [...(node.properties.embeds as unknown as WordEmbed[] ?? []), embed]);
     });
   }
@@ -3493,7 +3493,7 @@ export class WordKernelSession {
     await this.embed(target, offset, "img", { kind: "element", tagName: "img", attributes, children: [] }, { ...asset, mimeType });
     return asset.sha256;
   }
-  insertBlankPage(target:WordNodeTarget,offset:number):Promise<void>{return this.edit(async tx=>{const part=(await this.textParts(target,offset))[0]!,op=tx.insert(part.chunkId,part.node.from!+part.from,WORD_V3_OBJECT+WORD_V3_OBJECT),embeds=(part.node.properties.embeds??[]) as unknown as WordEmbed[];tx.set(part.chunkId,part.node.nodeId,"embeds",[...embeds,...[0,1].map(index=>({itemId:item(op,index),kind:"br",source:{kind:"element",tagName:"br",attributes:{"data-node-id":this.newId("break"),"data-word-break":"page",style:"break-after:page"},children:[]},path:[]}))]);});}
+  insertBlankPage(target:WordNodeTarget,offset:number):Promise<void>{return this.edit(async tx=>{const part=(await this.textParts(target,offset))[0]!,op=tx.insert(part.chunkId,part.node.from!+part.from,WORD_OBJECT+WORD_OBJECT),embeds=(part.node.properties.embeds??[]) as unknown as WordEmbed[];tx.set(part.chunkId,part.node.nodeId,"embeds",[...embeds,...[0,1].map(index=>({itemId:item(op,index),kind:"br",source:{kind:"element",tagName:"br",attributes:{"data-node-id":this.newId("break"),"data-word-break":"page",style:"break-after:page"},children:[]},path:[]}))]);});}
   insertPageBreak(target: WordNodeTarget, offset: number): Promise<void> {
     return this.embed(target, offset, "br", { kind: "element", tagName: "br", attributes: { "data-node-id": this.newId("break"), style: "break-after:page", "data-word-break": "page" }, children: [] });
   }
@@ -3511,7 +3511,7 @@ export class WordKernelSession {
         fail("请选择顺序有效的正文范围。");
       const marker=(part:typeof start,side:"start"|"end")=>{
         const {chunkId,node}=part,nodeId=this.newId("bookmark-"+side);
-        const op=tx.insert(chunkId,node.from!+Math.min(part.from,wordParagraphContentEnd(node)),WORD_V3_OBJECT);
+        const op=tx.insert(chunkId,node.from!+Math.min(part.from,wordParagraphContentEnd(node)),WORD_OBJECT);
         const embeds=(tx.value(chunkId,node.nodeId,"embeds")??[]) as unknown as WordEmbed[];
         tx.set(chunkId,node.nodeId,"embeds",[...embeds,{itemId:op.opId,path:[],kind:"native-inline",
           source:{kind:"element",tagName:"span",attributes:{"data-node-id":nodeId,"data-word-bookmark":side},children:[]}}]);
@@ -3597,7 +3597,7 @@ export class WordKernelSession {
       if(!["REF","PAGEREF"].includes(kind)||!pageLabel||pageLabel.length>64||/[\u0000-\u001f\ud800-\udfff]/u.test(pageLabel)||/["\\\r\n]/.test(bookmark))fail("无效的交叉引用。");
       const result=kind==="REF"?await this.bookmarkText(bookmark):(await this.bookmark(bookmark),pageLabel);
       const {chunkId,node,from}=(await this.textParts(target,offset))[0]!;
-      const itemId=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_V3_OBJECT).opId;
+      const itemId=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_OBJECT).opId;
       return this.addField(tx,chunkId,node.nodeId,itemId,kind+' "'+bookmark+'" \\h',result);
     });
   }
@@ -3607,8 +3607,8 @@ export class WordKernelSession {
       if(!/^[\p{L}_][\p{L}\p{N}_ -]{0,39}$/u.test(label)||text.length>32767||/[\u0000-\u001f\ud800-\udfff\ufffc]/u.test(text))fail("请检查题注标签与文本。");
       const loaded=this.loadedChunk(chunkId);
       const parent=loaded.projection.nodes.find(n=>n.nodeId===node.nodeId)??fail("题注目标已被删除。");
-      const id=this.newId("caption"),prefix=label+" ",value=prefix+WORD_V3_OBJECT+(text?" "+text:"");
-      const op=tx.insert(chunkId,loaded.index.length,WORD_V3_SEPARATOR+value+WORD_V3_SEPARATOR);
+      const id=this.newId("caption"),prefix=label+" ",value=prefix+WORD_OBJECT+(text?" "+text:"");
+      const op=tx.insert(chunkId,loaded.index.length,WORD_SEPARATOR+value+WORD_SEPARATOR);
       tx.create(chunkId,id,parent.parentId,this.positionAfter(chunkId,node.nodeId),"paragraph","p");
       tx.set(chunkId,id,"textRange",{start:op.opId,end:item(op,value.length+1)});
       tx.set(chunkId,id,"origins",[]);
@@ -3621,7 +3621,7 @@ export class WordKernelSession {
   insertToc(target:WordNodeTarget,offset:number,options:WordTocOptions={},entries?:readonly WordTocEntry[]):Promise<string>{
     return this.edit(async tx=>{
       const instruction=tocInstruction(options), {chunkId,node,from}=(await this.textParts(target,offset))[0]!;
-      const itemId=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_V3_OBJECT).opId;
+      const itemId=tx.insert(chunkId,node.from!+Math.min(from,wordParagraphContentEnd(node)),WORD_OBJECT).opId;
       const lines=entries??(options.caption?[]:this.readOutline().filter(row=>row.level>=(options.firstLevel??1)&&row.level<=(options.lastLevel??3))
         .map(row=>({targetNodeId:row.nodeId,text:row.title,level:row.level,pageLabel:""})));
       return this.addField(tx,chunkId,node.nodeId,itemId,instruction,"",lines.map(line=>({...line,leader:options.leader??"dots",pageLabel:options.showPageNumbers===false?"":line.pageLabel})));
@@ -3641,7 +3641,7 @@ export class WordKernelSession {
       if(settings){const chunkId=this.definitionChunk();await this.ensure(chunkId);this.documentOptions(tx,chunkId,settings);}
       parts.sort((a,b)=>a.chunkId.localeCompare(b.chunkId)||(b.node.from!+b.from)-(a.node.from!+a.from)||a.index-b.index);
       for(const {chunkId,node,from,instruction,result}of parts){
-        const op=tx.insert(chunkId,node.from!+from,WORD_V3_OBJECT);
+        const op=tx.insert(chunkId,node.from!+from,WORD_OBJECT);
         this.addField(tx,chunkId,node.nodeId,op.opId,instruction,result);
       }
     });

@@ -1,10 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, DocumentSection } from "@doffi/core";
-import type { WordV3Point } from "../../editors/word/selection.js";
+import type { WordPoint } from "../../editors/word/selection.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 
 /** Current source targets are captured before a dialog takes browser focus. */
-export function wordParityPoint(r: WordWorkbenchRuntime): WordV3Point {
+export function wordParityPoint(r: WordWorkbenchRuntime): WordPoint {
   const point = r.editor.selection.range?.focus;
   if (!point) throw new DocumentError("InvalidOperation", "请先选择文档中的文字。");
   return point;

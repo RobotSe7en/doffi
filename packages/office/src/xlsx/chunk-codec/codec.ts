@@ -9,8 +9,8 @@ import { richString, spreadsheetStringText } from "../strings.js";
 import { refreshNativeChartCaches } from "./chart-cache.js";
 import { readWorkbookProperties } from "../properties.js";
 import { patchWorksheetFilter, patchWorkbookFilterNames } from "./filter-patch.js";
-import type { WorkbookFilterState, WorkbookV3RichTextCell, WorkbookV3NativeVisualRule } from "@doffi/core";
-import { workbookV3ShiftIndex, CellValueType, createColumnarTile, ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, createWorkbookKernelSession, PackagePathSchema, validateAssetFormat, DocumentError } from "@doffi/core";
+import type { WorkbookFilterState, WorkbookRichTextCell, WorkbookNativeVisualRule } from "@doffi/core";
+import { workbookShiftIndex, CellValueType, createColumnarTile, ColumnarWorkbookStore, createSharedWorkbookFormulas, decodeChunkManifest, encodeChunkManifest, createWorkbookKernelSession, PackagePathSchema, validateAssetFormat, DocumentError } from "@doffi/core";
 import type { ChunkManifest, ChunkStyleTokens, KernelValue, WorkbookSharedData, WorkbookCell, WorkbookPackageStore, WorkbookAssetReference, WorkbookSheet } from "@doffi/core";
 import { TileWriter, localScratch, streamPatchedSheet, WorksheetWindows, type StreamingSheet, type TileScratch } from "./stream-sheet.js";
 import { inflatePart, type DeferredZipPart, readDocumentZipAsync, writeOpcZipAsync } from "../../document-zip.js";
@@ -50,7 +50,7 @@ export interface XlsxChunkImportResult {
     readonly cells: number;
     readonly formulas: number;
 }
-function richRuns(node: XmlNode, styles: XlsxStyles): WorkbookV3RichTextCell["runs"] | undefined {
+function richRuns(node: XmlNode, styles: XlsxStyles): WorkbookRichTextCell["runs"] | undefined {
     const runs = elements(node, "r", S);
     if (!runs.length) return undefined;
     richString(node, styles); // Admit the same native text/style contract once.
@@ -97,7 +97,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookPackag
         root: XmlNode;
     }[] = [];
     const streamedParts = new Set<string>(), strings: string[] = [], stringPart = opc.related(native.part, "sharedStrings");
-    const sharedRichText = new Map<number, WorkbookV3RichTextCell["runs"]>(), richTextCells: WorkbookV3RichTextCell[] = [];
+    const sharedRichText = new Map<number, WorkbookRichTextCell["runs"]>(), richTextCells: WorkbookRichTextCell[] = [];
     let units = 0, sharedReferences = 0, declaredReferences: number | undefined;
     if (stringPart) {
         const raw = files.get(stringPart);
@@ -134,7 +134,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookPackag
         column: number;
         expression: string;
     }>();
-    const visualRules: WorkbookV3NativeVisualRule[] = [];
+    const visualRules: WorkbookNativeVisualRule[] = [];
     let cells = 0, formulaCount = 0;
     const chunkIds: string[] = [];
     for (const [index, sheet] of native.sheets.entries()) {
@@ -178,7 +178,7 @@ export async function importWithScratch(bytes: Uint8Array, store: WorkbookPackag
                 unresolved.get(id)!.push({node, at});
                 return;
             }
-            let v: WorkbookCell["value"] = null, error = false, rich: WorkbookV3RichTextCell["runs"] | undefined;
+            let v: WorkbookCell["value"] = null, error = false, rich: WorkbookRichTextCell["runs"] | undefined;
             if (kind === "s") {
                 const id = Number(rawValue);
                 if (!/^\d+$/.test(rawValue) || !Number.isSafeInteger(id) || id < 0 || id >= strings.length)
@@ -466,7 +466,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookPackageStore, op
                     const point = { sheetId: sheet.sheetId, row: Math.floor(address / 16384), column: address % 16384 };
                     let removed = false;
                     for (const edit of edits) {
-                        const index = workbookV3ShiftIndex(point[edit.axis], edit);
+                        const index = workbookShiftIndex(point[edit.axis], edit);
                         if (index === undefined) { removed = true; break; }
                         point[edit.axis] = index;
                     }

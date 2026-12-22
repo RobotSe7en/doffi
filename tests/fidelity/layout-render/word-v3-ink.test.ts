@@ -24,14 +24,14 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
   try {
     const values = await h.page.evaluate(async input => {
       const w = window as unknown as Record<string, any>;
-      const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
+      const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordStore(input),clientOptions:{inlineFallback:true}});
       await session.open();
       const host = document.getElementById("host")!;
       host.style.color = "rgb(41, 41, 41)";
       const editor = w.WordEditorController.mountWordEditor(host, {session, mode:"readonly", canvas:{background:false}});
       await editor.ready;
       await editor.canvas.measureAll();
-      const print = await w.wordV3.renderWordV3Print(session);
+      const print = await w.wordV3.renderWordPrint(session);
       const read = (page: HTMLElement) => {
         const [anchor, fixed, multi] = Array.from(page.querySelectorAll<HTMLElement>(".word-v3-body p"));
         const painted = page.querySelector<HTMLElement>('.word-v3-front [data-word-drawing]')!;
@@ -95,9 +95,9 @@ it("keeps both lines of inherited exact paragraphs together unless widow control
       await importDocxToChunkedPackage(zipSync(files), store, {documentId:"widows"});
       const pages = await h.page.evaluate(async input => {
         const w = window as unknown as Record<string, any>;
-        const session = w.wordV3.createWordKernelSession({actorId:"widows",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
+        const session = w.wordV3.createWordKernelSession({actorId:"widows",store:await w.wordStore(input),clientOptions:{inlineFallback:true}});
         await session.open();
-        const print = await w.wordV3.renderWordV3Print(session);
+        const print = await w.wordV3.renderWordPrint(session);
         const result = print.pages.map((page: HTMLElement) => page.querySelector(".word-v3-body")?.textContent);
         print.dispose();
         await session.dispose();
@@ -124,11 +124,11 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
   try {
     const views = await h.page.evaluate(async input => {
       const w = window as unknown as Record<string, any>;
-      const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordV3Store(input),clientOptions:{inlineFallback:true}});
+      const session = w.wordV3.createWordKernelSession({actorId:"ink",store:await w.wordStore(input),clientOptions:{inlineFallback:true}});
       await session.open();
       // A fixed open-source fixture makes face availability deterministic on CI.
       const fonts = [["SimHei","400"],["LatinPair","400"],["LatinPair","700"]].map(([family,weight]) =>
-        ({family,aliases:[],weight,style:"normal",load:w.wordV3Fonts[0].load}));
+        ({family,aliases:[],weight,style:"normal",load:w.wordFonts[0].load}));
       const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode:"readonly",canvas:{background:false,fonts},
       });
@@ -141,7 +141,7 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
             smoothing:css.getPropertyValue("-webkit-font-smoothing"),
             stroke:parseFloat(css.webkitTextStrokeWidth), spacing:parseFloat(css.letterSpacing) || 0 };
         });
-      const print = await w.wordV3.renderWordV3Print(session,{fonts});
+      const print = await w.wordV3.renderWordPrint(session,{fonts});
       const result = [read(editor.canvas.stage),read(print.pages[0])];
       editor.setMode("edit");
       await editor.idle();

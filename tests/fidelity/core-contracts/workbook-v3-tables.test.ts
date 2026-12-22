@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 
 const at = (row: number, column: number) => ({ row, column });
@@ -26,7 +26,7 @@ async function fixture() {
     await s.setCells([1, 2, 3].flatMap(row => [0, 1].map(column => ({
         sheetId: "s", row, column, cell: { value: column === 0 ? row : 10 },
     }))));
-    const table = () => workbookV3SheetMetadata(s.getStyles().workbook.sheets[0]!).tables?.[0];
+    const table = () => workbookSheetMetadata(s.getStyles().workbook.sheets[0]!).tables?.[0];
     const value = (row: number, column: number) => s.getCell("s", row, column).then(cell => cell.value);
     return { s, store, open, operations, table, value };
 }

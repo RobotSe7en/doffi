@@ -1,25 +1,25 @@
 import { expect, it } from "vitest";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
-import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
+import { createWordEditorBrowser, syntheticWordEditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 
 it("keeps paragraph tabs local and never pins an unmounted logical selection endpoint after a native DOCX edit", async () => {
   const store=new InMemoryChunkStore({formatVersion:2,documentId:"local-tabs",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});
-  await importDocxToChunkedPackage(completeDocxV3Fixture({headings:40,pages:40,revisions:0,tableRows:0,preface:true}),store,{documentId:"local-tabs",blocksPerChunk:5});
-  const harness=await createWordV3EditorBrowser();
+  await importDocxToChunkedPackage(completeDocxFixture({headings:40,pages:40,revisions:0,tableRows:0,preface:true}),store,{documentId:"local-tabs",blocksPerChunk:5});
+  const harness=await createWordEditorBrowser();
   try {
     const result=await harness.page.evaluate(async data=>{
-      const w=window as unknown as Record<string,any>,session=w.wordV3.createWordKernelSession({actorId:"tabs",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await session.open();
-      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});await editor.ready;await editor.canvas.measureAll();
+      const w=window as unknown as Record<string,any>,session=w.wordV3.createWordKernelSession({actorId:"tabs",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await session.open();
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordFonts}});await editor.ready;await editor.canvas.measureAll();
       const canvas=editor.canvas,first=session.readOutline()[0],last=session.readOutline().at(-1);await canvas.jumpToNode(first.nodeId,first.chunkId);await editor.idle();
       const clear=canvas.measurePool.clearStyleCaches.bind(canvas.measurePool);let globalClears=0;
       canvas.measurePool.clearStyleCaches=()=>{globalClears++;return clear();};
       await session.insertText(first.nodeId,0,"\t");await editor.idle();
       await session.setParagraphTabStops(first.nodeId,{defaultInterval:36,stops:[{position:72,alignment:"left",leader:"none"}]});await editor.idle();
       const tabClears=globalClears,host=document.createElement("div");host.style.cssText="width:1000px;height:700px";document.body.append(host);
-      const fresh=w.wordV3.mountVirtualizedWordCanvas(host,session,{background:false,fonts:w.wordV3Fonts});await fresh.ready;await fresh.measureAll();await canvas.measureAll();
+      const fresh=w.wordV3.mountVirtualizedWordCanvas(host,session,{background:false,fonts:w.wordFonts});await fresh.ready;await fresh.measureAll();await canvas.measureAll();
       const geometry=(c:any)=>c.layout.chunkIds.map((id:string)=>{const r=c.measurePool.get(id);return [r.metrics,r.fragments];});
       const normalize=(value:any)=>JSON.stringify(value,(_key,item)=>typeof item==="number"?Math.round(item*1e6)/1e6:item);
       const editEqual=normalize(geometry(canvas))===normalize(geometry(fresh));editor.setMode("readonly");await editor.idle();const previewEqual=normalize(geometry(canvas))===normalize(geometry(fresh));editor.setMode("edit");fresh.dispose();host.remove();
@@ -36,11 +36,11 @@ it("keeps paragraph tabs local and never pins an unmounted logical selection end
 },30000);
 
 it("reuses only a converged unchanged suffix and matches fresh preview/edit layout, including new heading CSS", async () => {
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "layout", store, clientOptions: { inlineFallback: true } });
-      await session.open(); const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
+      const w = window as unknown as Record<string, any>, store = await w.wordStore(data), session = w.wordV3.createWordKernelSession({ actorId: "layout", store, clientOptions: { inlineFallback: true } });
+      await session.open(); const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts } });
       await editor.ready; await editor.canvas.measureAll();
       await editor.commands.insertTable("p0", 2, 2); await editor.idle();
       const pool = editor.canvas.measurePool, old = pool.get("s0.c0"), tail = old.fragments.find((f: any) => f.blockId !== "p0");
@@ -50,7 +50,7 @@ it("reuses only a converged unchanged suffix and matches fresh preview/edit layo
       const difference = (a: any, b: any, path = ""): unknown => { if (JSON.stringify(a) === JSON.stringify(b)) return undefined; if (!a || !b || typeof a !== "object" || typeof b !== "object") return { path, a, b }; for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) { const d = difference(a[key], b[key], path + "/" + key); if (d) return d; } return undefined; };
       const compareFresh = async () => {
         const host = document.createElement("div"); host.style.cssText = "width:1000px;height:700px"; document.body.append(host);
-        const fresh = w.wordV3.mountVirtualizedWordCanvas(host, session, { background: false, fonts: w.wordV3Fonts }); await fresh.ready; await fresh.measureAll(); await editor.canvas.measureAll();
+        const fresh = w.wordV3.mountVirtualizedWordCanvas(host, session, { background: false, fonts: w.wordFonts }); await fresh.ready; await fresh.measureAll(); await editor.canvas.measureAll();
         const geometry = (canvas: any) => canvas.layout.chunkIds.map((id: string) => { const r = canvas.measurePool.get(id); return [id, r.metrics, r.fragments]; });
         // CSS geometry is compared to one millionth of a pixel; all source data remains exact.
         const normalize = (value: unknown) => JSON.parse(JSON.stringify(value, (_key, item: unknown) => typeof item === "number" ? Math.round(item * 1e6) / 1e6 : item));
@@ -65,31 +65,31 @@ it("reuses only a converged unchanged suffix and matches fresh preview/edit layo
       editor.setMode("readonly"); await editor.idle(); const readonlySize = getComputedStyle(editor.canvas.stage.querySelector('[data-node-id="p2"]')).fontSize;
       const headingEqual = await compareFresh(); await editor.dispose(); await session.dispose();
       return { reused, shortEqual, wrappingRemeasured, wrapEqual, size, readonlySize, themeCount, headingEqual, diffs };
-    }, await wordStoreData(await syntheticWordV3EditorStore(32)));
+    }, await wordStoreData(await syntheticWordEditorStore(32)));
     console.log(JSON.stringify(result));
     expect(result).toEqual({ reused: true, shortEqual: true, wrappingRemeasured: true, wrapEqual: true, size: "18.6667px", readonlySize: "18.6667px", themeCount: 1, headingEqual: true, diffs: [undefined, undefined, undefined] });
   } finally { await harness.close(); }
 }, 20000);
 
 it("keeps an ordered sweep's existing nearby job alive when the viewport evicts it", async () => {
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "sweep", store, clientOptions: { inlineFallback: true } });
-      await session.open(); const host = document.getElementById("host")!, index = new w.wordV3.WordLayoutIndex(session.getStyles().word), pool = new w.wordV3.OffscreenMeasurePool(host, session, index, { fonts: w.wordV3Fonts });
+      const w = window as unknown as Record<string, any>, store = await w.wordStore(data), session = w.wordV3.createWordKernelSession({ actorId: "sweep", store, clientOptions: { inlineFallback: true } });
+      await session.open(); const host = document.getElementById("host")!, index = new w.wordV3.WordLayoutIndex(session.getStyles().word), pool = new w.wordV3.OffscreenMeasurePool(host, session, index, { fonts: w.wordFonts });
       const nearby = pool.request("s0.c0", "nearby"), sweep = pool.measureAll(); pool.retainWindow(new Set());
       await Promise.all([nearby, sweep]); const count = pool.measuredChunkIds.length; pool.dispose(); await session.dispose(); return count;
-    }, await wordStoreData(await syntheticWordV3EditorStore(40)));
+    }, await wordStoreData(await syntheticWordEditorStore(40)));
     expect(result).toBe(2);
   } finally { await harness.close(); }
 }, 10000);
 
 it("keeps freshly painted PAGE labels when editing an unpinned page", async () => {
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-fields", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll();
+      const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-fields", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts } }); await editor.ready; await editor.canvas.measureAll();
       await editor.canvas.jumpToNode("p2"); await editor.idle();
       await editor.commands.insertField("p2", 0, "PAGE", "cached"); await editor.idle();
       const field = session.getChunk("s0.c0").records.find((record: any) => record.field === "fields").value.nodeId;
@@ -101,19 +101,19 @@ it("keeps freshly painted PAGE labels when editing an unpinned page", async () =
       await editor.commands.setParagraphProperties("p2", { align: "right" }); await editor.idle(); const pinned = label();
       editor.setMode("readonly"); await editor.idle(); const readonly = label(), samePage = surface === editor.canvas.stage.querySelector('[data-word-page-index="2"]');
       await editor.dispose(); await session.dispose(); return { inserted, edited, pinned, readonly, samePage };
-    }, await wordStoreData(await syntheticWordV3EditorStore(8)));
+    }, await wordStoreData(await syntheticWordEditorStore(8)));
     expect(result).toEqual({ inserted: "3", edited: "3", pinned: "3", readonly: "3", samePage: true });
   } finally { await harness.close(); }
 }, 20000);
 
 it("keeps the native caret when a continuous band receives earlier chunks after switching from print view", async()=>{
-  const harness=await createWordV3EditorBrowser();
+  const harness=await createWordEditorBrowser();
   try{
     const result=await harness.page.evaluate(async data=>{
-      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"long-caret",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"long-caret",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
       await session.open();
       const errors:string[]=[];
-      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(e:Error)=>errors.push(e.message)});
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordFonts},onError:(e:Error)=>errors.push(e.message)});
       const canvas=editor.canvas,stage=canvas.stage as HTMLElement;
       try {
         await editor.ready;
@@ -135,19 +135,19 @@ it("keeps the native caret when a continuous band receives earlier chunks after 
         return {caret:!!original&&original===native.anchorNode&&!!mounted?.contains(original),focus:editor.selection.range.focus.nodeId,
           prefix:!!stage.querySelector('[data-word-source-node="p45"]'),dom:stage.getRootNode() instanceof ShadowRoot?canvas.element.shadowRoot.querySelectorAll("*").length:Infinity,errors};
       }finally{await editor.dispose();await session.dispose();}
-    },await wordStoreData(await syntheticWordV3EditorStore(90)));
+    },await wordStoreData(await syntheticWordEditorStore(90)));
     expect(result).toMatchObject({caret:true,focus:"p80",prefix:true,errors:[]});
     expect(result.dom).toBeLessThan(8000);
   }finally{await harness.close();}
 },20000);
 
 it("returns clean projections from retired layout pools while keeping history for edited blocks",async()=>{
-  const harness=await createWordV3EditorBrowser();
+  const harness=await createWordEditorBrowser();
   try{
     const result=await harness.page.evaluate(async data=>{
-      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"outgoing",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"outgoing",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
       await session.open();
-      const canvas=new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"),session,{background:false,fonts:w.wordV3Fonts});
+      const canvas=new w.wordV3.VirtualizedWordCanvas(document.getElementById("host"),session,{background:false,fonts:w.wordFonts});
       try{
         await canvas.ready;
         for (const id of canvas.layout.chunkIds.slice(12,24)) await canvas.measurePool.request(id,"background");
@@ -159,21 +159,21 @@ it("returns clean projections from retired layout pools while keeping history fo
         const undo=await session.undo();
         return {before,released,preserved,undo,original:session.getChunk("s0.c15")?.nodes.get("p300")?.text?.startsWith("中文")};
       }finally{canvas.dispose();await session.dispose();}
-    },await wordStoreData(await syntheticWordV3EditorStore(480)));
+    },await wordStoreData(await syntheticWordEditorStore(480)));
     expect(result.before).toBeGreaterThan(12);
     expect(result).toMatchObject({released:true,preserved:true,undo:true,original:true});
   }finally{await harness.close();}
 },20000);
 
 it("reuses an unchanged suffix during review with an inline picture and rejects reuse after geometry changes", async () => {
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as any, store = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
+      const w = window as any, store = await w.wordStore(data), relay = new w.wordV3.InMemorySyncRelay();
       const shared = {store,clientOptions:{inlineFallback:true}};
       const session = w.wordV3.createWordKernelSession({...shared,actorId:"human",transport:relay.createTransport()});
       await session.open();
-      const e = w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      const e = w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordFonts}});
       await e.ready;
       const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c=>c.charCodeAt(0));
       await e.commands.insertImage("p0",0,bytes,"image/png",{width:8,height:8});
@@ -206,25 +206,25 @@ it("reuses an unchanged suffix during review with an inline picture and rejects 
         await e.idle();
         return {accepted,retained,coalesced,reused,remeasured:!!tail() && tail()!==original};
       } finally {await agent.dispose();await e.dispose();await session.dispose();}
-    },await wordStoreData(await syntheticWordV3EditorStore(46)));
+    },await wordStoreData(await syntheticWordEditorStore(46)));
     expect(result).toEqual({accepted:true,retained:[true,true,true,true],coalesced:true,reused:true,remeasured:true});
   } finally {await harness.close();}
 },20000);
 
 it("invalidates an unmounted overlay without repainting the viewport and shows it on jump", async () => {
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as any, relay = new w.wordV3.InMemorySyncRelay();
       const connect = async (actorId: string) => {
-        const session = w.wordV3.createWordKernelSession({ actorId, store: await w.wordV3Store(data), clientOptions: { inlineFallback: true },
+        const session = w.wordV3.createWordKernelSession({ actorId, store: await w.wordStore(data), clientOptions: { inlineFallback: true },
           transport: relay.createTransport(), ...(actorId === "agent" ? { actorKind: "agent", agentRunId: "offscreen", collaborationMode: "suggestion_overlay" } : {}) });
         await session.open();
         return session;
       };
       const session = await connect("human"), agent = await connect("agent");
       const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"),
-        { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
+        { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts } });
       const { canvas } = editor, last = "s0.c3";
       try {
         await editor.ready; await canvas.measureAll();
@@ -258,7 +258,7 @@ it("invalidates an unmounted overlay without repainting the viewport and shows i
         const updated = canvas.stage.querySelectorAll("[data-word-v3-hunk]").length;
         return { retained, unmounted, counts, invalidated, visible, updated };
       } finally { await agent.dispose(); await editor.dispose(); await session.dispose(); }
-    }, await wordStoreData(await syntheticWordV3EditorStore(80)));
+    }, await wordStoreData(await syntheticWordEditorStore(80)));
     expect(result).toEqual({ retained: true, unmounted: true, counts: { structures: 0, fields: 0, states: 0 },
       invalidated: true, visible: ["remote", "repeat"], updated: 3 });
   } finally { await harness.close(); }

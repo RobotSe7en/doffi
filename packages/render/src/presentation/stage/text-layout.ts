@@ -2,13 +2,13 @@ import { DocumentError } from "@doffi/core";
 import type { DrawingTextProperties } from "@doffi/core";
 import { PresentationTypography } from "../typography.js";
 import { applyPresentationHangingPunctuation } from "../hanging-punctuation.js";
-export interface PresentationV3TextMetrics { readonly contentWidth: number; readonly contentHeight: number; readonly availableWidth: number; readonly availableHeight: number }
-export function nextPresentationV3FontScale(scale: number, metrics: PresentationV3TextMetrics): number {
+export interface PresentationTextMetrics { readonly contentWidth: number; readonly contentHeight: number; readonly availableWidth: number; readonly availableHeight: number }
+export function nextPresentationFontScale(scale: number, metrics: PresentationTextMetrics): number {
   const heightRatio = metrics.contentHeight > metrics.availableHeight + 1 && metrics.availableHeight > 0 ? Math.sqrt(metrics.availableHeight / metrics.contentHeight) : 1;
   const widthRatio = metrics.contentWidth > metrics.availableWidth + 1 && metrics.availableWidth > 0 ? metrics.availableWidth / metrics.contentWidth : 1;
   return Math.max(.01, scale * Math.min(.95, heightRatio, widthRatio));
 }
-export function growPresentationV3TextBox(width: number, height: number, metrics: PresentationV3TextMetrics): { readonly width: number; readonly height: number } {
+export function growPresentationTextBox(width: number, height: number, metrics: PresentationTextMetrics): { readonly width: number; readonly height: number } {
   return { width: width + Math.max(0, metrics.contentWidth - metrics.availableWidth) * .75, height: height + Math.max(0, metrics.contentHeight - metrics.availableHeight) * .75 };
 }
 // Mac PowerPoint advances full-width SimSun characters in eighths of a
@@ -17,7 +17,7 @@ export function songAdvanceAdjustment(sizePx: number): number {
   return Math.round(sizePx * 6) / 6 - sizePx;
 }
 
-function measure(content: HTMLElement): PresentationV3TextMetrics {
+function measure(content: HTMLElement): PresentationTextMetrics {
   const style = content.ownerDocument.defaultView!.getComputedStyle(content), top = parseFloat(style.paddingTop) || 0, bottom = parseFloat(style.paddingBottom) || 0, left = parseFloat(style.paddingLeft) || 0, right = parseFloat(style.paddingRight) || 0;
   const blocks = [...content.children].filter((element): element is HTMLElement => element instanceof content.ownerDocument.defaultView!.HTMLElement);
   const availableWidth = Math.max(0, content.clientWidth - left - right), availableHeight = Math.max(0, content.clientHeight - top - bottom);
@@ -26,7 +26,7 @@ function measure(content: HTMLElement): PresentationV3TextMetrics {
 }
 /** Bounded view-only fit over the same source geometry. Native properties remain
  * authoritative; scaling/shape growth never writes an editing operation. */
-export function fitPresentationV3Text(content: HTMLElement, properties: DrawingTextProperties, input: {
+export function fitPresentationText(content: HTMLElement, properties: DrawingTextProperties, input: {
   readonly width: number; readonly height: number; readonly anchor: string; readonly rotated: boolean;
   readonly resize: (width: number, height: number) => void; readonly maxPasses?: number;
 }): void {
@@ -62,8 +62,8 @@ export function fitPresentationV3Text(content: HTMLElement, properties: DrawingT
   };
   const hanging = (): void => { if (!input.rotated && content.style.writingMode !== "vertical-rl") applyPresentationHangingPunctuation(content); };
   apply(); hanging();
-  if (properties.autoFit === "normal") for (let pass = 0; pass < maxPasses; pass++) { const metrics = measure(content); if (metrics.contentWidth <= metrics.availableWidth + 1 && metrics.contentHeight <= metrics.availableHeight + 1) break; scale = nextPresentationV3FontScale(scale, metrics); apply(); hanging(); }
-  if (properties.autoFit === "shape") for (let pass = 0; pass < maxPasses; pass++) { const metrics = measure(content); if (metrics.contentWidth <= metrics.availableWidth + 1 && metrics.contentHeight <= metrics.availableHeight + 1) break; const size = growPresentationV3TextBox(width, height, metrics); if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width > 1_000_000 || size.height > 1_000_000) throw new DocumentError("ResourceLimitExceeded", "Text auto-fit exceeds its geometry budget."); width = size.width; height = size.height; input.resize(width, height); hanging(); }
+  if (properties.autoFit === "normal") for (let pass = 0; pass < maxPasses; pass++) { const metrics = measure(content); if (metrics.contentWidth <= metrics.availableWidth + 1 && metrics.contentHeight <= metrics.availableHeight + 1) break; scale = nextPresentationFontScale(scale, metrics); apply(); hanging(); }
+  if (properties.autoFit === "shape") for (let pass = 0; pass < maxPasses; pass++) { const metrics = measure(content); if (metrics.contentWidth <= metrics.availableWidth + 1 && metrics.contentHeight <= metrics.availableHeight + 1) break; const size = growPresentationTextBox(width, height, metrics); if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width > 1_000_000 || size.height > 1_000_000) throw new DocumentError("ResourceLimitExceeded", "Text auto-fit exceeds its geometry budget."); width = size.width; height = size.height; input.resize(width, height); hanging(); }
   content.dataset.presentationTextAutoFit = properties.autoFit ?? "none";
   const typography = new PresentationTypography(); typography.alignTextBox(content, input.anchor, input.rotated); typography.applySyntheticBold(content);
 }

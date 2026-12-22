@@ -1,16 +1,16 @@
 import { presentationClipboardRuns, type PresentationTextRun } from "@doffi/core";
-import { PresentationV3SceneBuilder, renderPresentationV3TextContent, isPresentationV3GeneratedNode, presentationV3FieldSourceText } from "@doffi/render";
+import { PresentationSceneBuilder, renderPresentationTextContent, isPresentationGeneratedNode, presentationFieldSourceText } from "@doffi/render";
 import { DocumentError, SlideTextIndex, isDocumentTextBoundary } from "@doffi/core";
 import type { ItemId, PresentationAtomicEdit, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, SlideChunkView, SlideNodeView } from "@doffi/core";
-import { presentationV3ReadTextFormat, presentationV3FormatFromScene } from "./state.js";
-import type { PresentationV3TextFormatState } from "./state.js";
+import { presentationReadTextFormat, presentationFormatFromScene } from "./state.js";
+import type { PresentationTextFormatState } from "./state.js";
 export interface PresentationTextInputOptions { readonly onSelectionChange?: () => void; readonly onCommit?: (formatChanged?: boolean) => void; readonly onError?: (error: unknown) => void; readonly onClose?: () => void; readonly onEscape?: () => void; readonly onCompositionEnd?: () => void }
 export interface PresentationTextSelection { readonly from: number; readonly to: number }
 const emptyCaretNodes = new WeakSet<Node>();
 function contentText(root: HTMLElement): string {
   const read = (node: Node): string => {
-    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return "";
-    const field = presentationV3FieldSourceText(node); if (field !== undefined) return field;
+    if (isPresentationGeneratedNode(node) || emptyCaretNodes.has(node)) return "";
+    const field = presentationFieldSourceText(node); if (field !== undefined) return field;
     if (node.nodeType === 3) return node.textContent ?? "";
     if (node.nodeType !== 1) return "";
     const element = node as HTMLElement;
@@ -23,8 +23,8 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
   let at = 0, found: number | undefined;
   const visit = (node: Node): void => {
     if (found !== undefined) return;
-    if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) { if (node === target || node.contains(target)) found = at; return; }
-    const field = presentationV3FieldSourceText(node);
+    if (isPresentationGeneratedNode(node) || emptyCaretNodes.has(node)) { if (node === target || node.contains(target)) found = at; return; }
+    const field = presentationFieldSourceText(node);
     if (field !== undefined) { if (node === target || node.contains(target)) found = at + (offset ? field.length : 0); else at += field.length; return; }
     if (node === target) { found = at + (node.nodeType === 3 ? offset : [...node.childNodes].slice(0, offset).reduce((sum, child) => sum + contentTextNode(child), 0)); return; }
     if (node.nodeType === 3) { at += node.textContent?.length ?? 0; return; }
@@ -33,7 +33,7 @@ function contentOffset(root: HTMLElement, target: Node, offset: number): number 
     for (const child of [...node.childNodes]) visit(child);
     const element = node as HTMLElement; if (element.tagName === "DIV" && element !== root && !element.dataset.nodeId && element.nextSibling) at++;
   };
-  const contentTextNode = (node: Node): number => isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : presentationV3FieldSourceText(node)?.length ?? (node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0));
+  const contentTextNode = (node: Node): number => isPresentationGeneratedNode(node) || emptyCaretNodes.has(node) ? 0 : presentationFieldSourceText(node)?.length ?? (node.nodeType === 3 ? node.textContent?.length ?? 0 : node.nodeType === 1 && (node as Element).tagName === "BR" ? 1 : [...node.childNodes].reduce((sum, child) => sum + contentTextNode(child), 0));
   visit(root); return found ?? at;
 }
 function diff(before: string, after: string): { from: number; to: number; text: string } {
@@ -48,7 +48,7 @@ function diff(before: string, after: string): { from: number; to: number; text: 
 const key = (id: ItemId): string => id.actor + ":" + id.seq;
 /** A transient native input buffer. All authoritative text and formatting goes
  * through the Session; permanent identities map edits past concurrent inserts. */
-export class PresentationV3TextInput {
+export class PresentationTextInput {
   private readonly off: (() => void)[] = [];
   private composing = false;
   private closed = false;
@@ -60,8 +60,8 @@ export class PresentationV3TextInput {
   private pendingHistory = 0;
   private needsReconcile = false;
   private typingFormat: PresentationTextFormat = {};
-  private sceneBuilder: PresentationV3SceneBuilder | undefined;
-  private formatScene: import("@doffi/render").PresentationV3Scene | undefined;
+  private sceneBuilder: PresentationSceneBuilder | undefined;
+  private formatScene: import("@doffi/render").PresentationScene | undefined;
   private formatStyles: import("@doffi/core").PresentationStyles | undefined;
   private lastSelection: PresentationTextSelection | undefined;
   private items: readonly ItemId[] = [];
@@ -218,16 +218,16 @@ export class PresentationV3TextInput {
     const root = this.element.getRootNode() as ShadowRoot & { getSelection?: () => Selection | null };
     return root.getSelection?.() ?? this.element.ownerDocument.getSelection();
   }
-  getFormatState(): PresentationV3TextFormatState {
+  getFormatState(): PresentationTextFormatState {
     const selected = this.selection(), view = this.session.getSlide(this.target.chunkId)!;
-    const source = presentationV3ReadTextFormat(view, this.target.nodeId, selected.from, selected.to, node => this.sourceFormat(node));
+    const source = presentationReadTextFormat(view, this.target.nodeId, selected.from, selected.to, node => this.sourceFormat(node));
     const typing = Object.fromEntries(Object.entries(this.typingFormat).filter(([, value]) => value !== null)); if (typeof typing.fontSize === "string") typing.fontSize = parseFloat(typing.fontSize);
-    return selected.from === selected.to ? { ...source, ...typing, ...(this.typingFormat.ascii ? { fontFamily: this.typingFormat.ascii.replace(/^"|"$/g, ""), ascii: this.typingFormat.ascii.replace(/^"|"$/g, ""), hAnsi: this.typingFormat.ascii.replace(/^"|"$/g, "") } : {}) } as PresentationV3TextFormatState : source;
+    return selected.from === selected.to ? { ...source, ...typing, ...(this.typingFormat.ascii ? { fontFamily: this.typingFormat.ascii.replace(/^"|"$/g, ""), ascii: this.typingFormat.ascii.replace(/^"|"$/g, ""), hAnsi: this.typingFormat.ascii.replace(/^"|"$/g, "") } : {}) } as PresentationTextFormatState : source;
   }
-  sourceFormat(node: SlideNodeView): PresentationV3TextFormatState {
-    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationV3SceneBuilder(styles);
+  sourceFormat(node: SlideNodeView): PresentationTextFormatState {
+    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationSceneBuilder(styles);
     if (this.formatScene?.view !== view || this.formatStyles !== styles) { this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; }
-    return presentationV3FormatFromScene(this.formatScene, node);
+    return presentationFormatFromScene(this.formatScene, node);
   }
   toggleFormat(field: "bold" | "italic" | "underline" | "strike"): Promise<void> {
     const work = this.formatQueue.catch(() => {}).then(async () => {
@@ -245,12 +245,12 @@ export class PresentationV3TextInput {
   }
   private caret(at: number, root: HTMLElement = this.element): { node: Node; offset: number } {
     const walker = this.element.ownerDocument.createTreeWalker(root, 1 | 4, { acceptNode: node => {
-      if (isPresentationV3GeneratedNode(node) || emptyCaretNodes.has(node)) return 2;
-      for (let parent = node.parentNode; parent && parent !== root; parent = parent.parentNode) if (presentationV3FieldSourceText(parent) !== undefined) return 2;
+      if (isPresentationGeneratedNode(node) || emptyCaretNodes.has(node)) return 2;
+      for (let parent = node.parentNode; parent && parent !== root; parent = parent.parentNode) if (presentationFieldSourceText(parent) !== undefined) return 2;
       return 1;
     } }); let last: Text | undefined;
     for (let current = walker.nextNode(); current; current = walker.nextNode()) {
-      const field = presentationV3FieldSourceText(current);
+      const field = presentationFieldSourceText(current);
       if (field !== undefined) {
         if (at <= field.length) return { node: current.parentNode!, offset: [...current.parentNode!.childNodes].indexOf(current as ChildNode) + (at > 0 ? 1 : 0) };
         at -= field.length; continue;
@@ -274,8 +274,8 @@ export class PresentationV3TextInput {
     const range = this.element.ownerDocument.createRange(), start = this.caret(selected.from), end = this.caret(selected.to); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset); range.deleteContents(); const node = this.element.ownerDocument.createTextNode(text); range.insertNode(node); this.select({ from: selected.from + text.length, to: selected.from + text.length });
   }
   private renderSource(selected: PresentationTextSelection, paragraphIndex?: number): void {
-    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationV3SceneBuilder(styles);
-    this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; renderPresentationV3TextContent(this.element, this.formatScene, this.node()); this.ensureEmptyParagraphs();
+    const view = this.session.getSlide(this.target.chunkId)!, styles = this.session.getStyles(); this.sceneBuilder ??= new PresentationSceneBuilder(styles);
+    this.formatScene = this.sceneBuilder.build(view, styles); this.formatStyles = styles; renderPresentationTextContent(this.element, this.formatScene, this.node()); this.ensureEmptyParagraphs();
     this.base = this.node().text ?? ""; this.items = this.identities(); this.observedBuffer = this.base; this.select(selected, paragraphIndex);
   }
   private ensureEmptyParagraphs(): void {

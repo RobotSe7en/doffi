@@ -4,8 +4,8 @@ import type { KernelValue } from "../../kernel/types.js";
 import { DocumentError } from "../../errors.js";
 import { createOpaqueId } from "../../identifiers.js";
 import { validatePrint } from "../metadata.js";
-import { workbookV3SheetMetadata, workbookV3ShiftIndex, workbookV3ShiftRange } from "./structure.js";
-import type { WorkbookV3Catalog, WorkbookV3AxisEdit } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftIndex, workbookShiftRange } from "./structure.js";
+import type { WorkbookCatalog, WorkbookAxisEdit } from "./structure.js";
 
 export function defaultWorkbookPrint():WorkbookPrint {
     const band=()=>({left:[],center:[],right:[]});
@@ -14,7 +14,7 @@ export function defaultWorkbookPrint():WorkbookPrint {
         rowBreaks:[],columnBreaks:[],headerFooter:{differentFirst:false,differentOddEven:false,scaleWithDocument:true,
             alignWithMargins:true,oddHeader:band(),oddFooter:band()}};
 }
-export function changePrint(catalog:WorkbookV3Catalog, sheetId:string, print:WorkbookPrint, version:string|null):WorkbookV3Catalog {
+export function changePrint(catalog:WorkbookCatalog, sheetId:string, print:WorkbookPrint, version:string|null):WorkbookCatalog {
     const sheet=catalog.sheets.find(s=>s.sheetId===sheetId);
     if (!sheet || (sheet.printVersion??null)!==version) throw new DocumentError("RevisionConflict","Page settings changed.");
     const settings=WorkbookPrintSchema.parse(print);
@@ -25,14 +25,14 @@ export function changePrint(catalog:WorkbookV3Catalog, sheetId:string, print:Wor
     if (m.left+m.right>=w || m.top+m.bottom>=h || m.header>=h || m.footer>=h)
         throw new DocumentError("InvalidOperation","页边距必须小于纸张尺寸。");
     return {...catalog,sheets:catalog.sheets.map(s=>s!==sheet?s:{...s,printVersion:createOpaqueId(),
-        metadata:{...workbookV3SheetMetadata(sheet),print:settings} as unknown as KernelValue})};
+        metadata:{...workbookSheetMetadata(sheet),print:settings} as unknown as KernelValue})};
 }
-export function shiftWorkbookPrint(print:WorkbookPrint,edit:WorkbookV3AxisEdit):WorkbookPrint {
+export function shiftWorkbookPrint(print:WorkbookPrint,edit:WorkbookAxisEdit):WorkbookPrint {
     const span=(first:number,last:number)=>{
-        const range=workbookV3ShiftRange({from:{row:first,column:first},to:{row:last,column:last}},edit);
+        const range=workbookShiftRange({from:{row:first,column:first},to:{row:last,column:last}},edit);
         return range && {from:range.from[edit.axis],to:range.to[edit.axis]};
     };
-    const next={...print,areas:print.areas.flatMap(a=>workbookV3ShiftRange(a,edit)??[])};
+    const next={...print,areas:print.areas.flatMap(a=>workbookShiftRange(a,edit)??[])};
     const titles=edit.axis==="row"?"repeatRows":"repeatColumns";
     const prior=print[titles];
     if(prior){const mapped=span(prior.from,prior.to); if(mapped)next[titles]=mapped;else delete next[titles];}
@@ -40,7 +40,7 @@ export function shiftWorkbookPrint(print:WorkbookPrint,edit:WorkbookV3AxisEdit):
         const breaks=axis==="row"?"rowBreaks":"columnBreaks",last=axis==="row"?16383:1048575;
         next[breaks]=print[breaks].flatMap(item=>{
             if (axis===edit.axis) {
-                const before=workbookV3ShiftIndex(item.before,edit);
+                const before=workbookShiftIndex(item.before,edit);
                 return before?[{...item,before}]:[];
             }
             if (!item.from && item.to===last) return [item];

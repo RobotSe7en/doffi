@@ -2,7 +2,7 @@ import { wordNodeChunk } from "@doffi/core";
 import { presentationDefinition, type PresentationDefinitionKind } from "./presentation-definitions.js";
 import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
 import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
-import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
+import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookStyles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
 import { WorkbookFormulaBridge } from "@doffi/core/internal";
 import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookCell, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
 import { DetachedChunkStore, assertPackageVersion, sameVector } from "./detached-store.js";
@@ -217,7 +217,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
             return {...common,chunks:[],definition:result.value,...(scope ? {scope:{...scope,definition:result.scope}} : {})};
         }
         if (manifest.kind === "workbook" && (kind === "name" || kind === "table" || kind === "rule" || kind === "style"))
-            value = workbookSemanticDefinition(readWorkbookV3Styles(shared.tokens), kind, id, request.sheetId);
+            value = workbookSemanticDefinition(readWorkbookStyles(shared.tokens), kind, id, request.sheetId);
         if (value === undefined) fail("Unknown definition in the requested scope.");
         return { ...common, chunks: [], definition: value as KernelValue };
     }
@@ -226,7 +226,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
             fail("A cell selector requires a workbook.");
         const query = selector.cells;
         exactKeys(query, ["sheetId", "row", "column", "rows", "columns"]);
-        const data = readWorkbookV3Styles(shared.tokens), sheet = data.sheets.find(s => s.sheetId === query.sheetId);
+        const data = readWorkbookStyles(shared.tokens), sheet = data.sheets.find(s => s.sheetId === query.sheetId);
         try {
             checkWorkbookCoordinate(query.row, query.column);
         }
@@ -310,7 +310,7 @@ export async function readSemanticChunk(store: ChunkPackageStore, selector: Sema
     if (manifest.kind === "workbook") {
         if (!ids.length)
             return { ...common, chunks: [], cells: [] };
-        const data = readWorkbookV3Styles(shared.tokens), locations = ids.map(id => { const sheet = data.sheets.find(sheet => sheet.tileIds.includes(id)), match = /\.t([0-9]+)\.([0-9]+)$/.exec(id); if (!sheet || !match)
+        const data = readWorkbookStyles(shared.tokens), locations = ids.map(id => { const sheet = data.sheets.find(sheet => sheet.tileIds.includes(id)), match = /\.t([0-9]+)\.([0-9]+)$/.exec(id); if (!sheet || !match)
             fail("A workbook block is outside its sheet catalog."); return { id, sheetId: sheet!.sheetId, row: Number(match![1]) * 256, column: Number(match![2]) * 32 }; });
         const session = createWorkbookKernelSession({ actorId: "node-read", store: reader, allowDirectCommit: true, clientOptions: { inlineFallback: true } }), first = locations[0]!, cells: NonNullable<SemanticChunkResult["cells"]>[number][] = [];
         try {

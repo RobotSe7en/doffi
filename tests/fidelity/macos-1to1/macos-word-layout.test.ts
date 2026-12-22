@@ -25,8 +25,8 @@ async function inspectStores(stores: readonly InMemoryChunkStore[], fontAlias?: 
   const results = [];
   for (const store of stores) {
     const states = await harness.page.evaluate(async ({ data, fontAlias }) => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "macos-geometry", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const fonts = fontAlias ? w.wordV3Fonts.filter((font: any) => font.family === "Doffi Sans SC").map((font: any) => ({ ...font, family: fontAlias, aliases: [], fallbackOnly: false })) : w.wordV3Fonts;
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "macos-geometry", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const fonts = fontAlias ? w.wordFonts.filter((font: any) => font.family === "Doffi Sans SC").map((font: any) => ({ ...font, family: fontAlias, aliases: [], fallbackOnly: false })) : w.wordFonts;
     const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const descriptor = session.getStyles().word.chunks.find((item: any) => item.sectionIndex === 0), parent = document.createElement("div"); editor.canvas.element.shadowRoot.append(parent);
     const measured = await w.wordV3.createWordChunkDom(document, parent, session.getChunk(descriptor.chunkId), session.getStyles(), descriptor, { limits: editor.canvas.measurePool.limits, fonts, storyViews: session.loadedChunkIds.filter((id: string) => id !== descriptor.chunkId).map((id: string) => session.getChunk(id)) });
@@ -159,8 +159,8 @@ describe("macOS native Word geometry migrated to current v3", () => {
 it.each([14, 15] as const)("MAC-WORD-06 deleting the first row re-resolves native row width exceptions and undo restores source and geometry in mode %s", async mode => {
   const store = await sourceStore(rowExceptionScopeFixture(mode, "width", false, false));
   const result = await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-exception-edit", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-exception-edit", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     try {
       await editor.ready; await editor.canvas.measureAll(); await editor.idle();
       const chunkId = editor.canvas.layout.chunkIds[0], table = session.getChunk(chunkId).blocks.find((node: any) => node.tagName === "table"), source = () => session.getChunk(chunkId).blocks.map((node: any) => w.wordV3.wordNodeHtml(node)).join(""), width = () => editor.canvas.stage.querySelector("table").getBoundingClientRect().width;
@@ -176,8 +176,8 @@ it.each([14, 15] as const)("MAC-WORD-06 deleting the first row re-resolves nativ
 it.each([14, 15] as const)("MAC-WORD-05 native keyboard row resizing changes the outer height by one point with exact source undo in mode %s", async mode => {
   const store = await sourceStore(rowHeightFixture(mode));
   await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-keyboard", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-keyboard", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const canonical = () => session.loadedChunkIds.map((id: string) => w.wordV3.wordChunkHtml(session.getChunk(id))).join("");
     w.macosRowEditor = { session, editor, errors, canonical, before: canonical() };

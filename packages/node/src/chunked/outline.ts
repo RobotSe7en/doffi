@@ -1,4 +1,4 @@
-import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles } from "@doffi/core";
+import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookStyles } from "@doffi/core";
 import type { ChunkPackageStore, ChunkManifest } from "@doffi/core";
 export interface DocumentChunkSummary {
     readonly chunkId: string;
@@ -70,7 +70,7 @@ export async function readDocumentOutline(store: Pick<ChunkPackageStore, "readMa
         const slides = presentation.slides.filter(slide => !slide.deleted).sort((a, b) => a.position < b.position ? -1 : a.position > b.position ? 1 : a.chunkId < b.chunkId ? -1 : 1);
         return { ...common, chunks: slides.map((slide, index) => ({ ...summary(slide.chunkId), label: slide.slideId, index, nodeIds: [slide.rootNodeId] })), slides: slides.map((slide, index) => ({ slideId: slide.slideId, chunkId: slide.chunkId, index })) };
     }
-    const workbook = readWorkbookV3Styles(tokens);
+    const workbook = readWorkbookStyles(tokens);
     for (const sheet of workbook.sheets)
         for (const id of sheet.tileIds)
             if (!manifest.chunkIndex[id])

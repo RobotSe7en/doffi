@@ -1,11 +1,11 @@
-import { parseWorkbookFormula, validateWorkbookV3VisualRule, WORKBOOK_V3_ICON_SETS, workbookV3IconCount } from "@doffi/core";
-import type { WorkbookV3NativeVisualRule, WorkbookV3VisualThreshold, WorkbookV3IconSetName, WorkbookRange, WorkbookCoordinate } from "@doffi/core";
+import { parseWorkbookFormula, validateWorkbookVisualRule, WORKBOOK_ICON_SETS, workbookIconCount } from "@doffi/core";
+import type { WorkbookNativeVisualRule, WorkbookVisualThreshold, WorkbookIconSetName, WorkbookRange, WorkbookCoordinate } from "@doffi/core";
 import { S, child, elements, text, check, fail, unsupported } from "../../ooxml/xml.js";
 import type { XmlNode } from "../../ooxml/xml.js";
 import { attributes, boolean, integer, finite, range, value } from "../values.js";
 import type { XlsxStyles } from "../styles.js";
 const X14 = "http://schemas.microsoft.com/office/spreadsheetml/2009/9/main", XM = "http://schemas.microsoft.com/office/excel/2006/main";
-const iconSet = (name: string, node: XmlNode): WorkbookV3IconSetName => { if (!WORKBOOK_V3_ICON_SETS.includes(name as WorkbookV3IconSetName)) return unsupported(node, "Unknown native icon set."); return name as WorkbookV3IconSetName; };
+const iconSet = (name: string, node: XmlNode): WorkbookIconSetName => { if (!WORKBOOK_ICON_SETS.includes(name as WorkbookIconSetName)) return unsupported(node, "Unknown native icon set."); return name as WorkbookIconSetName; };
 const descendants = (root: XmlNode, local: string, uri: string): XmlNode[] => {
   const result: XmlNode[] = [], pending = [root];
   while (pending.length) { const node = pending.pop()!; if (node.name === local && node.uri === uri) result.push(node); for (let i = node.content.length - 1; i >= 0; i--) { const child = node.content[i]; if (typeof child !== "string") pending.push(child!); } }
@@ -14,7 +14,7 @@ const descendants = (root: XmlNode, local: string, uri: string): XmlNode[] => {
 const origin = (ranges: readonly WorkbookRange[]): WorkbookCoordinate => ranges.reduce((point, range) => range.from.column < point.column || range.from.column === point.column && range.from.row < point.row ? range.from : point, ranges[0]!.from);
 function ranges(source: string | undefined, node: XmlNode): WorkbookRange[] { if (!source?.trim()) return fail(node, "Visual formatting has no ranges."); const values = source.trim().split(/\s+/); if (values.length > 10000) return fail(node, "Visual formatting range budget exceeded."); return values.map(source => range(source, node)); }
 function formula(source: string, point: WorkbookCoordinate, node: XmlNode): string { if (!source.trim()) return fail(node, "Visual threshold formula is empty."); const expression = source.startsWith("=") ? source : "=" + source; parseWorkbookFormula(expression, point); return expression; }
-function threshold(node: XmlNode, point: WorkbookCoordinate, dialect: "legacy" | "x14", icons: boolean): WorkbookV3VisualThreshold {
+function threshold(node: XmlNode, point: WorkbookCoordinate, dialect: "legacy" | "x14", icons: boolean): WorkbookVisualThreshold {
   attributes(node, dialect === "legacy" ? ["type", "val", "gte"] : ["type", "gte"]);
   const type = value(node, "type"), gte = boolean(node, "gte", true);
   check(node, dialect === "legacy" ? [] : ["f"], dialect === "legacy" ? S : XM);
@@ -26,7 +26,7 @@ function threshold(node: XmlNode, point: WorkbookCoordinate, dialect: "legacy" |
   if (type === "num" || type === "percent" || type === "percentile") { const amount = finite(source, node); if (type !== "num" && (amount < 0 || amount > 100)) return fail(node, "Visual percentage is outside its range."); return { type, gte, value: amount }; }
   return unsupported(node, "Unknown visual threshold type.");
 }
-interface NativeRule { readonly rule: WorkbookV3NativeVisualRule; readonly guid?: string }
+interface NativeRule { readonly rule: WorkbookNativeVisualRule; readonly guid?: string }
 function guid(source: string | undefined, node: XmlNode): string | undefined { if (source === undefined) return undefined; if (!/^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/i.test(source.trim())) return fail(node, "A visual-rule GUID is invalid."); return source.trim().toUpperCase(); }
 function readRule(node: XmlNode, sheetId: string, regions: WorkbookRange[], styles: XlsxStyles, dialect: "legacy" | "x14", ordinal: number, fallback?: NativeRule): NativeRule {
   attributes(node, ["type", "priority", "stopIfTrue", "id", "activePresent", "dxfId", "aboveAverage", "equalAverage", "bottom", "percent", "rank", "text", "stdDev", "timePeriod", "operator"]);
@@ -38,13 +38,13 @@ function readRule(node: XmlNode, sheetId: string, regions: WorkbookRange[], styl
   const active = dialect === "x14" ? child(node, "f", XM) : undefined, activePresent = boolean(node, "activePresent");
   if (dialect === "x14" && activePresent !== Boolean(active)) return fail(node, "Visual activePresent and formula disagree.");
   const common = { ruleId: fallback?.rule.ruleId ?? `${sheetId}-visual-${ordinal}`, sheetId, ranges: regions, origin: point, priority, stopIfTrue: boolean(node, "stopIfTrue"), dialect, ...(active ? { activeFormula: formula(text(active), point, active) } : {}) };
-  let rule: WorkbookV3NativeVisualRule;
+  let rule: WorkbookNativeVisualRule;
   if (kind === "dataBar") {
     const bar = child(node, "dataBar", uri); if (!bar) return fail(node, "A dataBar rule has no dataBar.");
     attributes(bar, dialect === "legacy" ? ["minLength", "maxLength", "showValue"] : ["minLength", "maxLength", "showValue", "border", "gradient", "direction", "axisPosition", "negativeBarColorSameAsPositive", "negativeBarBorderColorSameAsPositive"]);
     check(bar, dialect === "legacy" ? ["cfvo", "color"] : ["cfvo", "fillColor", "borderColor", "negativeFillColor", "negativeBorderColor", "axisColor"], uri);
     const sources = elements(bar, "cfvo", uri); if (sources.length !== 2) return fail(bar, "A data bar requires exactly two thresholds.");
-    const thresholds = sources.map(source => threshold(source, point, dialect, false)) as [WorkbookV3VisualThreshold, WorkbookV3VisualThreshold], minLength = integer(bar, "minLength", 0, 100, 10), maxLength = integer(bar, "maxLength", minLength, 100, 90), showValue = boolean(bar, "showValue", true);
+    const thresholds = sources.map(source => threshold(source, point, dialect, false)) as [WorkbookVisualThreshold, WorkbookVisualThreshold], minLength = integer(bar, "minLength", 0, 100, 10), maxLength = integer(bar, "maxLength", minLength, 100, 90), showValue = boolean(bar, "showValue", true);
     if (dialect === "legacy") {
       const color = child(bar, "color", S); if (!color) return fail(bar, "A data bar requires a color.");
       rule = { ...common, kind, thresholds, minLength, maxLength, showValue, fillClass: styles.scaleColor(color), gradient: true, border: false, direction: "context", axisPosition: "none", negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true };
@@ -62,17 +62,17 @@ function readRule(node: XmlNode, sheetId: string, regions: WorkbookRange[], styl
     attributes(icons, dialect === "legacy" ? ["iconSet", "showValue", "percent", "reverse"] : ["iconSet", "showValue", "percent", "reverse", "custom"]); check(icons, dialect === "legacy" ? ["cfvo"] : ["cfvo", "cfIcon"], uri);
     const name = iconSet(value(icons, "iconSet") ?? "3TrafficLights1", icons), sources = elements(icons, "cfvo", uri), custom = boolean(icons, "custom"), selected = elements(icons, "cfIcon", uri);
     if (dialect === "legacy" && ["3Stars", "3Triangles", "5Boxes", "NoIcons"].includes(name)) return fail(icons, "An extension icon set is in the legacy namespace.");
-    if (sources.length < 3 || sources.length > 5 || name !== "NoIcons" && sources.length !== workbookV3IconCount(name) || (custom ? selected.length !== sources.length : selected.length !== 0)) return fail(icons, "An icon set has inconsistent threshold/icon counts.");
-    const customIcons = custom ? selected.map(source => { attributes(source, ["iconSet", "iconId"]); check(source, [], X14); const set = iconSet(value(source, "iconSet") ?? "", source), index = integer(source, "iconId", 0, workbookV3IconCount(set) - 1); return { set, index }; }) : undefined;
+    if (sources.length < 3 || sources.length > 5 || name !== "NoIcons" && sources.length !== workbookIconCount(name) || (custom ? selected.length !== sources.length : selected.length !== 0)) return fail(icons, "An icon set has inconsistent threshold/icon counts.");
+    const customIcons = custom ? selected.map(source => { attributes(source, ["iconSet", "iconId"]); check(source, [], X14); const set = iconSet(value(source, "iconSet") ?? "", source), index = integer(source, "iconId", 0, workbookIconCount(set) - 1); return { set, index }; }) : undefined;
     rule = { ...common, kind, thresholds: sources.map(source => threshold(source, point, dialect, true)), iconSet: name, showValue: boolean(icons, "showValue", true), percent: boolean(icons, "percent", true), reverse: boolean(icons, "reverse"), ...(customIcons ? { customIcons } : {}) };
   } else return unsupported(node, "This extension conditional rule is not modeled.");
-  validateWorkbookV3VisualRule(rule);
+  validateWorkbookVisualRule(rule);
   const ids = descendants(node, "id", X14); if (ids.length > 1) return fail(node, "A visual rule has duplicate extension IDs.");
   return { rule, ...(dialect === "legacy" ? ids.length ? { guid: guid(text(ids[0]), ids[0]!)! } : {} : value(node, "id") ? { guid: guid(value(node, "id"), node)! } : {}) };
 }
 /** Parse only v3 visual rules before invoking the frozen scalar reader. Original
  * XmlNodes and all OPC bytes remain unchanged for native residual replay. */
-export function readNativeVisualRules(root: XmlNode, sheetId: string, styles: XlsxStyles): { readonly visualRules: readonly WorkbookV3NativeVisualRule[]; readonly scalarRoot: XmlNode } {
+export function readNativeVisualRules(root: XmlNode, sheetId: string, styles: XlsxStyles): { readonly visualRules: readonly WorkbookNativeVisualRule[]; readonly scalarRoot: XmlNode } {
   const parsed: NativeRule[] = [], byGuid = new Map<string, NativeRule>(), filtered = new Map<XmlNode, XmlNode | undefined>(); let ordinal = 0;
   for (const container of elements(root, "conditionalFormatting", S)) {
     attributes(container, ["sqref", "pivot"]); check(container, ["cfRule"], S); if (boolean(container, "pivot")) return unsupported(container, "Pivot visual formatting is not supported.");

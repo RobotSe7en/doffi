@@ -9,7 +9,7 @@ const maxBytes = 64 * 1024 * 1024, maxPixels = 64 * 1024 * 1024, maxAssets = 256
 /** Session-authorized CAS bytes need no second digest on the display thread.
  * Each candidate pins its URLs until replacement; four readers bound in-flight
  * media without serializing independent image requests. */
-export class WorkbookV3DrawingAssets {
+export class WorkbookDrawingAssets {
   private readonly entries = new Map<string, ImageEntry>();
   private descriptorSource: WorkbookAssetSource["snapshot"]["manifest"]["assets"] | undefined;
   private descriptors = new Map<string, WorkbookAssetSource["snapshot"]["manifest"]["assets"][number]>();

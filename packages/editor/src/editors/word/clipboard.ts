@@ -2,12 +2,12 @@ import {ClipboardSemantics} from "./clipboard-semantics.js";
 import { wordClipboardRunText, cleanWordClipboardText, wordParagraphContentEnd, validateWordClipboardContent, wordStage3MarkKeys, wordCssMarks, wordCssProperties, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
 import { htmlClipboardImage } from "./clipboard-images.js";
 import type { WordClipboardImage, WordClipboardContent, WordClipboardParagraph, WordClipboardRun, WordClipboardTable, WordKernelSession, WordNodeView } from "@doffi/core";
-import type { WordV3Selection } from "./selection.js";
-export interface WordV3PasteData { readonly images?: readonly Blob[]; readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
+import type { WordSelection } from "./selection.js";
+export interface WordPasteData { readonly images?: readonly Blob[]; readonly text?: string; readonly html?: string; readonly content?: WordClipboardContent }
 const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const markKeys = wordStage3MarkKeys;
 /** Bounded synchronous source projection. No asset bytes are read or hashed here. */
-export function wordV3ClipboardContent(session: WordKernelSession, selection: WordV3Selection): WordClipboardContent | undefined {
+export function wordClipboardContent(session: WordKernelSession, selection: WordSelection): WordClipboardContent | undefined {
   const ordered = selection.ordered(); if (!ordered) return undefined;
   const [start, end] = ordered, descriptors = session.getStyles().word.chunks, a = descriptors.findIndex(d => d.chunkId === start.chunkId), b = descriptors.findIndex(d => d.chunkId === end.chunkId);
   if (a < 0 || b < a || b - a >= 4) return undefined;
@@ -70,7 +70,7 @@ export function wordV3ClipboardContent(session: WordKernelSession, selection: Wo
   const result = { version: 2 as const, blocks, ...(styles.length?{styles}:{}),...(usedNumbering.size?{numbering:shared.word.metadata.word!.numbering.filter(n=>usedNumbering.has(n.numberingId)).map(n=>({...n,css:n.levels.map(l=>`.${l.cssClass}{${Object.entries(resolver.specifiedClass(l.cssClass)).map(([k,v])=>k+":"+v).join(";")}}`).join("\n")}))}:{}) }; try { validateWordClipboardContent(result); return result; } catch { return undefined; }
 }
 /** Explicit copy boundary: source projection above remains synchronous and never reads media. */
-export async function authorizeWordV3ClipboardImages(session: WordKernelSession, content: WordClipboardContent): Promise<WordClipboardContent> {
+export async function authorizeWordClipboardImages(session: WordKernelSession, content: WordClipboardContent): Promise<WordClipboardContent> {
   const assets = new Map<string, Uint8Array>(); let total = 0;
   const paragraph = async (p: WordClipboardParagraph): Promise<WordClipboardParagraph> => { const runs: WordClipboardRun[] = []; for (const run of p.runs) { if (!run.image || run.image.bytes) { runs.push(run); continue; } const image = run.image, ref = session.getStyles().word.assets[image.path ?? ""]; if (!ref || ref.sha256 !== image.sha256) throw new Error("Clipboard image is not authorized by this document."); let bytes = assets.get(ref.sha256); if (!bytes) { if (ref.byteLength + total > 64 * 1024 * 1024) throw new Error("Word clipboard media exceeds 64 MiB."); bytes = new Uint8Array((await session.loadAsset(ref.sha256)).bytes); total += bytes.length; assets.set(ref.sha256, bytes); } runs.push({ ...run, image: { ...image, bytes } }); } return { ...p, runs }; };
   const blocks: (WordClipboardParagraph | WordClipboardTable)[] = []; for (const block of content.blocks) { if (block.kind === "paragraph") blocks.push(await paragraph(block)); else { const rows: Array<Array<WordClipboardTable["rows"][number][number]>> = []; for (const row of block.rows) { const cells: Array<WordClipboardTable["rows"][number][number]> = []; for (const cell of row) { const paragraphs: WordClipboardParagraph[] = []; for (const p of cell.paragraphs) paragraphs.push(await paragraph(p)); cells.push({ ...cell, paragraphs }); } rows.push(cells); } blocks.push({ ...block, rows }); } } const result = { ...content, blocks }; validateWordClipboardContent(result); return result;
@@ -78,7 +78,7 @@ export async function authorizeWordV3ClipboardImages(session: WordKernelSession,
 function clipboardJson(content: WordClipboardContent): string { return JSON.stringify(content, (_key, value: unknown) => { if (!(value instanceof Uint8Array)) return value; let binary = ""; for (let offset = 0; offset < value.length; offset += 8192) binary += String.fromCharCode(...Array.from(value.subarray(offset,offset+8192))); return { wordBytes: btoa(binary) }; }); }
 function clipboardJsonRevive(key: string, value: unknown): unknown { if (key !== "bytes" || !value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 1 || typeof (value as {wordBytes?:unknown}).wordBytes !== "string") return value; const encoded = (value as {wordBytes:string}).wordBytes; if (encoded.length > 16 * 1024 * 1024 || encoded.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)) throw new Error("Invalid Word clipboard media encoding."); const binary = atob(encoded), bytes = new Uint8Array(binary.length); for(let index=0;index<bytes.length;index++) bytes[index]=binary.charCodeAt(index); return bytes; }
 /** Semantic HTML is useful to other apps; the escaped data attribute preserves all four font roles internally. */
-export function wordV3ClipboardHtml(content: WordClipboardContent): string {
+export function wordClipboardHtml(content: WordClipboardContent): string {
   const p = (paragraph: WordClipboardParagraph): string => "<p>" + paragraph.runs.map(run => {
     if (run.image) return escape(run.image.alt ?? "[Image]");
     const m = run.marks ?? {}, styles = [m.background ? `background-color:${m.background}` : "",m.color ? `color:${m.color}` : "", m.fontSize ? `font-size:${typeof m.fontSize === "number" ? m.fontSize + "pt" : m.fontSize}` : "", m.ascii ? `font-family:${m.ascii}` : ""].filter(Boolean).join(";");
@@ -87,7 +87,7 @@ export function wordV3ClipboardHtml(content: WordClipboardContent): string {
   }).join("") + "</p>";
   return '<div data-doffi-word-v3-clipboard="' + escape(clipboardJson(content)) + '">' + content.blocks.map(block => block.kind === "paragraph" ? p(block) : "<table>" + block.rows.map(row => "<tr>" + row.map(cell => '<td colspan="' + (cell.colspan ?? 1) + '" rowspan="' + (cell.rowspan ?? 1) + '">' + cell.paragraphs.map(p).join("") + "</td>").join("") + "</tr>").join("") + "</table>").join("") + "</div>";
 }
-export function parseWordV3Clipboard(data: WordV3PasteData | WordClipboardContent | string, document: Document, images:readonly WordClipboardImage[]=[]): WordClipboardContent {
+export function parseWordClipboard(data: WordPasteData | WordClipboardContent | string, document: Document, images:readonly WordClipboardImage[]=[]): WordClipboardContent {
   if (typeof data === "string") data = { text: data };
   if ("version" in data) { validateWordClipboardContent(data); return data; }
   if (data.content) { validateWordClipboardContent(data.content); return data.content; }

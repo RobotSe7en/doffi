@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 
 interface Match { readonly from: number; readonly to: number }
 type Token = { readonly kind: "star" | "start" | "end" } | { readonly kind: "character"; readonly test: (character: string) => boolean };
-export interface WordV3FindPattern { matches(text: string, signal?: AbortSignal): AsyncGenerator<Match, void, unknown> }
+export interface WordFindPattern { matches(text: string, signal?: AbortSignal): AsyncGenerator<Match, void, unknown> }
 const cancel = (signal?: AbortSignal): void => { if (signal?.aborted) throw new DocumentError("OperationCancelled", "Word find was cancelled."); };
 const escape = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const word = (character: string): boolean => /[\p{L}\p{N}_]/u.test(character);
@@ -10,7 +10,7 @@ const before = (text: string, at: number): string => at ? text.slice(at - (/[\ud
 const after = (text: string, at: number): string => at < text.length ? String.fromCodePoint(text.codePointAt(at)!) : "";
 const any = (character: string): boolean => !/[\n\r\u2028\u2029\ufffc]/u.test(character);
 /** Word's source escapes are expanded before matching, never through HTML. */
-export function expandWordV3FindSpecials(text: string): string {
+export function expandWordFindSpecials(text: string): string {
   return text.replace(/\^([tls^])/g, (_match: string, code: string) => code === "t" ? "\t" : code === "l" ? "\n" : code === "s" ? "\u00a0" : "^");
 }
 function tokens(query: string, sensitive: boolean): readonly Token[] {
@@ -49,8 +49,8 @@ function tokens(query: string, sensitive: boolean): readonly Token[] {
 /** Ordered finite states retain the earliest source start for each token.
  * Stars revisit a state rather than recursively trying alternative substrings.
  * Work is bounded and yields inside a paragraph so cancellation stays useful. */
-export function compileWordV3FindPattern(query: string, options: { readonly wildcards?: boolean; readonly specialChars?: boolean; readonly caseSensitive?: boolean }): WordV3FindPattern {
-  const expanded = options.specialChars ? expandWordV3FindSpecials(query) : query;
+export function compileWordFindPattern(query: string, options: { readonly wildcards?: boolean; readonly specialChars?: boolean; readonly caseSensitive?: boolean }): WordFindPattern {
+  const expanded = options.specialChars ? expandWordFindSpecials(query) : query;
   if (!options.wildcards) {
     const pattern = new RegExp(escape(expanded), options.caseSensitive ? "gu" : "giu");
     return { async *matches(text: string, signal?: AbortSignal): AsyncGenerator<Match, void, unknown> { pattern.lastIndex = 0; for (let match = pattern.exec(text); match; match = pattern.exec(text)) { cancel(signal); if (match[0].length) yield { from: match.index, to: match.index + match[0].length }; else pattern.lastIndex++; } } };

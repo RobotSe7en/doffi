@@ -15,7 +15,7 @@ export async function wordStoreData(store) {
   const assets = await Promise.all(Object.entries(decoded.assetIndex).map(async ([sha, info]) => [Buffer.from(await store.readRange(sha, 0, info.byteLength)).toString("base64"), info.mimeType]));
   return { manifest: Buffer.from(manifest).toString("base64"), styles, chunks, assets };
 }
-export async function createWordV3Browser() {
+export async function createWordBrowser() {
   const dir = resolve(root, ".cache/phase2-2-browser-" + process.pid + "-" + Math.random().toString(36).slice(2));
   await mkdir(dir, { recursive: true });
   const entry = resolve(dir, "entry.ts");
@@ -24,10 +24,10 @@ export async function createWordV3Browser() {
   await build({ configFile: false, logLevel: "error", plugins: [{ name: "word-v3-digest-counter", transform(code, id) {
     if (/[/\\]document[/\\]assets\.(?:ts|js)$/.test(id) && /export function assetDigest\(/.test(code)) {
       instrumented = true;
-      return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordV3DigestCalls = (globalThis.__wordV3DigestCalls || 0) + 1;");
+      return code.replace(/(export function assetDigest\([^)]*\)[^{]*\{)/, "$1 globalThis.__wordDigestCalls = (globalThis.__wordDigestCalls || 0) + 1;");
     }
     return null;
-  } }], build: { target: "es2019", minify: false, outDir: resolve(dir, "dist"), lib: { entry, formats: ["iife"], name: "WordV3Test", fileName: () => "test.js" } } });
+  } }], build: { target: "es2019", minify: false, outDir: resolve(dir, "dist"), lib: { entry, formats: ["iife"], name: "WordTest", fileName: () => "test.js" } } });
   if (!instrumented) throw new Error("The real assetDigest function was not instrumented.");
   const script = await readFile(resolve(dir, "dist/test.js"));
   const fontPaths = [], fontDefinitions = [], fontEvidence = [];
@@ -65,8 +65,8 @@ export async function createWordV3Browser() {
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto("http://127.0.0.1:" + server.address().port);
     await page.evaluate(fontDefinitions => {
-      window.wordV3Fonts = fontDefinitions.map(({ route, ...definition }) => ({ ...definition, load: () => fetch(route).then(r => r.arrayBuffer()) }));
-      window.wordV3Store = async data => {
+      window.wordFonts = fontDefinitions.map(({ route, ...definition }) => ({ ...definition, load: () => fetch(route).then(r => r.arrayBuffer()) }));
+      window.wordStore = async data => {
         const { InMemoryChunkStore } = window.wordV3, bytes = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
         const store = new InMemoryChunkStore(bytes(data.manifest));
         await store.writeStyles(data.styles.tokens, data.styles.themeCss);
@@ -82,7 +82,7 @@ export async function createWordV3Browser() {
 /** Trace complete renderer tasks intersecting a pool unit. A task's wall time
  * is actual main-thread occupancy; asynchronous font/network waits between
  * tasks do not inflate it. Whole intersecting tasks are kept conservatively. */
-export async function startWordV3MeasureTrace(browser) {
+export async function startWordMeasureTrace(browser) {
   const client = await browser.newBrowserCDPSession(), tasks = [], marks = [], rendererThreads = new Set();
   client.on("Tracing.dataCollected", ({ value }) => {
     for (const event of value) {

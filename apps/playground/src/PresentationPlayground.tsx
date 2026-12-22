@@ -1,23 +1,23 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, createPresentation } from "@doffi/core";
 import type { KernelMessageEndpoint, PresentationKernelSession } from "@doffi/core";
-import type { PresentationV3WorkbenchInstance } from "@doffi/editor/react";
+import type { PresentationWorkbenchInstance } from "@doffi/editor/react";
 import { PresentationWorkbench } from "@doffi/editor/react";
 import { DEFAULT_OFFICE_FILE_BYTES, importPptxToChunkedPackage, exportChunkedPackageToPptx, importPptxInWorker, exportPptxInWorker } from "@doffi/office";
 import { proposePresentationEdit } from "./presentation-proposal.js";
 import { downloadBytes } from "./download.js";
-import { renderV3Output } from "./v3-output.js";
+import { renderOutput } from "./v3-output.js";
 import { wordWebFonts } from "./word-web-fonts.js";
-import { V3HostControls, V3HostFileInput } from "./V3HostControls.js";
+import { HostControls, HostFileInput } from "./HostControls.js";
 function codecWorker(): KernelMessageEndpoint {
   return new Worker(new URL("./presentation/pptx-codec-worker.ts", import.meta.url), { type: "module" }) as unknown as KernelMessageEndpoint;
 }
-interface OpenedPresentation { readonly store: InMemoryChunkStore; readonly session: PresentationKernelSession; workbench?: PresentationV3WorkbenchInstance }
+interface OpenedPresentation { readonly store: InMemoryChunkStore; readonly session: PresentationKernelSession; workbench?: PresentationWorkbenchInstance }
 const examples = [
   ["01-rich-text.pptx", "富文本与字体"], ["02-theme-placeholders.pptx", "主题与占位符"], ["03-masters-layouts.pptx", "母版与版式"], ["04-shapes.pptx", "预设形状"], ["05-groups.pptx", "组合对象"], ["06-connectors.pptx", "连接线"], ["07-images.pptx", "图片"], ["08-table-merges.pptx", "表格与合并"], ["09-charts.pptx", "三类图表"], ["10-notes.pptx", "演讲者备注"], ["11-classic-comments.pptx", "经典批注"], ["12-modern-comments.pptx", "现代批注"], ["13-multi-slide.pptx", "多页演示文稿"],
 ] as const;
 /** The host owns authorized bytes, codecs, fonts and session lifetime. */
-export function PresentationV3Playground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
+export function PresentationPlayground({ initialFile, onBack }: { readonly initialFile?: File; readonly onBack: () => void }) {
   const active = useRef<OpenedPresentation | undefined>(undefined), generation = useRef(0), abort = useRef<AbortController | undefined>(undefined);
   const [opened, setOpened] = useState<OpenedPresentation | undefined>(undefined), [mode, setMode] = useState<"readonly" | "edit">("readonly"), [busy, setBusy] = useState(true), [name, setName] = useState("新建演示文稿.pptx"), [error, setError] = useState("");
   const report = (failure: unknown): void => setError(failure instanceof Error ? failure.message : String(failure));
@@ -74,7 +74,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
       if (print) await value.workbench?.flush();
       else { await value.workbench?.editor.finishTextEdit(); await value.workbench?.editor.idle(); }
       await value.session.flush();
-      if (active.current === value) await renderV3Output(value.store, name, format, print, popup); else popup?.close();
+      if (active.current === value) await renderOutput(value.store, name, format, print, popup); else popup?.close();
     } catch (failure) { popup?.close(); if (active.current === value) report(failure); } finally { if (active.current === value) setBusy(false); }
   }
   const callbacksRef = useRef({ open, save, output, onBack }); callbacksRef.current = { open, save, output, onBack };
@@ -87,11 +87,11 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
       await proposePresentationEdit(current.session,request);
     },
     onNew: () => callbacksRef.current.open(), onOpen: () => fileInputRef.current?.click(), onOpenFile: (file: File) => callbacksRef.current.open(file),
-    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <V3HostControls fileInputRef={fileInputRef} kind="Presentation" extension="pptx" exampleLabel="Presentation 示例文稿" examples={examples} busy={busy}
+    onExportNative: () => callbacksRef.current.save(), onExportPdf: () => callbacksRef.current.output("pdf"), onExportPng: () => callbacksRef.current.output("png"), onPrint: () => callbacksRef.current.output("pdf", true), onBack: () => callbacksRef.current.onBack(), headerExtras: <HostControls fileInputRef={fileInputRef} kind="Presentation" extension="pptx" exampleLabel="Presentation 示例文稿" examples={examples} busy={busy}
       onFile={file => { void callbacksRef.current.open(file); }} onExample={path => { void callbacksRef.current.open(undefined, path); }} />,
   }), [busy]);
   return <main className="v3-workbench" style={{ height: "100dvh", minHeight: 0, position: "relative" }}>
-    <V3HostFileInput fileInputRef={fileInputRef} kind="Presentation" extension="pptx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
+    <HostFileInput fileInputRef={fileInputRef} kind="Presentation" extension="pptx" busy={busy} onFile={file => { void callbacksRef.current.open(file); }} />
     {opened && <PresentationWorkbench fonts={wordWebFonts} session={opened.session} title={name} mode={mode} busy={busy} stage={{ fonts: wordWebFonts }} onModeChange={setMode} onError={report}
       onWorkbenchChange={workbench => { if (!workbench) return; opened.workbench = workbench; void workbench.ready.then(() => { if (active.current === opened && opened.workbench === workbench) setBusy(false); }, failure => { if (active.current === opened && opened.workbench === workbench) { report(failure); setBusy(false); } }); }}
       hostActions={hostActions} />}

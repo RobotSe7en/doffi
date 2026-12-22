@@ -26,7 +26,7 @@ async function readBytes(file: File, signal: AbortSignal, maxBytes: number): Pro
 }
 
 /** The host reads an authorized file in an isolated current Word Kernel. */
-export async function readWordV3ComparisonDocument(file: File, signal: AbortSignal, maxBytes: number = MAX_COMPARISON_BYTES): Promise<string> {
+export async function readWordComparisonDocument(file: File, signal: AbortSignal, maxBytes: number = MAX_COMPARISON_BYTES): Promise<string> {
   const bytes = await readBytes(file, signal, maxBytes), documentId = createOpaqueId();
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   let session: WordKernelSession | undefined;

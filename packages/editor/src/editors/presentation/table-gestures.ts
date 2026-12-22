@@ -1,7 +1,7 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationAtomicEdit, PresentationKernelSession, SlideChunkView } from "@doffi/core";
-import { presentationV3TableCells } from "./state.js";
-import type { PresentationV3TableCellRef as Cell } from "./state.js";
+import { presentationTableCells } from "./state.js";
+import type { PresentationTableCellRef as Cell } from "./state.js";
 
 export interface TableBoundary {
   readonly axis: "row" | "column";
@@ -62,7 +62,7 @@ export function resizeTable(
 /** Store IDs rather than DOM indexes. A merged cell occurs only once. */
 export function selectedCells(view: SlideChunkView, anchor: Cell, endId: string | undefined): readonly Cell[] {
   if (!endId || anchor.cellNodeId === endId) return [anchor];
-  const cells = presentationV3TableCells(view, anchor.tableNodeId);
+  const cells = presentationTableCells(view, anchor.tableNodeId);
   const end = cells.find(ref => ref.cellNodeId === endId);
   if (!end) return [anchor];
   const left = Math.min(anchor.column, end.column), top = Math.min(anchor.row, end.row);
@@ -98,7 +98,7 @@ export function cellEdits(view: SlideChunkView, cells: readonly Cell[], text: st
     if (cells.length * value.length > 1_000_000) throw new DocumentError("ResourceLimitExceeded", "Table paste is too large.");
     for (const cell of cells) replace(cell, value);
   } else {
-    const grid = new Map(presentationV3TableCells(view, cells[0]!.tableNodeId).map(c => [c.row + ":" + c.column, c]));
+    const grid = new Map(presentationTableCells(view, cells[0]!.tableNodeId).map(c => [c.row + ":" + c.column, c]));
     const left = cells.reduce((column, c) => Math.min(column, c.column), Infinity), top = cells[0]!.row;
     for (const [y, row] of value.split("\n").entries()) {
       for (const [x, item] of row.split("\t").entries()) {

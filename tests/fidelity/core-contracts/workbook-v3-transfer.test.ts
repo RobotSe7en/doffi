@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookV3SheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
+import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const point = (row: number, column: number) => ({ row, column });
@@ -50,7 +50,7 @@ it("moves all selected parts as a single action and reopens independent clipboar
     const original = s.getStyles().workbook.sheets[0]!;
     await s.pasteRange(a(0, 0, 3, 3), paste, { names: true });
     const sheet = () => s.getStyles().workbook.sheets[1]!;
-    const info = workbookV3SheetMetadata(sheet());
+    const info = workbookSheetMetadata(sheet());
     expect(info.tables?.[0]?.range).toEqual(region(512, 32, 515, 33));
     expect(info.tables?.[0]?.name).toBe("Costs_2");
     expect(info.conditionalRules?.[0]).toMatchObject({ expression: "=(AG513>1)" });
@@ -64,11 +64,11 @@ it("moves all selected parts as a single action and reopens independent clipboar
     await s.undo();
     expect((await s.getCell("b", 513, 33)).value).toBeNull();
     expect(sheet().commentThreads?.length ?? 0).toBe(0);
-    expect(workbookV3SheetMetadata(sheet()).tables).toBeUndefined();
+    expect(workbookSheetMetadata(sheet()).tables).toBeUndefined();
     await s.redo(); await s.flush(); await s.dispose();
     const next = await open();
     expect((await next.getCell("b", 513, 34)).value).toBe(50);
-    expect(workbookV3SheetMetadata(next.getStyles().workbook.sheets[1]!).tables?.[0]?.name).toBe("Costs_2");
+    expect(workbookSheetMetadata(next.getStyles().workbook.sheets[1]!).tables?.[0]?.name).toBe("Costs_2");
     await next.dispose();
 });
 
@@ -95,7 +95,7 @@ it("supports values, formats, skip blank and moved external references with one 
 
 it("subtracts partial regions, clears only selected categories and restores whole tables", async () => {
     const { s } = await fixture();
-    const read = () => workbookV3SheetMetadata(s.getStyles().workbook.sheets[0]!);
+    const read = () => workbookSheetMetadata(s.getStyles().workbook.sheets[0]!);
     await s.clearRanges([a(1, 1)], { conditional: true, validations: true, tables: true });
     expect(read().conditionalRules?.[0]?.ranges).toHaveLength(4);
     expect(read().dataValidations?.[0]?.ranges).toHaveLength(3);
@@ -115,7 +115,7 @@ it("subtracts partial regions, clears only selected categories and restores whol
 
 it("rebases link suggestions and rejects unsafe or conflicting destinations", async () => {
     const { s } = await fixture();
-    const read = () => workbookV3SheetMetadata(s.getStyles().workbook.sheets[1]!).hyperlinks;
+    const read = () => workbookSheetMetadata(s.getStyles().workbook.sheets[1]!).hyperlinks;
     await expect(s.editHyperlink("b", { kind: "cell", range: region(4, 0), link: { url: "javascript:alert(1)" } })).rejects.toThrow();
     await s.proposeStructure({ kind: "hyperlink", sheetId: "b", edit: {
         kind: "cell", range: region(4, 0), previous: null, link: { location: "Alpha!B2" },

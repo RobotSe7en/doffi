@@ -7,7 +7,7 @@ import type { WordKernelSession } from "@doffi/core";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/docx-chunk-codec.js";
 import { body, complexField, mutateDocx, styles } from "../shared/regression-fixtures.js";
-import { nativeThreadDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { nativeThreadDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 import { nativePropertyContentFixture, wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 import { rowGapFixture } from "../shared/row-gap-fixture.js";
 import { rowExceptionFixture } from "../shared/row-exception-fixture.js";
@@ -147,7 +147,7 @@ describe("Word v3 native fidelity across two strict reopens", () => {
     await roundtrip(bytes, bytes => { const next = native(bytes).snapshot().annotations; expect(next.map(a => [a.status, a.anchor.kind === "text" ? a.anchor.quote : a.anchor.kind])).toEqual(original.map(a => [a.status, a.anchor.kind === "text" ? a.anchor.quote : a.anchor.kind])); expect(xml(bytes, "word/comments.xml")).toContain("<w:comment"); });
   });
   it("preserves classic and modern comments with precise UTF-16 text after edit/undo", async () => {
-    await roundtrip(nativeThreadDocxV3Fixture(), bytes => { const snap = native(bytes).snapshot(); expect(snap.annotations).toHaveLength(1); expect(snap.annotations[0]!.anchor).toMatchObject({ kind: "text", quote: "😀" }); expect(xml(bytes, "word/comments.xml")).toContain("第二段漢𠀀"); expect(Object.keys(unzipSync(bytes))).toContain("word/commentsExtended.xml"); });
+    await roundtrip(nativeThreadDocxFixture(), bytes => { const snap = native(bytes).snapshot(); expect(snap.annotations).toHaveLength(1); expect(snap.annotations[0]!.anchor).toMatchObject({ kind: "text", quote: "😀" }); expect(xml(bytes, "word/comments.xml")).toContain("第二段漢𠀀"); expect(Object.keys(unzipSync(bytes))).toContain("word/commentsExtended.xml"); });
   });
   it.each(["passive-properties", "opaque-custom-xml"])("preserves compatible native residues byte-for-byte: %s", async kind => {
     const source = kind === "passive-properties" ? nativePropertyContentFixture() : wordNativeContentFixture(true), parts = unzipSync(source);

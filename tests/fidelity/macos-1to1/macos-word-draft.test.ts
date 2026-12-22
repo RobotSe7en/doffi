@@ -14,8 +14,8 @@ it("MAC-WORD-DRAFT measures viewport-width continuous virtual bands while retain
   const body = Array.from({ length: 24 }, (_, i) => wordParagraph(wordRun("段落" + i + "正文与 English ".repeat(35)))).join("");
   await importDocxToChunkedPackage(macosWordDocx(body, { section: '<w:cols w:num="2" w:space="720"/>' }), store, { documentId: "mac-draft", blocksPerChunk: 4 });
   await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "draft", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "readonly", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) }); await e.ready; await e.canvas.measureAll(); await e.idle();
+    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "draft", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "readonly", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) }); await e.ready; await e.canvas.measureAll(); await e.idle();
     w.draftTest = { s, e, errors };
   }, await wordStoreData(store));
   try {
@@ -29,7 +29,7 @@ it("MAC-WORD-DRAFT measures viewport-width continuous virtual bands while retain
       const narrow = { width: e.canvas.layout.view.draftWidthPx, height: e.canvas.layout.getChunk(chunks[0]).heightPx };
       e.setMode("edit"); e.selection.set({ chunkId: chunks[0], nodeId: first.nodeId, offset: 0 }); e.input.restore(); await e.input.paste("草稿输入"); await e.idle();
       const typed = s.getChunk(chunks[0]).nodes.get(first.nodeId).text; await e.commands.undo(); await e.idle();
-      const undone = s.getChunk(chunks[0]).nodes.get(first.nodeId).text, printed = await w.wordV3.renderWordV3Print(s, { fonts: w.wordV3Fonts }), printWidth = printed.pages[0].getBoundingClientRect().width; printed.dispose();
+      const undone = s.getChunk(chunks[0]).nodes.get(first.nodeId).text, printed = await w.wordV3.renderWordPrint(s, { fonts: w.wordFonts }), printWidth = printed.pages[0].getBoundingClientRect().width; printed.dispose();
       await e.setLayoutMode("pages"); await e.canvas.measureAll(); await e.idle();
       return { sameCanvas: e.canvas === canvas && e.canvas.stage === stage, physicalWidth, viewWidth, large, narrow, bodyLeft: area.left - rect.left, margins: draftSetup.margins, nodes, noSourceEdit, sourceWidth: s.getStyles().word.metadata.pageSetup.width === source.word.metadata.pageSetup.width, typed: typed === '草稿输入' + firstText, undone: undone === firstText, printWidth, restoredWidth: stage.querySelector(".word-v3-page").getBoundingClientRect().width, errors };
     });

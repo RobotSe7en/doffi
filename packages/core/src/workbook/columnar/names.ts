@@ -5,8 +5,8 @@ import type { KernelValue } from "../../kernel/types.js";
 import { parseFormula } from "../formula.js";
 import type { FormulaRewriteBindings } from "../formula-rewrite.js";
 import { rewriteFormula } from "../formula-rewrite.js";
-import { workbookV3SheetMetadata, workbookV3ShiftMetadata } from "./structure.js";
-import type { WorkbookV3Catalog } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftMetadata } from "./structure.js";
+import type { WorkbookCatalog } from "./structure.js";
 
 export type WorkbookNameEdit =
     | { readonly kind: "delete"; readonly nameId: string }
@@ -39,12 +39,12 @@ export function nameBindings(sheets: readonly WorkbookSheet[], definitions: read
     };
 }
 
-export function editName(catalog: WorkbookV3Catalog, action: WorkbookNameEdit, allocate: () => string) {
+export function editName(catalog: WorkbookCatalog, action: WorkbookNameEdit, allocate: () => string) {
     const definitions = (catalog.definedNames ?? []) as unknown as WorkbookDefinedName[];
     const id = action.kind === "delete" ? action.nameId : action.definition.nameId;
     const old = definitions.find(name => name.nameId === id);
     if (id !== undefined && !old) throw new DocumentError("RevisionConflict", "要修改的名称已被删除。");
-    const sheets = catalog.sheets.map(workbookV3SheetMetadata);
+    const sheets = catalog.sheets.map(workbookSheetMetadata);
     const next = action.kind === "define" ? WorkbookDefinedNameSchema.parse({ ...action.definition, nameId: id ?? allocate() }) : undefined;
     if (next) {
         assertName(next.name);
@@ -66,7 +66,7 @@ export function editName(catalog: WorkbookV3Catalog, action: WorkbookNameEdit, a
     }));
     if (next) names.push(next);
     const metadata = (value: KernelValue, sheetId: string) =>
-        workbookV3ShiftMetadata(value, undefined, (expr, origin) => rewrite(expr, sheetId, origin));
+        workbookShiftMetadata(value, undefined, (expr, origin) => rewrite(expr, sheetId, origin));
     return {
         rewrite,
         catalog: { ...catalog, definedNames: names as unknown as KernelValue,

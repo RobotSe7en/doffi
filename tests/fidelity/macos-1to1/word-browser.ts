@@ -1,10 +1,10 @@
 import { resolve } from "node:path";
 import { build } from "vite";
-import { createWordV3Browser } from "../shared/word-browser-harness.mjs";
+import { createWordBrowser } from "../shared/word-browser-harness.mjs";
 /** The native-font harness supplies real browser/font loading; both editors
  * and renderers resolve to the current source rather than stale built packages. */
 export async function createMacosWordBrowser() {
-  const harness = await createWordV3Browser();
+  const harness = await createWordBrowser();
   try {
     const result = await build({ configFile: false, logLevel: "error", resolve: { alias: [
       { find: "@doffi/core/internal", replacement: resolve("packages/core/src/internal.ts") },

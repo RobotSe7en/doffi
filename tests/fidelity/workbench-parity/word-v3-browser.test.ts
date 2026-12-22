@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
-import { createWordV3EditorBrowser, measureWordV3Editor, syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
+import { createWordEditorBrowser, measureWordEditor, syntheticWordEditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
 it("runs the Word v3 browser input, IME pin, cross-page copy, table drag and two collaboration modes", async () => {
-  const source = await syntheticWordV3EditorStore(), harness = await createWordV3EditorBrowser();
-  try { const result = await measureWordV3Editor(harness, source, "synthetic-2000-pages"); console.log(JSON.stringify(result)); expect(result).toMatchObject({ passed: true, selectAllColdPreserved: true, coldCopyExact: true }); expect(result.coldBodyChunksBefore).toBeGreaterThan(4); }
+  const source = await syntheticWordEditorStore(), harness = await createWordEditorBrowser();
+  try { const result = await measureWordEditor(harness, source, "synthetic-2000-pages"); console.log(JSON.stringify(result)); expect(result).toMatchObject({ passed: true, selectAllColdPreserved: true, coldCopyExact: true }); expect(result.coldBodyChunksBefore).toBeGreaterThan(4); }
   finally { await harness.close(); }
 }, 120000);
 
@@ -13,11 +13,11 @@ it("accepts native input and Chinese composition from an empty paragraph element
   const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "empty-editor" }), { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "empty", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const w = window as unknown as Record<string, any>, source = await w.wordStore(data), session = w.wordV3.createWordKernelSession({ actorId: "empty", store: source, clientOptions: { inlineFallback: true } }); await session.open();
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const stage = editor.canvas.stage as HTMLElement, p = stage.querySelector("p")!; stage.focus(); const range = document.createRange(); range.setStart(p, 0); range.collapse(true);
       const native = (stage.getRootNode() as ShadowRoot & { getSelection(): Selection }).getSelection(); native.removeAllRanges(); native.addRange(range); const captured = editor.input.capture();
       stage.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: "甲" })); await editor.idle();
@@ -37,11 +37,11 @@ it("draws dense select-all into one bounded viewport bitmap across scroll, resiz
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "dense", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], host = document.getElementById("host")!, editor = w.WordEditorController.mountWordEditor(host, { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const w = window as unknown as Record<string, any>, source = await w.wordStore(data), session = w.wordV3.createWordKernelSession({ actorId: "dense", store: source, clientOptions: { inlineFallback: true } }); await session.open();
+      const errors: string[] = [], host = document.getElementById("host")!, editor = w.WordEditorController.mountWordEditor(host, { session, canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const viewport = editor.canvas.element as HTMLElement, root = viewport.shadowRoot!, stage = editor.canvas.stage as HTMLElement, canvas = root.querySelector<HTMLCanvasElement>("canvas[data-word-v3-selection]")!;
       const before = root.querySelectorAll("*").length, sourceSpans = stage.querySelectorAll("[data-word-source-node]").length;
       await editor.selection.selectAll(); editor.changedSelection(); await editor.idle();
@@ -67,16 +67,16 @@ it("draws dense select-all into one bounded viewport bitmap across scroll, resiz
 }, 120000);
 
 it("preserves header tables on body Ctrl+A and keeps scroll-only decoration nodes with a collapsed caret", async () => {
-  const { wordV3StoryStore } = await import("../shared/fixtures/word-v3-stories.js"), { createWordKernelSession } = await import("@doffi/core"), store = await wordV3StoryStore();
+  const { wordStoryStore } = await import("../shared/fixtures/word-v3-stories.js"), { createWordKernelSession } = await import("@doffi/core"), store = await wordStoryStore();
   const seed = createWordKernelSession({ actorId: "seed", store, clientOptions: { inlineFallback: true } }); await seed.open();
   const headerTable = await seed.insertTable("header-p", 1, 1), bodyTable = await seed.insertTable("body-1", 2, 2); await seed.flush(); await seed.dispose();
-  const harness = await createWordV3EditorBrowser();
+  const harness = await createWordEditorBrowser();
   try {
     const result = await harness.page.evaluate(async ({ data, headerTable, bodyTable }) => {
-      const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
+      const w = window as unknown as Record<string, any>, source = await w.wordStore(data), relay = new w.wordV3.InMemorySyncRelay();
       const session = w.wordV3.createWordKernelSession({ actorId: "editor", store: source, transport: relay.createTransport(), clientOptions: { inlineFallback: true } }); await session.open();
       const errors: string[] = []; const onError = (event: ErrorEvent): void => { errors.push(event.message); }; window.addEventListener("error", onError);
-      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const stage = editor.canvas.stage as HTMLElement, viewport = editor.canvas.element as HTMLElement;
       await editor.canvas.measureAll(); await editor.canvas.syncViewport();
       editor.setMode("edit"); await editor.idle();

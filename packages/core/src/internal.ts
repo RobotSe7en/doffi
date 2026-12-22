@@ -22,7 +22,7 @@ export type {
 export { createWordChunkStream, createWordChunkPlan, assembleWordPackage } from "./word/index.js";
 export type { WordChunkPlan } from "./word/index.js";
 export {
-  projectWorkbookV3Preview,
+  projectWorkbookPreview,
   WorkbookFormulaBridge,
   WorkbookFilterEngine,
   WorkbookVisualRuleEngine,

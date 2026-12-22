@@ -1,6 +1,6 @@
 import { createWorkbookNumberFormatter } from "@doffi/core";
 import type { SourceStyleMap, WorkbookSharedData, WorkbookCellValue } from "@doffi/core";
-export interface WorkbookV3SelectionFormat {
+export interface WorkbookSelectionFormat {
   readonly sampleValue?: WorkbookCellValue;
   readonly fontFamily?: string; readonly ascii?: string; readonly eastAsia?: string; readonly fontSize?: number;
   readonly bold?: boolean; readonly italic?: boolean; readonly underline?: string; readonly strike?: boolean;
@@ -10,7 +10,7 @@ export interface WorkbookV3SelectionFormat {
   readonly namedCellStyleId?: string; readonly themeColors?: readonly string[];
   readonly properties: Readonly<Record<string, string>>; readonly mixed: readonly string[]; readonly truncated?: boolean;
 }
-export function readWorkbookV3SelectionFormat(cells: readonly { readonly styleId: number; readonly value: WorkbookCellValue; readonly style: SourceStyleMap }[], shared: WorkbookSharedData, hostLocale?: string): WorkbookV3SelectionFormat {
+export function readWorkbookSelectionFormat(cells: readonly { readonly styleId: number; readonly value: WorkbookCellValue; readonly style: SourceStyleMap }[], shared: WorkbookSharedData, hostLocale?: string): WorkbookSelectionFormat {
   const styles = cells.map(cell => {
     const style = cell.style, record = shared.styles[cell.styleId] as { numberFormatId?: string; cssClass?: string } | undefined, formatId = record?.numberFormatId;
     const format = (Array.isArray(shared.numberFormats) ? shared.numberFormats : []).find(value => !!value && typeof value === "object" && !Array.isArray(value) && value.formatId === formatId) as { code?: string; builtinId?: number } | undefined;

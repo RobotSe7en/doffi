@@ -1,15 +1,15 @@
 import { DocumentError } from "@doffi/core";
-import type { BrowserWorkbookV3VisualPayload } from "../../contracts.js";
+import type { BrowserWorkbookVisualPayload } from "../../contracts.js";
 import { WorkbookCanvasCellPainter } from "./cell-painter.js";
 import { paintWorkbookNativeVisual } from "./native-visual-rules.js";
 /** Adds current native rule paint to full print pages without importing Office
  * again. Traversal includes each isolated print page's open shadow root. */
-export function paintWorkbookV3PrintVisuals(document: Document, payload: BrowserWorkbookV3VisualPayload): () => void {
+export function paintWorkbookPrintVisuals(document: Document, payload: BrowserWorkbookVisualPayload): () => void {
   if (!Number.isSafeInteger(payload.maxPixels) || payload.maxPixels < 0 || !Number.isSafeInteger(payload.maxNodes) || payload.maxNodes < 1 || !Number.isFinite(payload.scale) || payload.scale < 1 || payload.scale > 4) throw new DocumentError("InvalidOperation", "Invalid workbook paint budget.");
   const roots: (Document | ShadowRoot)[] = [document], windows: HTMLElement[] = []; let nodes = 0;
   for (let index = 0; index < roots.length; index++) for (const element of roots[index]!.querySelectorAll<HTMLElement>("*")) { nodes++; if (element.shadowRoot) roots.push(element.shadowRoot); if (element.dataset.officeView === "workbook-window") windows.push(element); }
   const painter = new WorkbookCanvasCellPainter(document, { sheets: [], strings: [""], styles: [], dateSystem: "1900" }, payload.themeCss);
-  const plans: { cell: HTMLElement; value: number; rules: BrowserWorkbookV3VisualPayload["sheets"][number]["rules"]; width: number; height: number; rtl: boolean; alignment: string }[] = [];
+  const plans: { cell: HTMLElement; value: number; rules: BrowserWorkbookVisualPayload["sheets"][number]["rules"]; width: number; height: number; rtl: boolean; alignment: string }[] = [];
   let pixels = 0;
   for (const sheet of payload.sheets) {
     const points = new Map(sheet.cells.map(cell => [`${cell.row}.${cell.column}`, cell])), rules = new Map(sheet.rules.map(rule => [rule.ruleId, rule]));

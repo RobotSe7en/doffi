@@ -4,15 +4,15 @@ import { applyWordFieldSwitches, evaluateBibliographyField, evaluateCitationFiel
 import { evaluateWordExpression, evaluateWordTableFormula, evaluateWordTableFormulaFromNode, formatWordDatePicture } from "../word-table-formulas.js";
 import { DEFAULT_RENDER_LIMITS } from "../contracts.js";
 import { markViewNode, ownViewStyle, hideFromViewSelection } from "../view-nodes.js";
-import { wordV3FieldsFromRecords } from "./field-records.js";
+import { wordFieldsFromRecords } from "./field-records.js";
 
-type WordV3Field = DeepReadonly<WordMetadata["fields"][number]>;
-export interface WordV3FieldContext {
+type WordLayoutField = DeepReadonly<WordMetadata["fields"][number]>;
+export interface WordFieldContext {
   readonly metadata?: DeepReadonly<WordDocumentMetadata>;
   readonly word?: DeepReadonly<WordMetadata> | undefined;
   readonly now?: Date;
-  readonly fields?: readonly WordV3Field[];
-  readonly fieldMap?: ReadonlyMap<string, WordV3Field>;
+  readonly fields?: readonly WordLayoutField[];
+  readonly fieldMap?: ReadonlyMap<string, WordLayoutField>;
   readonly citationOrder?: { readonly tags: readonly string[]; readonly order: ReadonlyMap<string, number> };
   readonly fieldId?: string;
   readonly pageForField?: (fieldId: string) => { readonly number: number; readonly label: string };
@@ -23,7 +23,7 @@ export interface WordV3FieldContext {
   readonly tableElement?: HTMLElement;
   readonly resolve?: (kind: string, instruction: string, fieldId?: string) => string | undefined;
 }
-export function buildWordV3CitationOrder(fields: readonly WordV3Field[]): NonNullable<WordV3FieldContext["citationOrder"]> {
+export function buildWordCitationOrder(fields: readonly WordLayoutField[]): NonNullable<WordFieldContext["citationOrder"]> {
   const tags: string[] = [], order = new Map<string, number>();
   for (const item of fields) {
     const match = /^\s*CITATION\s+(?:"([^"]+)"|([^\s\\]+))/i.exec(item.instruction), tag = match?.[1] ?? match?.[2];
@@ -33,9 +33,9 @@ export function buildWordV3CitationOrder(fields: readonly WordV3Field[]): NonNul
 }
 /** One bounded evaluator serves chunk text and page/story projections. An
  * unresolved or over-deep instruction retains its native cached result. */
-export function evaluateWordV3FieldInstruction(instruction: string, context: WordV3FieldContext = {}): string | undefined {
+export function evaluateWordFieldInstruction(instruction: string, context: WordFieldContext = {}): string | undefined {
   const fields = context.fields ?? context.word?.fields ?? context.metadata?.word?.fields ?? [], byId = context.fieldMap ?? new Map(fields.map(field => [field.nodeId, field]));
-  let citationOrder: WordV3FieldContext["citationOrder"];
+  let citationOrder: WordFieldContext["citationOrder"];
   const substitution = (before: string, value: string, parent: string): string => {
     if (!/^\s*(?:IF|COMPARE)\b/i.test(parent)) return value;
     let quoted = false;
@@ -91,7 +91,7 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
       const number = fieldId ? context.seqValues?.get(fieldId) : undefined;
       if (number !== undefined) value = String(number);
     } else if (kind === "CITATION" || kind === "BIBLIOGRAPHY") {
-      const { tags, order } = citationOrder ?? (citationOrder = context.citationOrder ?? buildWordV3CitationOrder(fields));
+      const { tags, order } = citationOrder ?? (citationOrder = context.citationOrder ?? buildWordCitationOrder(fields));
       value = kind === "CITATION" ? evaluateCitationField(resolved, word, order) : evaluateBibliographyField(word, tags);
     } else if (kind === "INDEX") {
       value = formatIndexField(fields.flatMap(item => {
@@ -119,7 +119,7 @@ export function evaluateWordV3FieldInstruction(instruction: string, context: Wor
 }
 
 /** Keep every result owner and source identity. A multi-run field paints once. */
-export function paintWordV3FieldResult(scope: HTMLElement, field: WordV3Field, value: string, maxNodes: number = DEFAULT_RENDER_LIMITS.maxNodes): void {
+export function paintWordFieldResult(scope: HTMLElement, field: WordLayoutField, value: string, maxNodes: number = DEFAULT_RENDER_LIMITS.maxNodes): void {
   const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
   for (let index = 0; index < ids.length; index++) {
     for (const target of scope.querySelectorAll<HTMLElement>('[data-node-id="' + CSS.escape(ids[index]!) + '"]')) {
@@ -128,7 +128,7 @@ export function paintWordV3FieldResult(scope: HTMLElement, field: WordV3Field, v
       if (!target.hasAttribute("data-word-auto-field") && (target.matches(".sdk-field-lines") || target.querySelector(".sdk-field-lines"))) continue;
       const kind = field.instruction.trim().split(/\s+/)[0]?.toUpperCase();
       if (!index && kind && ["INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind)) {
-        paintWordV3Directory(scope, target, value, kind, field.instruction, maxNodes); continue;
+        paintWordDirectory(scope, target, value, kind, field.instruction, maxNodes); continue;
       }
       const text = index ? "" : value;
       if (target.textContent === text) continue;
@@ -147,7 +147,7 @@ export function paintWordV3FieldResult(scope: HTMLElement, field: WordV3Field, v
 }
 /** Directory rows are derived view content. Their source field remains one
  * current Kernel item; no generated row or leader is serialized as source. */
-function paintWordV3Directory(scope: HTMLElement, target: HTMLElement, value: string, kind: string, instruction: string, maxNodes: number): void {
+function paintWordDirectory(scope: HTMLElement, target: HTMLElement, value: string, kind: string, instruction: string, maxNodes: number): void {
   if (target.dataset.wordAutoField === value) return;
   const document = target.ownerDocument, lines = value.split("\n");
   const cost = lines.reduce((total, line) => total + (kind === "TOA" && line.includes("\t") ? 4 : 1), 0);
@@ -174,8 +174,8 @@ function paintWordV3Directory(scope: HTMLElement, target: HTMLElement, value: st
 }
 /** Field ordering is derived from the complete loaded data chunk, including
  * preceding bounded batches and omitted rows. No earlier chunk is read. */
-export function composeWordV3ChunkFields(document: Document, scope: HTMLElement, view: WordChunkView, styles: WordStyles, descriptor: WordChunkDescriptor, maxNodes: number = DEFAULT_RENDER_LIMITS.maxNodes): void {
-  const fields = wordV3FieldsFromRecords(styles.word.metadata.word?.fields ?? [], view.records), order = new Map<string, number>();
+export function composeWordChunkFields(document: Document, scope: HTMLElement, view: WordChunkView, styles: WordStyles, descriptor: WordChunkDescriptor, maxNodes: number = DEFAULT_RENDER_LIMITS.maxNodes): void {
+  const fields = wordFieldsFromRecords(styles.word.metadata.word?.fields ?? [], view.records), order = new Map<string, number>();
   const source = (node: WordSourceNode): void => {
     if (node.kind !== "element") return;
     const id = node.attributes["data-node-id"]; if (id && !order.has(id)) order.set(id, order.size);
@@ -195,19 +195,19 @@ export function composeWordV3ChunkFields(document: Document, scope: HTMLElement,
     const previous = counters.get(seq.key) ?? 0, next = seq.repeat ? previous : seq.reset ?? previous + 1;
     counters.set(seq.key, next); seqValues.set(field.nodeId, next);
   }
-  let citationOrder: WordV3FieldContext["citationOrder"];
+  let citationOrder: WordFieldContext["citationOrder"];
   for (const field of local) {
     // Instruction subfields are operands, never a second visible result.
     // Keep their source owners; the evaluator reads definitions, not this DOM.
-    if (instructionOnly.has(field.nodeId)) { paintWordV3FieldResult(scope, field, "", maxNodes); continue; }
+    if (instructionOnly.has(field.nodeId)) { paintWordFieldResult(scope, field, "", maxNodes); continue; }
     if (field.locked) continue;
     const ids = field.resultNodeIds?.length ? field.resultNodeIds : [field.nodeId];
     const target = ids.map(id => scope.querySelector<HTMLElement>('[data-node-id="' + CSS.escape(id) + '"]')).find(Boolean);
     if (!target) continue;
     const cell = target.closest<HTMLTableCellElement>("td[data-node-id],th[data-node-id]"), table = cell?.closest<HTMLTableElement>("table[data-node-id]");
     const tableNode = table?.dataset.nodeId ? view.nodes.get(table.dataset.nodeId) : undefined;
-    const value = evaluateWordV3FieldInstruction(field.instruction, { metadata: styles.word.metadata, word: styles.word.metadata.word, fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordV3CitationOrder(fields)); }, fieldId: field.nodeId, seqValues, ...(tableNode && cell?.dataset.nodeId ? { tableNode, cellNodeId: cell.dataset.nodeId } : table ? { tableElement: target } : {}) });
-    if (value !== undefined) paintWordV3FieldResult(scope, field, value, maxNodes);
+    const value = evaluateWordFieldInstruction(field.instruction, { metadata: styles.word.metadata, word: styles.word.metadata.word, fields, fieldMap, get citationOrder() { return citationOrder ?? (citationOrder = buildWordCitationOrder(fields)); }, fieldId: field.nodeId, seqValues, ...(tableNode && cell?.dataset.nodeId ? { tableNode, cellNodeId: cell.dataset.nodeId } : table ? { tableElement: target } : {}) });
+    if (value !== undefined) paintWordFieldResult(scope, field, value, maxNodes);
   }
   // DOMParser and element creation always belong to the host realm. Keeping
   // document in this signature makes the composer usable with scoped facades.

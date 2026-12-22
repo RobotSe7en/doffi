@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type ReactElement, type NamedExoticComponent } from "react";
 import { createOpaqueId, DocumentError, PresentationDataSetSchema, type PresentationMetadata } from "@doffi/core";
-import type { PresentationEditorController, PresentationV3EditorState } from "../../editors/presentation/index.js";
+import type { PresentationEditorController, PresentationEditorState } from "../../editors/presentation/index.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 type ChartData = Omit<PresentationMetadata["dataSets"][number], "dataSetId">;
 export interface ChartSource {
@@ -11,7 +11,7 @@ export interface ChartSource {
 }
 export function source(
   editor: PresentationEditorController,
-  state: PresentationV3EditorState = editor.getState(),
+  state: PresentationEditorState = editor.getState(),
 ): ChartSource | undefined {
   const chunkId = state.slides[state.activeSlideIndex]?.chunkId,
     view = chunkId ? editor.session.getSlide(chunkId) : undefined;

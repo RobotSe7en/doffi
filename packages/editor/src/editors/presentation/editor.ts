@@ -1,24 +1,24 @@
 import { presentationClipboardRuns, createOpaqueId, DocumentError, DrawingPresetSchema, readPresentationGeometry, slideMarksStyle } from "@doffi/core";
 import type { ActorPresence, PresentationAtomicEdit, PresentationGeometry, PresentationKernelSession, PresentationNodeTarget, PresentationTextFormat, PresentationMetadata, PresentationObject, PresentationParagraphProperties, PresentationTextBoxProperties, SlideAnnotation, SlideNodeView, SlideChunkView, SuggestionHunk } from "@doffi/core";
-import { PresentationV3Stage, PresentationThumbnailStrip } from "@doffi/render";
-import type { PresentationV3SceneObject, PresentationV3StageOptions } from "@doffi/render";
-import { PresentationV3TextInput } from "./text-input.js";
+import { PresentationStage, PresentationThumbnailStrip } from "@doffi/render";
+import type { PresentationSceneObject, PresentationStageOptions } from "@doffi/render";
+import { PresentationTextInput } from "./text-input.js";
 import { croppedPicture, pictureCrop, pictureMimeType } from "./picture.js";
 import { cellEdits, copyCells, gridCursor, resizeTable, selectedCells, tableBoundary } from "./table-gestures.js";
 import type { TableBoundary } from "./table-gestures.js";
-import { PresentationV3ObjectClipboard } from "./clipboard.js";
-import { presentationV3ReadTextFormat, presentationV3TableCells, presentationV3MergeTextFormats, presentationV3FormatFromScene } from "./state.js";
-import type { PresentationV3ChromeOptions, PresentationV3EditorState, PresentationV3ObjectStylePatch, PresentationV3ObjectSummary, PresentationV3TableCellRef, PresentationV3TextFormatState } from "./state.js";
-export interface PresentationV3EditorOptions {
+import { PresentationObjectClipboard } from "./clipboard.js";
+import { presentationReadTextFormat, presentationTableCells, presentationMergeTextFormats, presentationFormatFromScene } from "./state.js";
+import type { PresentationChromeOptions, PresentationEditorState, PresentationObjectStylePatch, PresentationObjectSummary, PresentationTableCellRef, PresentationTextFormatState } from "./state.js";
+export interface PresentationEditorOptions {
   readonly mode?: "readonly" | "edit";
-  readonly stage?: PresentationV3StageOptions;
+  readonly stage?: PresentationStageOptions;
   readonly thumbnails?: boolean;
-  readonly chrome?: PresentationV3ChromeOptions;
+  readonly chrome?: PresentationChromeOptions;
   readonly onRequest?: (request: "print") => void;
   readonly onError?: (error: unknown) => void;
   readonly onSelectionChange?: (nodeIds: readonly string[]) => void;
 }
-interface Drag { readonly crop?: ReturnType<typeof pictureCrop>; readonly table?: { view: SlideChunkView; cell: PresentationV3TableCellRef; edge: TableBoundary | undefined }; proportional: boolean; readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
+interface Drag { readonly crop?: ReturnType<typeof pictureCrop>; readonly table?: { view: SlideChunkView; cell: PresentationTableCellRef; edge: TableBoundary | undefined }; proportional: boolean; readonly pointerId: number; readonly kind: "move" | "resize" | "rotate" | "marquee"; readonly handle?: string; readonly startX: number; readonly startY: number; readonly original: ReadonlyMap<string, PresentationGeometry>; readonly parents: ReadonlyMap<string, readonly [number, number, number, number, number, number]>; x: number; y: number; target: HTMLElement }
 const handles = ["nw", "n", "ne", "e", "se", "s", "sw", "w"] as const;
 /** Read inert inline custom properties without allocating an offscreen CSSOM node. */
 function officeInlineProperties(style: string): Readonly<Record<string, string>> {
@@ -49,25 +49,25 @@ function officeInlineProperties(style: string): Readonly<Record<string, string>>
 /** Object, native text and collaboration UI over the same single-page stage. */
 export class PresentationEditorController {
   readonly element: HTMLElement;
-  readonly stage: PresentationV3Stage;
+  readonly stage: PresentationStage;
   readonly thumbnails: PresentationThumbnailStrip | undefined;
   readonly ready: Promise<void>;
   readonly notes: HTMLTextAreaElement | undefined;
   private readonly toolbar: HTMLElement | undefined;
   private readonly collaboration: HTMLElement | undefined;
-  private readonly chrome: Required<PresentationV3ChromeOptions>;
-  private readonly listeners = new Set<(state: PresentationV3EditorState) => void>();
-  private readonly clipboard:PresentationV3ObjectClipboard;
+  private readonly chrome: Required<PresentationChromeOptions>;
+  private readonly listeners = new Set<(state: PresentationEditorState) => void>();
+  private readonly clipboard:PresentationObjectClipboard;
   private cropTarget: string | undefined;
   private tableEnd: string | undefined;
-  private activeTableCell: PresentationV3TableCellRef | null = null;
+  private activeTableCell: PresentationTableCellRef | null = null;
   private readonly selected = new Set<string>();
   private readonly presences = new Map<string, ActorPresence>();
   private readonly offs: (() => void)[] = [];
   private mode: "readonly" | "edit";
   private drag: Drag | undefined;
   private dragFrame = 0;
-  private input: PresentationV3TextInput | undefined;
+  private input: PresentationTextInput | undefined;
   private fontAuditSource: { readonly chunkId: string; readonly styles: ReturnType<PresentationKernelSession["getStyles"]>; readonly formatRevision: number } | undefined;
   private readonly previewStyles = new Map<HTMLElement, string | null>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -83,7 +83,7 @@ export class PresentationEditorController {
   private showStartId: string | undefined;
   private returnSlideIndex: number | undefined;
   private returnTrigger: HTMLElement | null = null;
-  constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationV3EditorOptions = {}) {
+  constructor(container: HTMLElement, readonly session: PresentationKernelSession, readonly options: PresentationEditorOptions = {}) {
     const mediaBudget = options.stage?.media?.maxBytes ?? options.stage?.mediaOptions?.maxBytes ?? 120_000_000;
     if (options.thumbnails !== false && mediaBudget + 24_000_000 >= 150_000_000) throw new DocumentError("InvalidOperation", "The combined media and thumbnail budget must stay below 150 MB.");
     this.chrome = { toolbar: options.chrome?.toolbar !== false, notes: options.chrome?.notes !== false, collaboration: options.chrome?.collaboration !== false };
@@ -93,7 +93,7 @@ export class PresentationEditorController {
     const strip = document.createElement("div"); strip.style.cssText = "flex:0 0 auto;height:100%;min-height:0"; if (options.thumbnails !== false) body.append(strip);
     const center = document.createElement("div"); center.style.cssText = "display:flex;flex-direction:column;flex:1;min-width:0;min-height:0"; body.append(center);
     const stageHost = document.createElement("div"); stageHost.style.cssText = "position:relative;flex:1;min-height:240px"; center.append(stageHost);
-    this.stage = new PresentationV3Stage(stageHost, session, { ...options.stage, onError: error => this.report(error) });
+    this.stage = new PresentationStage(stageHost, session, { ...options.stage, onError: error => this.report(error) });
     const unpin = session.protectReadChunks?.(() => {
       const ids = new Set<string>();
       if (this.input) ids.add(this.input.target.chunkId);
@@ -110,7 +110,7 @@ export class PresentationEditorController {
       this.listen(notes, "change", () => this.commitNotes());
     }
     if (this.chrome.collaboration) { this.collaboration = document.createElement("aside"); this.collaboration.setAttribute("aria-label", "协作建议与批注"); this.collaboration.style.cssText = "width:190px;flex:0 0 190px;overflow:auto;background:white;border-left:1px solid #ccd2dd;padding:8px"; body.append(this.collaboration); }
-    this.clipboard = new PresentationV3ObjectClipboard(document.defaultView!);
+    this.clipboard = new PresentationObjectClipboard(document.defaultView!);
     this.offs.push(this.clipboard.subscribe(()=>this.emit()));
     this.makeToolbar();
     const style = document.createElement("style"); style.textContent = "@keyframes presentation-v3-pulse{0%,100%{opacity:.45}50%{opacity:1}}.presentation-v3-presence{animation:presentation-v3-pulse 1.4s ease-in-out infinite}"; this.stage.root.append(style);
@@ -188,10 +188,10 @@ export class PresentationEditorController {
   async idle(): Promise<void> { for (;;) { const pending = this.queue, input = this.input; await pending; await input?.idle(); await this.session.idle(); await this.stage.settled(); if (pending === this.queue && input === this.input) return; } }
   get selectedNodeIds(): readonly string[] { return [...this.selected]; }
   get editingMode(): "readonly" | "edit" { return this.mode; }
-  private objects(): readonly PresentationV3SceneObject[] { const result: PresentationV3SceneObject[] = []; const visit = (object: PresentationV3SceneObject): void => { result.push(object); object.children.forEach(visit); }; this.stage.scene?.objects.forEach(visit); return result; }
-  private geometry(object: PresentationV3SceneObject): PresentationGeometry { const node = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.nodes.get(object.node.nodeId) : undefined; return node ? readPresentationGeometry(node.attributes) ?? object.geometry : object.geometry; }
+  private objects(): readonly PresentationSceneObject[] { const result: PresentationSceneObject[] = []; const visit = (object: PresentationSceneObject): void => { result.push(object); object.children.forEach(visit); }; this.stage.scene?.objects.forEach(visit); return result; }
+  private geometry(object: PresentationSceneObject): PresentationGeometry { const node = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId)?.nodes.get(object.node.nodeId) : undefined; return node ? readPresentationGeometry(node.attributes) ?? object.geometry : object.geometry; }
   private target(nodeId: string): PresentationNodeTarget { const chunkId = this.stage.activeChunkId; if (!chunkId) throw new DocumentError("InvalidOperation", "No slide is active."); return { chunkId, nodeId }; }
-  subscribe(listener: (state: PresentationV3EditorState) => void): () => void {
+  subscribe(listener: (state: PresentationEditorState) => void): () => void {
     this.listeners.add(listener); listener(this.getState()); return () => this.listeners.delete(listener);
   }
   private emit(): void {
@@ -206,9 +206,9 @@ export class PresentationEditorController {
     const story = stories?.find(item => item.kind === "notes");
     return story ? view?.nodes.get(story.bodyNodeId ?? story.rootNodeId)?.text ?? "" : "";
   }
-  getState(): PresentationV3EditorState {
+  getState(): PresentationEditorState {
     const slides = this.session.getSlides(), chunkId = this.stage.activeChunkId, view = chunkId ? this.session.getSlide(chunkId) : undefined;
-    const objects = this.objects(), selectedObjects: PresentationV3ObjectSummary[] = [];
+    const objects = this.objects(), selectedObjects: PresentationObjectSummary[] = [];
     for (const id of this.selected) {
       const node = view?.nodes.get(id), object = view?.objects.find(object => object.nodeId === id), scene = objects.find(object => object.node.nodeId === id);
       if (!node || !object) continue;
@@ -225,8 +225,8 @@ export class PresentationEditorController {
       });
     }
     const selected = this.input?.selection();
-    const formats = view ? this.textNodes().map(node => presentationV3ReadTextFormat(view, node.nodeId, 0, node.text?.length ?? 0, source => this.sourceTextFormat(source))) : [];
-    const selectionTextFormat = formats.length ? presentationV3MergeTextFormats(formats) : null;
+    const formats = view ? this.textNodes().map(node => presentationReadTextFormat(view, node.nodeId, 0, node.text?.length ?? 0, source => this.sourceTextFormat(source))) : [];
+    const selectionTextFormat = formats.length ? presentationMergeTextFormats(formats) : null;
     return { mode: this.mode, presenting: this.presentationMode, canUndo: this.session.canUndo, canRedo: this.session.canRedo, canPaste: !!this.clipboard.read(),
       activeSlideIndex: slides.findIndex(slide => slide.chunkId === chunkId), slideCount: slides.length,
       slides: slides.map((slide, index) => {
@@ -245,7 +245,7 @@ export class PresentationEditorController {
     if (this.input?.isComposing || this.notesComposing) throw new DocumentError("InvalidOperation", "Finish the active IME composition first.");
   }
   private activeChunk(): string { return this.target("").chunkId; }
-  private sourceTextFormat(node: SlideNodeView): PresentationV3TextFormatState { return this.input ? this.input.sourceFormat(node) : presentationV3FormatFromScene(this.stage.scene, node); }
+  private sourceTextFormat(node: SlideNodeView): PresentationTextFormatState { return this.input ? this.input.sourceFormat(node) : presentationFormatFromScene(this.stage.scene, node); }
   private textNodes(): SlideNodeView[] {
     const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined;
     if (!view) return [];
@@ -258,10 +258,10 @@ export class PresentationEditorController {
     this.assertEditable();
     if (this.input) { await this.input.toggleFormat(field); this.emit(); return; }
     const view = this.session.getSlide(this.activeChunk())!, all = this.textNodes(), nonEmpty = all.filter(node => !!node.text?.length), nodes = nonEmpty.length ? nonEmpty : all;
-    const active = nodes.length > 0 && nodes.every(node => presentationV3ReadTextFormat(view, node.nodeId, 0, node.text?.length ?? 0, source => this.sourceTextFormat(source))[field]);
+    const active = nodes.length > 0 && nodes.every(node => presentationReadTextFormat(view, node.nodeId, 0, node.text?.length ?? 0, source => this.sourceTextFormat(source))[field]);
     await this.formatSelection({ [field]: !active }); this.emit();
   }
-  async setSelectionStyle(patch: PresentationV3ObjectStylePatch): Promise<void> {
+  async setSelectionStyle(patch: PresentationObjectStylePatch): Promise<void> {
     this.assertEditable();
     if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !["fillColor", "fillOpacity", "strokeColor", "strokeWidth"].includes(key))) throw new DocumentError("InvalidOperation", "Unknown object style property.");
     await this.finishTextEdit();
@@ -293,7 +293,7 @@ export class PresentationEditorController {
   async insertTable(rows = 2, columns = 2): Promise<string> {
     this.assertEditable(); await this.finishTextEdit();
     const id = await this.session.insertTable(this.activeChunk(), rows, columns, { x: 60, y: 80, width: 300, height: 160 }); this.select([id]);
-    const first = presentationV3TableCells(this.session.getSlide(this.activeChunk())!, id)[0]; this.activeTableCell = first ?? null; this.emit(); return id;
+    const first = presentationTableCells(this.session.getSlide(this.activeChunk())!, id)[0]; this.activeTableCell = first ?? null; this.emit(); return id;
   }
   async insertChart(kind: "column" | "line" | "pie", data: Omit<PresentationMetadata["dataSets"][number], "dataSetId"> = { categories: ["甲", "乙", "丙"], series: [{ seriesId: "series-1", name: "数值", values: [10, 20, 30] }] }): Promise<string> {
     this.assertEditable(); if (!["column", "line", "pie"].includes(kind)) throw new DocumentError("InvalidOperation", "Unknown chart kind.");
@@ -407,7 +407,7 @@ export class PresentationEditorController {
     let at = from; const commands: PresentationAtomicEdit[] = objects.map(object => { const g = this.geometry(object), properties = horizontal ? { x: at } : { y: at }; at += (horizontal ? g.width : g.height) + gap; return { kind: "setObjectProperties", target: this.target(object.node.nodeId), properties }; });
     await this.session.applyAtomicEdits(commands);
   }
-  private replaceCells(view: SlideChunkView, cells: readonly PresentationV3TableCellRef[], text: string): void {
+  private replaceCells(view: SlideChunkView, cells: readonly PresentationTableCellRef[], text: string): void {
     this.run(async () => {
       this.assertEditable();
       const edits = cellEdits(view, cells, text);
@@ -416,7 +416,7 @@ export class PresentationEditorController {
   }
   private trackTableCell(tableNodeId: string, cellNodeId: string): void {
     const view = this.stage.activeChunkId ? this.session.getSlide(this.stage.activeChunkId) : undefined;
-    this.activeTableCell = view ? presentationV3TableCells(view, tableNodeId).find(cell => cell.cellNodeId === cellNodeId) ?? null : null;
+    this.activeTableCell = view ? presentationTableCells(view, tableNodeId).find(cell => cell.cellNodeId === cellNodeId) ?? null : null;
   }
   private refreshTableCell(): void { if (this.activeTableCell) this.trackTableCell(this.activeTableCell.tableNodeId, this.activeTableCell.cellNodeId); }
   private tableTarget(): PresentationNodeTarget {
@@ -513,7 +513,7 @@ export class PresentationEditorController {
   private decorate(): void {
     if (this.disposed || !this.stage.scene) return; const layer = this.stage.interactionLayer; layer.replaceChildren();
     const document = layer.ownerDocument, objects = this.objects();
-    const box = (object: PresentationV3SceneObject, color: string, kind: string): HTMLElement => { const node = document.createElement("div"), element = this.stage.objectElement(object.node.nodeId), page = this.stage.slide!;
+    const box = (object: PresentationSceneObject, color: string, kind: string): HTMLElement => { const node = document.createElement("div"), element = this.stage.objectElement(object.node.nodeId), page = this.stage.slide!;
       const rect = element?.getBoundingClientRect(), origin = page.getBoundingClientRect(), scale = this.stage.scale;
       const geometry = object.geometry, left = rect ? (rect.left - origin.left) / scale : geometry.x * 4 / 3, top = rect ? (rect.top - origin.top) / scale : geometry.y * 4 / 3, width = rect ? rect.width / scale : geometry.width * 4 / 3, height = rect ? rect.height / scale : geometry.height * 4 / 3;
       node.dataset.presentationDecoration = kind; node.dataset.nodeId = object.node.nodeId; node.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;border:1.5px solid ${color};box-sizing:border-box;pointer-events:none`; layer.append(node); return node; };
@@ -738,7 +738,7 @@ export class PresentationEditorController {
     if (this.mode === "readonly" || this.presentationMode) return; await this.finishTextEdit(); this.select([nodeId]); const object = this.stage.objectElement(nodeId); const element = cellNodeId ? [...object?.querySelectorAll<HTMLElement>("[data-presentation-table-cell]") ?? []].find(c => c.dataset.nodeId === cellNodeId) : object?.querySelector<HTMLElement>("[data-presentation-text-object]");
     if (!element) throw new DocumentError("InvalidOperation", "This object has no editable text surface."); this.stage.holdRendering(true);
     if (cellNodeId) this.trackTableCell(nodeId, cellNodeId);
-    this.input = new PresentationV3TextInput(element, this.session, this.target(cellNodeId ?? nodeId), {
+    this.input = new PresentationTextInput(element, this.session, this.target(cellNodeId ?? nodeId), {
       onSelectionChange: () => this.emit(),
       onCommit: formatChanged => {
         const view = this.session.getSlide(this.stage.activeChunkId!);
@@ -1075,4 +1075,4 @@ export class PresentationEditorController {
   }
   dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.cancelAdvance(); this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
 }
-export function mountPresentationEditor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationEditorController { return new PresentationEditorController(container, session, options); }
+export function mountPresentationEditor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationEditorOptions): PresentationEditorController { return new PresentationEditorController(container, session, options); }

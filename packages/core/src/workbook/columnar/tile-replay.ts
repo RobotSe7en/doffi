@@ -1,7 +1,7 @@
 import type { OpEnvelope } from "../../kernel/types.js";
 import { parseFormula } from "../formula.js";
 import { unpackWorkbookCellOperation } from "./cell-operations.js";
-import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
+import type { WorkbookCellOperationValue } from "./cell-operations.js";
 import { decodeTileFrame, decodeWorkbookTile } from "./codec.js";
 import { tileOffset } from "./tile.js";
 import { checkWorkbookCell, checkWorkbookCoordinate, workbookTileId } from "./types.js";
@@ -20,7 +20,7 @@ export function prepareWorkbookTileReplay(snapshot: Uint8Array, chunkId: string,
   const tile = pools.hasCatalog && operations.length
     ? decodeTileFrame(snapshot, pools, at => (offsets ??= new Set()).add(at))
     : decodeWorkbookTile(snapshot, pools);
-  const cells = new Map<OpEnvelope, readonly WorkbookV3CellOperationValue[]>();
+  const cells = new Map<OpEnvelope, readonly WorkbookCellOperationValue[]>();
   let retired = !!offsets;
   let closed: Map<string, Set<string>> | undefined;
   for (const op of operations) {

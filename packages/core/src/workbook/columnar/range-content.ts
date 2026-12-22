@@ -6,8 +6,8 @@ import { rewriteFormula } from "../formula-rewrite.js";
 import type { FormulaRewriteBindings, FormulaReferenceChange } from "../formula-rewrite.js";
 import { editWorkbookComments, workbookCommentThreads } from "./comments.js";
 import { nameBindings } from "./names.js";
-import { workbookV3SheetMetadata, workbookV3ShiftMetadata } from "./structure.js";
-import type { WorkbookV3Catalog } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftMetadata } from "./structure.js";
+import type { WorkbookCatalog } from "./structure.js";
 import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 
 export type WorkbookClearOptions = {
@@ -57,11 +57,11 @@ function subtractRules<T extends { readonly ranges: readonly WorkbookRange[] }>(
     });
 }
 
-export function clearContent(input: WorkbookV3Catalog, ranges: readonly WorkbookSheetRange[], options: WorkbookClearOptions): WorkbookV3Catalog {
+export function clearContent(input: WorkbookCatalog, ranges: readonly WorkbookSheetRange[], options: WorkbookClearOptions): WorkbookCatalog {
     let catalog = input;
     for (const area of ranges) {
         const sheet = catalog.sheets.find(s => s.sheetId === area.sheetId)!;
-        const metadata = workbookV3SheetMetadata(sheet);
+        const metadata = workbookSheetMetadata(sheet);
         const rules = options.conditional && !!(metadata.conditionalRules?.some(rule => rule.ranges.some(range => overlap(range, area))) ||
             catalog.visualRules.some(rule => rule.sheetId === area.sheetId && rule.ranges.some(range => overlap(range, area))));
         const validation = options.validations && metadata.dataValidations?.some(rule => rule.ranges.some(range => overlap(range, area)));
@@ -103,10 +103,10 @@ export function destinationArea(source: WorkbookSheetRange, target: WorkbookPast
         to: { row: target.row + source.to.row - source.from.row, column: target.column + source.to.column - source.from.column } };
 }
 
-export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookSheetRange, target: WorkbookPasteTarget, cut: boolean,
+export function planContentTransfer(input: WorkbookCatalog, source: WorkbookSheetRange, target: WorkbookPasteTarget, cut: boolean,
     options: WorkbookPasteOptions, allocate: () => string) {
     const all = !options.mode || options.mode === "all", destination = destinationArea(source, target);
-    const sheets = input.sheets.map(workbookV3SheetMetadata);
+    const sheets = input.sheets.map(workbookSheetMetadata);
     const origin = sheets.find(sheet => sheet.sheetId === source.sheetId)!;
     const end = sheets.find(sheet => sheet.sheetId === target.sheetId)!;
     const offset = (at: WorkbookCoordinate) => ({ row: at.row + target.row - source.from.row, column: at.column + target.column - source.from.column });
@@ -181,7 +181,7 @@ export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookSh
             const ranges = rule.ranges.flatMap(range => { const hit = fragment(range); return hit ? [relocate(hit)] : []; });
             if (!ranges.length) return [];
             const first = ranges[0]!.from;
-            const relocated = workbookV3ShiftMetadata(rule as unknown as KernelValue, undefined, expression =>
+            const relocated = workbookShiftMetadata(rule as unknown as KernelValue, undefined, expression =>
                 rewrite(expression, rule.origin, origin, first)) as unknown as T;
             return [{ ...relocated, ruleId: allocate(), ranges, origin: first, ...("priority" in rule ? { priority: ++priority } : {}) }];
         });
@@ -189,7 +189,7 @@ export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookSh
         const update = (sheet: WorkbookSheetDescriptor): WorkbookSheetDescriptor => {
             const remove = cut && sheet.sheetId === origin.sheetId, add = sheet.sheetId === end.sheetId;
             if (!remove && !add) return sheet;
-            const metadata = workbookV3SheetMetadata(sheet);
+            const metadata = workbookSheetMetadata(sheet);
             if (changedLinks) metadata.hyperlinks = [
                 ...(metadata.hyperlinks ?? []).flatMap(link => (remove ? subtract(link.range, source) : [link.range])
                     .flatMap(range => add ? subtract(range, destination) : [range]).map(range => ({ ...link, range }))),

@@ -1,9 +1,9 @@
 import { DEFAULT_OFFICE_FILE_BYTES } from "@doffi/office";
 import { useRef, useState } from "react";
 import { WelcomeScreen } from "./WelcomeScreen.js";
-import { WordV3Playground } from "./WordV3Playground.js";
-import { WorkbookV3Playground } from "./WorkbookV3Playground.js";
-import { PresentationV3Playground } from "./PresentationV3Playground.js";
+import { WordPlayground } from "./WordPlayground.js";
+import { WorkbookPlayground } from "./WorkbookPlayground.js";
+import { PresentationPlayground } from "./PresentationPlayground.js";
 import type { PlaygroundKind } from "./WelcomeScreen.js";
 const sampleNames = {
   Word: "文字与编号.docx",
@@ -70,11 +70,11 @@ export function App() {
       onBack: () => setOpened(undefined),
     };
     return opened.kind === "Word" ? (
-      <WordV3Playground {...props} />
+      <WordPlayground {...props} />
     ) : opened.kind === "Workbook" ? (
-      <WorkbookV3Playground {...props} />
+      <WorkbookPlayground {...props} />
     ) : (
-      <PresentationV3Playground {...props} />
+      <PresentationPlayground {...props} />
     );
   }
   return (

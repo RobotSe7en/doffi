@@ -78,4 +78,4 @@ function ownStyle(value: KernelValue): KernelValue {
 }
 
 /** Stable cold-path identity for a small appearance record. */
-export function workbookV3StyleKey(value: KernelValue): string { return JSON.stringify(ownStyle(value)); }
+export function workbookStyleKey(value: KernelValue): string { return JSON.stringify(ownStyle(value)); }

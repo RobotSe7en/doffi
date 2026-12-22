@@ -3,12 +3,12 @@ import { expect, it } from "vitest";
 import { strFromU8, unzipSync } from "../macos-1to1/word-zip.js";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-v3-harness.js";
 import { macosWordDocx, wordParagraph, wordRun } from "../macos-1to1/word-showcase-fixture.js";
 
 it("macOS comparison reads a real revised DOCX through its host, exports native tracked changes and undoes once; invalid and stale imports preserve source", async () => {
   const prefix = workbenchRepository;
-  const h = await createWorkbenchV3Browser({ plugins: [{ name: "macos-current-docx-compare", enforce: "pre", resolveId(id) {
+  const h = await createWorkbenchBrowser({ plugins: [{ name: "macos-current-docx-compare", enforce: "pre", resolveId(id) {
     if (id === "@doffi/editor") return prefix + "/packages/editor/src/index.ts";
     if (id === "@doffi/editor/react") return "\0macos-compare-react";
     if (id === "./word-web-fonts.js") return "\0macos-compare-fonts";
@@ -17,9 +17,9 @@ it("macOS comparison reads a real revised DOCX through its host, exports native 
   }, load(id) {
     if (id === "\0macos-compare-react") return `import{createElement}from"react";import{WordWorkbench as Current}from${JSON.stringify(prefix + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};export function WordWorkbench(props){return createElement(Current,{...props,onWorkbenchChange:wb=>{if(wb)window.compareWorkbench=wb;props.onWorkbenchChange?.(wb);}});}`;
     if (id === "\0macos-compare-fonts") return 'export const wordWebFonts=[{family:"Doffi Sans SC",aliases:["Noto Sans CJK SC","等线","DengXian","Microsoft YaHei","微软雅黑","Segoe UI"],fallbackOnly:true,load:()=>fetch("/fonts/sans-regular.woff2").then(r=>r.arrayBuffer())}];';
-    if (id === "\0macos-compare-reader") return `import{readWordV3ComparisonDocument as read}from${JSON.stringify(prefix + "/apps/playground/src/word-v3-comparison.ts")};export async function readWordV3ComparisonDocument(file,signal){const text=await read(file,signal);if(window.compareHold){window.compareEntered=true;window.compareSignal=signal;await new Promise(yes=>window.releaseCompare=yes);}return text;}`;
+    if (id === "\0macos-compare-reader") return `import{readWordComparisonDocument as read}from${JSON.stringify(prefix + "/apps/playground/src/word-v3-comparison.ts")};export async function readWordComparisonDocument(file,signal){const text=await read(file,signal);if(window.compareHold){window.compareEntered=true;window.compareSignal=signal;await new Promise(yes=>window.releaseCompare=yes);}return text;}`;
     return undefined;
-  }}], entry: `import{createElement}from"react";import{createRoot}from"react-dom/client";import{WordV3Playground}from${JSON.stringify(prefix + "/apps/playground/src/WordV3Playground.tsx")};window.start=()=>createRoot(document.getElementById("host")).render(createElement(WordV3Playground,{onBack(){}}));` });
+  }}], entry: `import{createElement}from"react";import{createRoot}from"react-dom/client";import{WordPlayground}from${JSON.stringify(prefix + "/apps/playground/src/WordPlayground.tsx")};window.start=()=>createRoot(document.getElementById("host")).render(createElement(WordPlayground,{onBack(){}}));` });
   const page = h.page, original = macosWordDocx(wordParagraph(wordRun("第一段 old text")) + wordParagraph(wordRun("第二段 unchanged"))), revised = macosWordDocx(wordParagraph(wordRun("第一段 new text")) + wordParagraph(wordRun("第二段 unchanged")) + wordParagraph(wordRun("新增中文 😀𠀀")));
   const file = (bytes: Uint8Array, name = "revised.docx") => ({ name, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", buffer: Buffer.from(bytes) });
   const snapshot = () => page.evaluate(() => { const w = (window as any).compareWorkbench, s = w.editor.session, styles = s.getStyles(), {word: _index, ...tokens} = styles.tokens; return { source: JSON.stringify({ metadata: styles.word.metadata, themeCss: styles.themeCss, tokens, chunks: s.loadedChunkIds.map((id: string) => [id, s.getChunk(id)]) }, (_, value) => value instanceof Map ? [...value] : value), indexes: JSON.stringify(styles), title: styles.word.metadata.title, undo: s.canUndo, vector: s.getVersionVector() }; });

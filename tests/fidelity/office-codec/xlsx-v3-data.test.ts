@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { it, expect } from "vitest";
-import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookV3SheetMetadata } from "@doffi/core";
-import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookSheetMetadata } from "@doffi/core";
+import { projectWorkbookPreview } from "@doffi/core/internal";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 
 async function open(input: string | Uint8Array) {
@@ -12,7 +12,7 @@ async function open(input: string | Uint8Array) {
     const session = createWorkbookKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } });
     await session.open();
     const sheet = () => session.getStyles().workbook.sheets[0]!;
-    const metadata = () => workbookV3SheetMetadata(sheet());
+    const metadata = () => workbookSheetMetadata(sheet());
     const save = async () => {
         await session.flush();
         await session.dispose();
@@ -118,7 +118,7 @@ it("adds, styles, renames and removes a native intelligent table and its calcula
 
 function view(book: Awaited<ReturnType<typeof open>>) {
     const { workbook, themeCss } = book.session.getStyles();
-    const snapshot = projectWorkbookV3Preview(workbook, "workbook-v3", 0, themeCss);
+    const snapshot = projectWorkbookPreview(workbook, "workbook-v3", 0, themeCss);
     return { objects: snapshot.metadata.workbook.objects!, charts: snapshot.metadata.workbook.charts!,
         html: snapshot.content!.html, sheet: workbook.sheets[0]! };
 }

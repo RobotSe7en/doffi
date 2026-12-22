@@ -17,7 +17,7 @@ import {
   importPptxToChunkedPackage,
 } from "@doffi/office";
 import { resolveLocalBrowserOptions } from "../../../scripts/playwright.mjs";
-import { presentationV3Fixture } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { presentationFixture } from "../../fidelity/shared/presentation-v3-harness.mjs";
 
 const kind = process.argv[2];
 assert.ok(["word", "presentation"].includes(kind));
@@ -34,7 +34,7 @@ if (isWord) {
   assert.ok(file, "Provide the original DOFFI_STRESS_DOCX in place.");
   report.inputBytes = (await stat(file)).size;
 } else {
-  const { store } = await presentationV3Fixture(500, true);
+  const { store } = await presentationFixture(500, true);
   const { bytes } = await exportChunkedPackageToPptx(store);
   file = {
     name: "native-500.pptx",

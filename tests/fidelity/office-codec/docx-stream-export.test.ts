@@ -11,7 +11,7 @@ import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../..
 import { bandTable, body, crossSectionRangesFixture, mutateDocx } from "../shared/regression-fixtures.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 import { rowExceptionFixture } from "../shared/row-exception-fixture.js";
-import { nativeThreadDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { nativeThreadDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 import { wordProducerDrawingFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { rowGapFixture } from "../shared/row-gap-fixture.js";
 
@@ -88,7 +88,7 @@ const cases: [string, () => Uint8Array, boolean?][] = [
   ["section ranges", () => crossSectionRangesFixture(), false],
   ["table gaps", () => rowGapFixture()],
   ["table exceptions", () => rowExceptionFixture(3, true)],
-  ["comment threads", () => nativeThreadDocxV3Fixture()],
+  ["comment threads", () => nativeThreadDocxFixture()],
   ["producer drawings", () => wordProducerDrawingFixture()],
   ["native graph", () => wordNativeContentFixture(true), true],
   [

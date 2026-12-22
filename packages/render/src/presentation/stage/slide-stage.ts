@@ -12,17 +12,17 @@ import type { FontResolution } from "../../contracts.js";
 import { FontProbeCache } from "../../font-probe-cache.js";
 import { PresentationMediaScheduler } from "./media-scheduler.js";
 import type { PresentationMediaSchedulerOptions } from "./media-scheduler.js";
-import { PresentationV3SceneBuilder } from "./scene.js";
-import type { PresentationV3Scene } from "./scene.js";
+import { PresentationSceneBuilder } from "./scene.js";
+import type { PresentationScene } from "./scene.js";
 import {
-  PRESENTATION_V3_BASE_CSS,
-  loadPresentationV3Fonts,
-  paintPresentationV3Slide,
-  paintPresentationV3Story,
-  createPresentationV3StoryContext,
+  PRESENTATION_BASE_CSS,
+  loadPresentationFonts,
+  paintPresentationSlide,
+  paintPresentationStory,
+  createPresentationStoryContext,
 } from "./slide-painter.js";
 
-export interface PresentationV3StageOptions {
+export interface PresentationStageOptions {
   /** Office workbench paper, notes and comments in a scrollable document plane. */
   readonly layout?: "fit" | "document";
   readonly initialSlide?: number | string;
@@ -34,7 +34,7 @@ export interface PresentationV3StageOptions {
   readonly onError?: (error: unknown) => void;
 }
 /** Single mounted slide; adjacent prewarming loads data only and never media. */
-export class PresentationV3Stage {
+export class PresentationStage {
   private outgoing?: { page: HTMLElement; animations: Animation[] } | undefined;
   private transitionSource() {
     const slide = this.currentScene?.source;
@@ -101,7 +101,7 @@ export class PresentationV3Stage {
   readonly interactionLayer: HTMLElement;
   readonly media: PresentationMediaScheduler;
   readonly ready: Promise<void>;
-  private readonly builder: PresentationV3SceneBuilder;
+  private readonly builder: PresentationSceneBuilder;
   private configuredFonts: readonly WordWebFont[] | undefined;
   private readonly themeStyle: HTMLStyleElement;
   private readonly observers: (() => void)[] = [];
@@ -123,7 +123,7 @@ export class PresentationV3Stage {
   private readonly ownMedia: boolean;
   private readonly fontProbes = new FontProbeCache();
   private fontResults: readonly FontResolution[] = [];
-  private currentScene: PresentationV3Scene | undefined;
+  private currentScene: PresentationScene | undefined;
   private activePage: HTMLElement | undefined;
   private requestedId: string | undefined;
   private generation = 0;
@@ -137,7 +137,7 @@ export class PresentationV3Stage {
   constructor(
     container: HTMLElement,
     readonly session: PresentationKernelSession,
-    readonly options: PresentationV3StageOptions = {},
+    readonly options: PresentationStageOptions = {},
   ) {
     const document = container.ownerDocument;
     this.configuredFonts = options.fonts;
@@ -149,7 +149,7 @@ export class PresentationV3Stage {
     this.root = this.element.attachShadow({ mode: "open" });
     const style = document.createElement("style"),
       theme = document.createElement("style");
-    style.textContent = PRESENTATION_V3_BASE_CSS;
+    style.textContent = PRESENTATION_BASE_CSS;
     theme.dataset.sdkSourceStyles = "";
     theme.textContent = session.getStyles().themeCss;
     this.themeStyle = theme;
@@ -171,7 +171,7 @@ export class PresentationV3Stage {
       ":host([data-presenting]) .presentation-v3-overlay{display:none!important}" +
       ":host([data-presenting]) .presentation-v3-slide{margin:0!important;box-shadow:none}";
     this.root.append(style, theme, this.viewport);
-    this.builder = new PresentationV3SceneBuilder(session.getStyles());
+    this.builder = new PresentationSceneBuilder(session.getStyles());
     this.ownMedia = !options.media;
     this.media =
       options.media ??
@@ -259,7 +259,7 @@ export class PresentationV3Stage {
   get slide(): HTMLElement | undefined {
     return this.activePage;
   }
-  get scene(): PresentationV3Scene | undefined {
+  get scene(): PresentationScene | undefined {
     return this.currentScene;
   }
   get activeChunkId(): string | undefined {
@@ -344,7 +344,7 @@ export class PresentationV3Stage {
       if (this.themeStyle.textContent !== styles.themeCss)
         this.themeStyle.textContent = styles.themeCss;
       const scene = this.builder.build(view, styles);
-      await loadPresentationV3Fonts(
+      await loadPresentationFonts(
         this.element.ownerDocument,
         scene,
         this.configuredFonts,
@@ -365,7 +365,7 @@ export class PresentationV3Stage {
       if (this.documentPlane) this.documentPlane.replaceChildren(page);
       else this.viewport.replaceChildren(page);
       page.append(this.interactionLayer);
-      const finishTextLayout = paintPresentationV3Slide(page, scene, {
+      const finishTextLayout = paintPresentationSlide(page, scene, {
         assets: styles.presentation.assets,
         media: this.media,
         generation: mediaGeneration,
@@ -419,7 +419,7 @@ export class PresentationV3Stage {
           for (const review of reviewViews) {
             const cached = this.reviews.get(review.chunkId);
             if (cached?.view === review) { comments.append(cached.element); continue; }
-            const reviewScene = createPresentationV3StoryContext(review, reviewStyles ??= this.reviewResolver.fork());
+            const reviewScene = createPresentationStoryContext(review, reviewStyles ??= this.reviewResolver.fork());
             const group = document.createElement("div"); group.dataset.reviewChunkId = review.chunkId; comments.append(group);
             for (const annotation of review.annotations) {
               const card = document.createElement("section"),
@@ -438,7 +438,7 @@ export class PresentationV3Stage {
                 "bodyNodeId" in annotation.original &&
                 annotation.original.bodyNodeId
               )
-                paintPresentationV3Story(
+                paintPresentationStory(
                   card,
                   reviewScene,
                   annotation.original.bodyNodeId,
@@ -456,7 +456,7 @@ export class PresentationV3Stage {
                   "：";
                 card.append(replyMeta);
                 if ("bodyNodeId" in reply && reply.bodyNodeId)
-                  paintPresentationV3Story(
+                  paintPresentationStory(
                     card,
                     reviewScene,
                     reply.bodyNodeId,
@@ -471,7 +471,7 @@ export class PresentationV3Stage {
               if (storyNodes > (this.options.maxNodes ?? 50000)) throw new DocumentError("ResourceLimitExceeded", "Presentation comment preview exceeds its DOM node budget.");
 
             }
-            await loadPresentationV3Fonts(document,reviewScene,this.configuredFonts);
+            await loadPresentationFonts(document,reviewScene,this.configuredFonts);
             if (this.disposed || generation !== this.generation) return;
             const fonts = resolvePreviewFontsInScope(document,group,"[data-office-font-role]",this.fontProbes);
             this.reviews.set(review.chunkId,{view:review,element:group,fonts});
@@ -679,10 +679,10 @@ export class PresentationV3Stage {
     this.currentScene = undefined;
   }
 }
-export function mountPresentationV3Stage(
+export function mountPresentationStage(
   container: HTMLElement,
   session: PresentationKernelSession,
-  options?: PresentationV3StageOptions,
-): PresentationV3Stage {
-  return new PresentationV3Stage(container, session, options);
+  options?: PresentationStageOptions,
+): PresentationStage {
+  return new PresentationStage(container, session, options);
 }

@@ -2,25 +2,25 @@ import { expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage, readDocumentZip } from "@doffi/office";
 import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { createWordV3AcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { createWordAcceptanceBrowser } from "../../performance/stress/word-acceptance.mjs";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 
 it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tight candidate budget", async () => {
-  const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: 2500, revisions: 0, tableRows: 1 })));
+  const files = new Map(readDocumentZip(completeDocxFixture({ headings: 2500, revisions: 0, tableRows: 1 })));
   const documentXml = new TextDecoder().decode(files.get("word/document.xml"));
   const title = "<w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>目录</w:t></w:r></w:p>";
   files.set("word/document.xml", new TextEncoder().encode(documentXml.replace("<w:body>", "<w:body>" + title)));
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "long-toc", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(writeOpcZip(files), store, { documentId: "long-toc", blocksPerChunk: 32 });
-  const harness = await createWordV3AcceptanceBrowser();
+  const harness = await createWordAcceptanceBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
-      const w = window as unknown as Record<string, any>, api = w.wordV3, store = await w.wordV3Store(data);
+      const w = window as unknown as Record<string, any>, api = w.wordV3, store = await w.wordStore(data);
       const session = api.createWordKernelSession({ actorId: "directory", store, clientOptions: { inlineFallback: true } });
       await session.open();
       const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
-        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+        session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, root = canvas.element.shadowRoot as ShadowRoot;
       let peak = 0, maxBatchRows = 0;
@@ -44,7 +44,7 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
           const outline = session.readOutline();
           const exact = entries.every((entry: any, index: number) => {
             const h = outline[index];
-            return h.nodeId === entry.targetNodeId && entry.pageLabel === api.wordV3PageLabel(session, canvas.layout, api.wordV3NodePage(canvas.layout, h.chunkId, h.nodeId));
+            return h.nodeId === entry.targetNodeId && entry.pageLabel === api.wordPageLabel(session, canvas.layout, api.wordNodePage(canvas.layout, h.chunkId, h.nodeId));
           });
           const fragments = canvas.measurePool.get(chunk).fragments.filter((f: any) => f.blockId === view.blocks[1].nodeId);
           const targets: string[] = [];
@@ -62,15 +62,15 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
         const first = await refresh(), second = await refresh();
         let rejected: string | undefined;
         try {
-          const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts, maxNodes: 900 });
+          const print = await api.renderWordPrint(session, { fonts: w.wordFonts, maxNodes: 900 });
           print.dispose();
         } catch (error) { rejected = (error as { code?: string }).code; }
-        const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+        const print = await api.renderWordPrint(session, { fonts: w.wordFonts });
         const printedRows = print.pages.reduce((sum: number, page: HTMLElement) => sum + page.querySelectorAll(".sdk-field-line").length, 0);
         print.dispose();
         await session.flush();
-        const bytes = (await w.wordV3Office.exportChunkedPackageToDocx(store)).bytes;
-        const xml = new TextDecoder().decode(w.wordV3Office.readDocumentZip(bytes).get("word/document.xml"));
+        const bytes = (await w.wordOffice.exportChunkedPackageToDocx(store)).bytes;
+        const xml = new TextDecoder().decode(w.wordOffice.readDocumentZip(bytes).get("word/document.xml"));
         const fieldsWritten = xml.match(/<w:fldSimple\b[^>]*\bTOC\b|<w:instrText\b[^>]*>\s*TOC\b/g)?.length ?? 0;
         return { first, second, peak, maxBatchRows, fieldsWritten, errors, rejected, printedRows };
       } finally { observer.disconnect(); await editor.dispose(); await session.dispose(); }
@@ -89,21 +89,21 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
 }, 120000);
 
 it.each([256, 257, 280, 2500])("keeps all %i directory rows inside their physical columns in edit, preview and print", async count => {
-  const files = new Map(readDocumentZip(completeDocxV3Fixture({ headings: count, revisions: 0, tableRows: 1 })));
+  const files = new Map(readDocumentZip(completeDocxFixture({ headings: count, revisions: 0, tableRows: 1 })));
   const xml = new TextDecoder().decode(files.get("word/document.xml"))
     .replace("<w:body>", "<w:body><w:p><w:pPr><w:keepNext/></w:pPr><w:r><w:t>目录</w:t></w:r></w:p>")
     .replace("<w:docGrid", '<w:cols w:num="2" w:space="720"/><w:docGrid');
   files.set("word/document.xml", new TextEncoder().encode(xml));
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "columns", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(writeOpcZip(files), store, { documentId: "columns", blocksPerChunk: 32 });
-  const harness = await createWordV3AcceptanceBrowser();
+  const harness = await createWordAcceptanceBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, api = w.wordV3;
-      const session = api.createWordKernelSession({ actorId: "columns", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+      const session = api.createWordKernelSession({ actorId: "columns", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
       await session.open();
       const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
-        session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
+        session, mode: "edit", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message),
       });
       try {
         await editor.ready;
@@ -118,7 +118,7 @@ it.each([256, 257, 280, 2500])("keeps all %i directory rows inside their physica
         const headings = session.readOutline();
         const stable = entries.every((entry: any, i: number) => entry.targetNodeId === headings[i].nodeId &&
           entry.targetNodeId === second[i].targetNodeId && entry.pageLabel === second[i].pageLabel &&
-          entry.pageLabel === api.wordV3PageLabel(session, canvas.layout, api.wordV3NodePage(canvas.layout, headings[i].chunkId, headings[i].nodeId)));
+          entry.pageLabel === api.wordPageLabel(session, canvas.layout, api.wordNodePage(canvas.layout, headings[i].chunkId, headings[i].nodeId)));
         const pages: number[] = canvas.measurePool.get(chunk).fragments.filter((f: any) => f.blockId === id).map((f: any) => f.page);
         const inspect = async (printed?: HTMLElement[]) => {
           let seen = 0, outside = 0, unordered = 0, overlap = 0, both = 0;
@@ -144,7 +144,7 @@ it.each([256, 257, 280, 2500])("keeps all %i directory rows inside their physica
         const edit = await inspect();
         editor.setMode("readonly"); await editor.idle();
         const preview = await inspect();
-        const print = await api.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+        const print = await api.renderWordPrint(session, { fonts: w.wordFonts });
         try {
           return { errors, stable, continuous: pages.every((page, i) => page === i), edit, preview, print: await inspect(print.pages) };
         } finally { print.dispose(); }

@@ -132,7 +132,7 @@ for (const [kind, create] of [["document", core.createWordDocument], ["presentat
 }
 const editor = await import("@doffi/editor");
 assert.deepEqual(Object.keys(editor).sort(), ["WordEditorController", "WorkbookEditorController", "PresentationEditorController", "mountWordEditor", "mountWorkbookEditor", "mountPresentationEditor"].sort());
-for (const key of ["WordV3Selection","WordV3Commands","WordV3Fields","WordV3Review","WordV3Annotations","WordV3Find","FloatingWorkbookEditor"]) assert.equal(key in editor, false);
+for (const key of ["WordSelection","WordCommands","WordFields","WordReview","WordAnnotations","WordFind","FloatingWorkbookEditor"]) assert.equal(key in editor, false);
 assert.equal("renderWorkbookPrint" in await import("@doffi/render"), false);
 for (const key of ["openDocument","captureContentModel","createWordChunkPlan","createPresentationChunkPlan","createDocumentSession", "createWorkbook", "serializeOwnedManifest"]) assert.equal(key in core, false);
 for (const key of ["importDocx", "importDocxWithReport", "exportDocx", "importPptx", "exportPptx", "importXlsx", "exportXlsx"]) assert.equal(key in office, false);
@@ -181,9 +181,9 @@ test("independent Vite 8 JavaScript host builds core/render/editor without React
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
   buildHost(consumer, `
 import { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
-import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage } from "@doffi/render";
+import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationStage } from "@doffi/render";
 import { mountWordEditor, mountWorkbookEditor, mountPresentationEditor } from "@doffi/editor";
-window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordEditor, mountWorkbookEditor, mountPresentationEditor };
+window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationStage, mountWordEditor, mountWorkbookEditor, mountPresentationEditor };
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
@@ -304,11 +304,11 @@ createElement(PresentationWorkbench, {session:presentation, fonts, missingFonts:
 createElement(OfficeIcon, {name:"paste"});
 parseOfficeFontSize("document", "小五");
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountWordV3Workbench } from "@doffi/editor";
+import { mountWordWorkbench } from "@doffi/editor";
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountWorkbookV3Workbench } from "@doffi/editor";
+import { mountWorkbookWorkbench } from "@doffi/editor";
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountPresentationV3Workbench } from "@doffi/editor";
+import { mountPresentationWorkbench } from "@doffi/editor";
 // @ts-expect-error DOM control factories were retired.
 import { createWorkbenchComboBox } from "@doffi/editor";
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];

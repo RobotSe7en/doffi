@@ -3,11 +3,11 @@ import { expect, it, vi } from "vitest";
 import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
 import { openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 it("retains typography, notes, stories, table exceptions and 220 revisions through v3 edit/native reopen", async () => {
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "complete", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  const source = completeDocxV3Fixture({ headings: 24, revisions: 220, tableRows: 75, images: true });
+  const source = completeDocxFixture({ headings: 24, revisions: 220, tableRows: 75, images: true });
   await importDocxToChunkedPackage(source, store, { documentId: "complete", blocksPerChunk: 16 });
   const session = createWordKernelSession({ actorId: "reviewer", store, clientOptions: { inlineFallback: true } }); await session.open();
   const spy = vi.spyOn(digest, "assetDigest");

@@ -6,8 +6,8 @@ import type { WordDocumentMetadata } from "../contracts/document.js";
 import type { DeepReadonly } from "../runtime.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { ItemId, ItemRangeAnchor, KernelValue, MovableContainerAnchor, SuggestionHunk } from "../kernel/types.js";
-export const WORD_V3_SEPARATOR = "\u001e";
-export const WORD_V3_OBJECT = "\ufffc";
+export const WORD_SEPARATOR = "\u001e";
+export const WORD_OBJECT = "\ufffc";
 export const DEFAULT_WORD_BLOCKS_PER_CHUNK = 64;
 export interface WordCasReference {
   readonly sha256: string;

@@ -1,25 +1,25 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
-import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
-import { syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
-import { createWordV3Browser, wordStoreData } from "../shared/word-browser-harness.mjs";
+import { completeDocxFixture } from "../shared/docx-v3-complete-fixture.js";
+import { syntheticWordEditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
+import { createWordBrowser, wordStoreData } from "../shared/word-browser-harness.mjs";
 
-let harness: Awaited<ReturnType<typeof createWordV3Browser>>;
+let harness: Awaited<ReturnType<typeof createWordBrowser>>;
 let pages: Awaited<ReturnType<typeof wordStoreData>>, notes: typeof pages;
 beforeAll(async () => {
-  pages = await wordStoreData(await syntheticWordV3EditorStore(5));
+  pages = await wordStoreData(await syntheticWordEditorStore(5));
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "print-limits-notes", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
-  await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 1, revisions: 0, tableRows: 2 }), store, { documentId: "print-limits-notes", blocksPerChunk: 4 });
+  await importDocxToChunkedPackage(completeDocxFixture({ headings: 1, revisions: 0, tableRows: 2 }), store, { documentId: "print-limits-notes", blocksPerChunk: 4 });
   notes = await wordStoreData(store);
-  harness = await createWordV3Browser();
+  harness = await createWordBrowser();
 }, 120000);
 afterAll(async () => { await harness?.close(); });
 
 async function printWithBudget(budget: Record<string, number>, source = pages, fieldEntries = 0) {
   return harness.page.evaluate(async ({ budget, source, fieldEntries }) => {
     const w = window as unknown as Record<string, any>, host = document.getElementById("host")!;
-    const session = w.wordV3.createWordKernelSession({ actorId: "print-budget", store: await w.wordV3Store(source), clientOptions: { inlineFallback: true } });
+    const session = w.wordV3.createWordKernelSession({ actorId: "print-budget", store: await w.wordStore(source), clientOptions: { inlineFallback: true } });
     await session.open();
     if (fieldEntries) {
       await session.ensureChunksLoaded(session.getStyles().word.chunks.map((chunk: { chunkId: string }) => chunk.chunkId));
@@ -35,7 +35,7 @@ async function printWithBudget(budget: Record<string, number>, source = pages, f
     } as typeof document.createElement;
     let code: string | undefined, message: string | undefined, pageCount = 0;
     try {
-      const print = await w.wordV3.renderWordV3Print(session, { container: host, fonts: w.wordV3Fonts, ...budget });
+      const print = await w.wordV3.renderWordPrint(session, { container: host, fonts: w.wordFonts, ...budget });
       pageCount = print.pages.length; print.dispose(); print.dispose();
     } catch (error) { code = (error as { code?: string }).code; message = String((error as Error).message); }
     finally { document.createElement = original; await session.dispose(); }

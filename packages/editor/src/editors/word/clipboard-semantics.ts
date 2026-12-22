@@ -13,7 +13,7 @@ import {
   type WordNodeView,
   type WordSourceNode,
 } from "@doffi/core";
-import type { WordV3TextPart } from "./selection.js";
+import type { WordTextPart } from "./selection.js";
 
 function sourceText(source: WordSourceNode): string {
   if (source.kind === "text") return cleanWordClipboardText(source.text);
@@ -40,7 +40,7 @@ function storyRoot(session: WordKernelSession, storyId: string): string | undefi
  * Synchronous ClipboardEvents only consume projections already in memory. */
 export async function prepareWordClipboardStories(
   session: WordKernelSession,
-  parts: readonly WordV3TextPart[],
+  parts: readonly WordTextPart[],
 ): Promise<void> {
   if (!parts.length || parts.length > 500) return;
   const selected = new Map<string, Set<string>>();

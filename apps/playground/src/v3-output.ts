@@ -5,7 +5,7 @@ const MAX_MESSAGE_BYTES = 64 * 1024 * 1024;
 const base64 = (bytes: Uint8Array): string => { let text = ""; for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192)); return btoa(text); };
 function overBudget(): never { throw new DocumentError("ResourceLimitExceeded", "输出请求超过 64 MiB 字节预算。"); }
 /** Hosts may pre-open a window before awaiting draft commits. */
-export async function renderV3Output(store: ChunkPackageStore, name: string, format: "pdf" | "png", print = false, preopenedWindow?: Window | null): Promise<void> {
+export async function renderOutput(store: ChunkPackageStore, name: string, format: "pdf" | "png", print = false, preopenedWindow?: Window | null): Promise<void> {
   const popup = print ? preopenedWindow === undefined ? window.open("", "_blank") : preopenedWindow : undefined;
   if (print && !popup) throw new Error("请允许弹出打印窗口。");
   const ownerWindow = typeof window === "undefined" ? undefined : window;

@@ -1,4 +1,4 @@
-import { filterSnapshotTail, DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
+import { filterSnapshotTail, DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookStyles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
 import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookSharedData } from "@doffi/core";
 
 // A persisted 96 MiB snapshot can arrive together with a 32 MiB delta.
@@ -194,7 +194,7 @@ export async function compactChunkSnapshot(store: ChunkPackageStore, confirmedVe
     if (!Number.isSafeInteger(maximum) || maximum < 1)
         throw new DocumentError("ResourceLimitExceeded", "Snapshot merge input exceeds its byte budget.");
     const styles = await store.readStyles();
-    const ctx = manifest.kind === "workbook" ? createWorkbookCompactionContext(readWorkbookV3Styles(styles.tokens)) : undefined;
+    const ctx = manifest.kind === "workbook" ? createWorkbookCompactionContext(readWorkbookStyles(styles.tokens)) : undefined;
     const output: {
         chunkId: string;
         byteLength: number;

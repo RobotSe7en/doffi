@@ -3,7 +3,7 @@ import type { OpEnvelope, KernelValue } from "../../kernel/types.js";
 import { checkWorkbookCell } from "./types.js";
 import type { WorkbookCell, WorkbookCellValue, WorkbookCellSource } from "./types.js";
 type Tuple = readonly [offset: number, value: WorkbookCellValue, styleId: number, formula: string | null, error: boolean, source?: WorkbookCellSource];
-export interface WorkbookV3CellOperationValue { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookCell; readonly source?: WorkbookCellSource }
+export interface WorkbookCellOperationValue { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookCell; readonly source?: WorkbookCellSource }
 function checkSource(op: OpEnvelope, source: WorkbookCellSource): void {
   if (op.branchId !== "main" || op.actorKind === "agent" || source !== null &&
     (!Array.isArray(source) || source.length !== 3 || !Number.isSafeInteger(source[0]) || source[0] < 0 ||
@@ -12,10 +12,10 @@ function checkSource(op: OpEnvelope, source: WorkbookCellSource): void {
 }
 /** The packed form removes repeated envelopes, never the per-coordinate LWW
  * clock or full-batch safety budgets. Each tuple stays inside one 256×32 tile. */
-export function unpackWorkbookCellOperation(op: OpEnvelope): readonly WorkbookV3CellOperationValue[] {
+export function unpackWorkbookCellOperation(op: OpEnvelope): readonly WorkbookCellOperationValue[] {
   if (op.payload.kind !== "map-set") return [];
   if (op.payload.key === "cell") {
-    const value = op.payload.value as unknown as WorkbookV3CellOperationValue;
+    const value = op.payload.value as unknown as WorkbookCellOperationValue;
     if (!value || Object.keys(value).sort().join() !== "cell,column,row,sheetId" + (value.source === undefined ? "" : ",source"))
       throw new Error("Invalid cell operation.");
     if (value.source !== undefined) checkSource(op, value.source);
@@ -39,11 +39,11 @@ export function packWorkbookCellOperations(ops: readonly OpEnvelope[]): { readon
   for (const group of groups.values()) {
     if (group.length < 64) { others.push(...group); continue; }
     const last = group[group.length - 1]!, cells = group.map((op): Tuple => {
-      const value = (op.payload as Extract<OpEnvelope["payload"], { kind: "map-set" }>).value as unknown as WorkbookV3CellOperationValue;
+      const value = (op.payload as Extract<OpEnvelope["payload"], { kind: "map-set" }>).value as unknown as WorkbookCellOperationValue;
       const tuple = [value.row % 256 + value.column % 32 * 256, value.cell.value, value.cell.styleId ?? 0,
         value.cell.formula ?? null, value.cell.error ?? false] as const;
       return value.source === undefined ? tuple : [...tuple, value.source];
-    }), first = (group[0]!.payload as Extract<OpEnvelope["payload"], { kind: "map-set" }>).value as unknown as WorkbookV3CellOperationValue;
+    }), first = (group[0]!.payload as Extract<OpEnvelope["payload"], { kind: "map-set" }>).value as unknown as WorkbookCellOperationValue;
     const packed: OpEnvelope = { ...last, payload: { kind: "map-set", nodeId: "workbook-cells", key: "cells", value: { sheetId: first.sheetId, cells } as unknown as KernelValue } };
     for (const op of group) replacement.set(op, packed); others.push(packed);
   }

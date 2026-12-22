@@ -18,13 +18,13 @@ import type { WordWebFont } from "@doffi/render";
 import { OfficeDialog } from "../OfficeDialog.js";
 import { createWorkbenchId } from "../contracts.js";
 import { WorkbookFormatDialog } from "./WorkbookFormatDialog.js";
-import { readWorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
-import type { WorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
+import { readWorkbookSelectionFormat } from "../../editors/workbook/format-state.js";
+import type { WorkbookSelectionFormat } from "../../editors/workbook/format-state.js";
 export interface WorkbookStyleDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly session: WorkbookKernelSession;
-  readonly state?: WorkbookV3SelectionFormat;
+  readonly state?: WorkbookSelectionFormat;
   readonly existingName?: string;
   readonly fonts?: readonly WordWebFont[];
   readonly missingFonts?: readonly string[];
@@ -67,7 +67,7 @@ function StyleDraft(props: WorkbookStyleDialogProps): ReactElement {
             resolver.classStyle("xlsx-theme"),
           )
         : (props.state?.properties ?? {}),
-      base = readWorkbookV3SelectionFormat(
+      base = readWorkbookSelectionFormat(
         [
           {
             styleId: 0,
@@ -137,7 +137,7 @@ function StyleDraft(props: WorkbookStyleDialogProps): ReactElement {
     initial = useRef<Record<string, string>>({ ...fields, 加粗: String(bold) }),
     draft = useRef<Record<string, string>>({}),
     draftNumber = useRef<string | undefined>(undefined),
-    [inner, setInner] = useState<WorkbookV3SelectionFormat | null>(null);
+    [inner, setInner] = useState<WorkbookSelectionFormat | null>(null);
   const seeded = useRef(false);
   if (!seeded.current) {
     seeded.current = true;
@@ -193,14 +193,14 @@ function StyleDraft(props: WorkbookStyleDialogProps): ReactElement {
       properties["font-weight"] = bold ? "bold" : "normal";
     return properties;
   }
-  const readDraft = (): WorkbookV3SelectionFormat => {
+  const readDraft = (): WorkbookSelectionFormat => {
     const css = new SourceStyleResolver(
       [
         `.style-draft{${workbookCssDeclarations({ ...base.properties, ...draft.current })}}`,
       ],
       DEFAULT_DOCUMENT_READ_LIMITS,
     ).classStyle("style-draft");
-    return readWorkbookV3SelectionFormat(
+    return readWorkbookSelectionFormat(
       [{ styleId: 0, value: base.sampleValue ?? 1234.567, style: css }],
       {
         ...shared,

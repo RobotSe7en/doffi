@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {it,expect} from "vitest";
-import {createWorkbookKernelSession,InMemoryWorkbookChunkStore,workbookV3SheetMetadata,workbookRuleVersion} from "@doffi/core";
+import {createWorkbookKernelSession,InMemoryWorkbookChunkStore,workbookSheetMetadata,workbookRuleVersion} from "@doffi/core";
 import type {WorkbookDataValidation} from "@doffi/core";
 import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "@doffi/office";
 
@@ -15,7 +15,7 @@ async function open(input?:Uint8Array) {
     await s.open();
     const sheet=()=>s.getStyles().workbook.sheets[0]!;
     const id=sheet().sheetId;
-    return {s,id,sheet,meta:()=>workbookV3SheetMetadata(sheet()),save:async()=>{
+    return {s,id,sheet,meta:()=>workbookSheetMetadata(sheet()),save:async()=>{
         await s.flush();
         return (await exportChunkedPackageToXlsx(store)).bytes;
     }};

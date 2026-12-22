@@ -1,9 +1,9 @@
 import { DocumentError } from "@doffi/core";
 import type { WordKernelSession } from "@doffi/core";
-import { renderLimits, renderWordV3Print } from "@doffi/render";
-import type { WordV3PrintDocument, WordV3PrintOptions } from "@doffi/render";
-export interface WordV3SessionPrintOptions extends Omit<
-  WordV3PrintOptions,
+import { renderLimits, renderWordPrint } from "@doffi/render";
+import type { WordPrintDocument, WordPrintOptions } from "@doffi/render";
+export interface WordSessionPrintOptions extends Omit<
+  WordPrintOptions,
   "container"
 > {
   readonly mode?: "system" | "preview";
@@ -11,9 +11,9 @@ export interface WordV3SessionPrintOptions extends Omit<
   readonly prepare?: () => Promise<void>;
 }
 /** Print into the destination document so its live shadow trees reach print. */
-export async function printWordV3Session(
+export async function printWordSession(
   session: WordKernelSession,
-  options: WordV3SessionPrintOptions = {},
+  options: WordSessionPrintOptions = {},
 ): Promise<void> {
   const explicitBudgets: {
     maxPages?: number;
@@ -35,7 +35,7 @@ export async function printWordV3Session(
     throw new DocumentError("InvalidOperation", "Word 打印需要浏览器文档。");
   let iframe: HTMLIFrameElement | undefined,
     popup: Window | null = null,
-    printed: WordV3PrintDocument | undefined,
+    printed: WordPrintDocument | undefined,
     timer: number | undefined,
     destination: Document,
     target: Window,
@@ -80,7 +80,7 @@ export async function printWordV3Session(
       cleanup();
       return;
     }
-    printed = await renderWordV3Print(session, {
+    printed = await renderWordPrint(session, {
       ...budgets,
       document: destination,
       container: destination.body,

@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {expect,it} from "vitest";
-import {createWorkbookKernelSession,InMemoryWorkbookChunkStore,workbookV3SheetMetadata,defaultWorkbookPrint} from "@doffi/core";
+import {createWorkbookKernelSession,InMemoryWorkbookChunkStore,workbookSheetMetadata,defaultWorkbookPrint} from "@doffi/core";
 import {importXlsxToChunkedPackage,exportChunkedPackageToXlsx} from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 import {unzipSync,strFromU8} from "fflate";
 async function open(bytes:Uint8Array) {
@@ -9,7 +9,7 @@ async function open(bytes:Uint8Array) {
     const session=createWorkbookKernelSession({store,actorId:"print",clientOptions:{inlineFallback:true}});
     await session.open();
     const sheet=()=>session.getStyles().workbook.sheets[0]!;
-    const settings=()=>workbookV3SheetMetadata(sheet()).print!;
+    const settings=()=>workbookSheetMetadata(sheet()).print!;
     const save=async()=>{await session.flush();return (await exportChunkedPackageToXlsx(store)).bytes;};
     return {session,sheet,settings,save};
 }

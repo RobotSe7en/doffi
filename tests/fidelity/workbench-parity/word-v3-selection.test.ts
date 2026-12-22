@@ -1,8 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
 import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
-import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
-import { WordV3Commands } from "../../../packages/editor/src/editors/word/commands.js";
+import { WordSelection } from "../../../packages/editor/src/editors/word/selection.js";
+import { WordCommands } from "../../../packages/editor/src/editors/word/commands.js";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 async function setup(count = 501) {
   const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "selection" }));
@@ -13,7 +13,7 @@ async function setup(count = 501) {
   const session = createWordKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } }); await session.open(); return { session, store };
 }
 it("selects 501 cold logical blocks and copies precise UTF-16 without any DOM or SHA", async () => {
-  const { session, store } = await setup(), reads = vi.spyOn(store, "readChunk"), sha = vi.spyOn(digest, "assetDigest"), selection = new WordV3Selection(session);
+  const { session, store } = await setup(), reads = vi.spyOn(store, "readChunk"), sha = vi.spyOn(digest, "assetDigest"), selection = new WordSelection(session);
   await selection.selectAll(); expect(reads).toHaveBeenCalledTimes(1);
   expect(selection.clipboardText()).toBeUndefined();
   expect(await selection.text()).toBe(Array.from({ length: 501 }, (_, i) => `中文𠀀-${i}`).join("\n"));
@@ -21,20 +21,20 @@ it("selects 501 cold logical blocks and copies precise UTF-16 without any DOM or
   sha.mockRestore(); await session.dispose();
 });
 it("keeps permanent selection endpoints while human inserts before them", async () => {
-  const { session } = await setup(2), selection = new WordV3Selection(session);
+  const { session } = await setup(2), selection = new WordSelection(session);
   selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 2 }, { chunkId: "s0.c0", nodeId: "p0", offset: 4 });
   await session.insertText("p0", 0, "前"); expect(selection.range?.anchor.offset).toBe(3); expect(selection.range?.focus.offset).toBe(5); expect(await selection.text()).toBe("𠀀");
   await session.dispose();
 });
 it("deletes across cold blocks and paragraph boundaries in one compensating undo step", async () => {
-  const { session } = await setup(3), selection = new WordV3Selection(session); await session.ensureChunksLoaded(["s0.c2"]);
+  const { session } = await setup(3), selection = new WordSelection(session); await session.ensureChunksLoaded(["s0.c2"]);
   selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 2 }, { chunkId: "s0.c2", nodeId: "p2", offset: 4 });
   const before = await selection.text(); await selection.delete(); expect((await session.readParagraph("p0")).text).toBe("中文-2");
   expect(await session.undo()).toBe(true); expect((await session.readParagraph("p0")).text).toBe("中文𠀀-0"); expect(session.getChunk("s0.c2")!.nodes.get("p2")!.text).toBe("中文𠀀-2");
   expect(before).toBe("𠀀-0\n中文𠀀-1\n中文𠀀"); await session.dispose();
 });
 it("routes typography, table, revision and permanent annotation commands through the session", async () => {
-  const { session } = await setup(2), selection = new WordV3Selection(session), commands = new WordV3Commands(session, selection, work => work());
+  const { session } = await setup(2), selection = new WordSelection(session), commands = new WordCommands(session, selection, work => work());
   selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: 2 });
   await commands.format({ bold: true, eastAsia: '"宋体"', ascii: '"Arial"', hAnsi: '"Arial"', cs: '"Noto Sans"' });
   expect(session.getChunk("s0.c0")!.nodes.get("p0")!.runs!.some(r => r.marks.bold)).toBe(true);
@@ -45,16 +45,16 @@ it("routes typography, table, revision and permanent annotation commands through
 });
 
 it("moves a permanent endpoint out of an undone split paragraph", async () => {
-  const { session } = await setup(2), selection = new WordV3Selection(session), id = await session.splitParagraph("p0", 2);
+  const { session } = await setup(2), selection = new WordSelection(session), id = await session.splitParagraph("p0", 2);
   selection.set({ chunkId: "s0.c0", nodeId: id, offset: 1 });
   await session.undo(); expect(selection.range?.focus).toMatchObject({ nodeId: "p0", offset: 3 });
   await session.redo(); expect(selection.range?.focus.nodeId).toBe(id); await session.dispose();
 });
 
 it("keeps interleaved header/footer stories out of body copy, replacement, deletion and undo", async () => {
-  const { wordV3StoryStore } = await import("../shared/fixtures/word-v3-stories.js"), store = await wordV3StoryStore();
+  const { wordStoryStore } = await import("../shared/fixtures/word-v3-stories.js"), store = await wordStoryStore();
   const session = createWordKernelSession({ actorId: "human", store, clientOptions: { inlineFallback: true } }); await session.open();
-  const selection = new WordV3Selection(session), reads = vi.spyOn(store, "readChunk");
+  const selection = new WordSelection(session), reads = vi.spyOn(store, "readChunk");
   try {
     await selection.selectAll();
     expect(selection.clipboardText()).toBe("第一节𠀀\n第二节");
@@ -74,7 +74,7 @@ it("keeps interleaved header/footer stories out of body copy, replacement, delet
 });
 
 it("warms only up to four body chunks and stops an obsolete prefetch between reads", async () => {
-  const { session } = await setup(10), selection = new WordV3Selection(session), ensure = vi.spyOn(session, "ensureChunksLoaded");
+  const { session } = await setup(10), selection = new WordSelection(session), ensure = vi.spyOn(session, "ensureChunksLoaded");
   try {
     await selection.selectAll(); ensure.mockClear();
     await selection.prepareClipboard(4, () => false); expect(ensure).not.toHaveBeenCalled();
@@ -90,7 +90,7 @@ it("warms only up to four body chunks and stops an obsolete prefetch between rea
 });
 
 it("refreshes paragraph order after structural edits replace a chunk view", async () => {
-  const { session } = await setup(1), selection = new WordV3Selection(session), first = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
+  const { session } = await setup(1), selection = new WordSelection(session), first = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
   try {
     expect(selection.compare(first, { ...first, offset: 1 })).toBeLessThan(0);
     const id = await session.splitParagraph("p0", 2), second = { ...first, nodeId: id };
@@ -101,7 +101,7 @@ it("refreshes paragraph order after structural edits replace a chunk view", asyn
 });
 
 it("protects just the unmounted anchor and focus through batched projection eviction", async () => {
-  const { session } = await setup(100), selection = new WordV3Selection(session);
+  const { session } = await setup(100), selection = new WordSelection(session);
   const ids = Array.from({ length: 99 }, (_, i) => "s0.c" + (i + 1));
   await session.ensureChunksLoaded(ids);
   const pinned = new Set(["s0.c10"]), collect = vi.fn(() => new Set(pinned));
@@ -123,7 +123,7 @@ it("protects just the unmounted anchor and focus through batched projection evic
 });
 
 it("restores the worker before committing to a caret claimed during a release", async () => {
-  const { session } = await setup(3), selection = new WordV3Selection(session);
+  const { session } = await setup(3), selection = new WordSelection(session);
   try {
     await session.ensureChunksLoaded(["s0.c1", "s0.c2"]);
     const release = session.client.releaseChunk.bind(session.client);

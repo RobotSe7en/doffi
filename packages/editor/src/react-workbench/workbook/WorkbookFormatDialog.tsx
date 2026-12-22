@@ -8,7 +8,7 @@ import {
 } from "@doffi/core";
 import type { WorkbookCellValue, WorkbookSharedData } from "@doffi/core";
 import type { WordWebFont } from "@doffi/render";
-import type { WorkbookV3SelectionFormat } from "../../editors/workbook/format-state.js";
+import type { WorkbookSelectionFormat } from "../../editors/workbook/format-state.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 import { OfficeComboBox } from "../OfficeComboBox.js";
 import { createWorkbenchId } from "../contracts.js";
@@ -31,7 +31,7 @@ export const workbookNumberCategories: readonly (readonly [string, string])[] =
 export interface WorkbookFormatDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
-  readonly state: WorkbookV3SelectionFormat;
+  readonly state: WorkbookSelectionFormat;
   readonly shared: WorkbookSharedData;
   readonly sample?: WorkbookCellValue;
   readonly fonts?: readonly WordWebFont[];

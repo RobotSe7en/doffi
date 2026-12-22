@@ -3,7 +3,7 @@ import type { Annotation } from "../../contracts/annotations.js";
 import type { WorkbookComment, WorkbookMetadata } from "../../contracts/workbook.js";
 import type { WorkbookSharedData } from "./types.js";
 import { workbookCommentThreads } from "./comments.js";
-import type { WorkbookV3CommentThread } from "./comments.js";
+import type { WorkbookCommentThread } from "./comments.js";
 
 /** Reconcile edited V3 threads at the read-only print/preview boundary. Native
  * shapes and untouched rich bodies keep their original markup and identities. */
@@ -26,7 +26,7 @@ export function projectCommentStories(
   const byPerson = new Map(authors.map(a => [a.nativeId, a.authorId]));
   const byName = new Map(authors.filter(a => a.format === "classic").map(a => [a.name, a.authorId]));
   const fragments: string[] = [];
-  type Message = WorkbookV3CommentThread["root"];
+  type Message = WorkbookCommentThread["root"];
   function author(m: Message, format: WorkbookComment["format"]) {
     const known = format === "classic" ? byName.get(m.author) : m.personId && byPerson.get(m.personId);
     if (known) return known;

@@ -9,7 +9,7 @@ import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../..
 import { bandTable, body, crossSectionRangesFixture, mutateDocx } from "../shared/regression-fixtures.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 import { rowExceptionFixture } from "../shared/row-exception-fixture.js";
-import { nativeThreadDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { nativeThreadDocxFixture } from "../shared/docx-v3-complete-fixture.js";
 import { wordProducerDrawingFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { rowGapFixture } from "../shared/row-gap-fixture.js";
 
@@ -185,7 +185,7 @@ it("keeps overlapping root comments on shared text until both have closed", asyn
 });
 
 it("retains a thread beside a single comment without pinning a reply-only block", async () => {
-  const files = unzipSync(nativeThreadDocxV3Fixture());
+  const files = unzipSync(nativeThreadDocxFixture());
   files["word/comments.xml"] = strToU8(strFromU8(files["word/comments.xml"]!).replace(
     "</w:comments>", `<w:comment w:id="2">${p("single")}</w:comment></w:comments>`));
   files["word/document.xml"] = strToU8(body(strFromU8(files["word/document.xml"]!),

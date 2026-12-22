@@ -2,8 +2,8 @@ import { wordNodeChunk } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { WordAnnotationView, WordKernelSession, WordNodeView, WordSourceNode } from "@doffi/core";
 import type { VirtualizedWordCanvas } from "@doffi/render";
-import { wordV3DomBoundary } from "./selection.js";
-import type { WordV3Selection } from "./selection.js";
+import { wordDomBoundary } from "./selection.js";
+import type { WordSelection } from "./selection.js";
 
 type Region=NonNullable<WordAnnotationView["region"]>;
 type PageRegion={pageIndex:number;x:number;y:number;width:number;height:number};
@@ -12,7 +12,7 @@ type ThreadAnnotation = WordAnnotationView & { readonly replyTo?: string };
 interface Marker { readonly annotation: ThreadAnnotation; readonly button: HTMLButtonElement }
 /** Viewport-only highlights and one reusable thread composer. Permanent ItemIds
  * stay in the session; scrolling never reconstructs the thread or its buffer. */
-export class WordV3Annotations {
+export class WordAnnotations {
   readonly element: HTMLElement;
   readonly highlights: HTMLCanvasElement;
   private readonly markers: HTMLElement;
@@ -32,7 +32,7 @@ export class WordV3Annotations {
   private generation = 0;
   private readonly bodyChunks = new Map<string, string>();
   private hadHighlights = false;
-  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordV3Selection,
+  constructor(readonly session: WordKernelSession, readonly canvas: VirtualizedWordCanvas, readonly selection: WordSelection,
     private readonly run: <T>(work: () => Promise<T>) => Promise<T>, private readonly editable: () => boolean, private readonly error: (error: unknown) => void, private readonly showNewAnnotationButton: boolean = true) {
     const document = canvas.element.ownerDocument;
     this.element = document.createElement("div"); this.element.dataset.wordV3Annotations = "";
@@ -234,7 +234,7 @@ export class WordV3Annotations {
     for (const { annotation, button } of this.markerEntries) {
       let first: DOMRect | undefined;
       for (const part of annotation.ranges ?? (annotation.range ? [annotation.range] : [])) {
-        const start = wordV3DomBoundary(this.canvas.stage, { chunkId: annotation.chunkId, nodeId: part.nodeId, offset: part.from }), end = wordV3DomBoundary(this.canvas.stage, { chunkId: annotation.chunkId, nodeId: part.nodeId, offset: part.to });
+        const start = wordDomBoundary(this.canvas.stage, { chunkId: annotation.chunkId, nodeId: part.nodeId, offset: part.from }), end = wordDomBoundary(this.canvas.stage, { chunkId: annotation.chunkId, nodeId: part.nodeId, offset: part.to });
         if (!start || !end) continue;
         const range = element.ownerDocument.createRange(); range.setStart(start.node, start.offset); range.setEnd(end.node, end.offset);
         context.fillStyle = annotation.status === "resolved" ? "rgba(170,180,190,.12)" : "rgba(255,205,30,.24)";

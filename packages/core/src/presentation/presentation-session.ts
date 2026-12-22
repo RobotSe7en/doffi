@@ -34,7 +34,7 @@ import { presentationPositionBetween, validatePresentationSharedData } from "./s
 import { presentationStore, readPresentationBase, setPresentationStyles } from "./storage.js";
 import { projectSlideChunk, SlideTextIndex, slideMarkStyle, slideMarksStyle } from "./slide-projection.js";
 import { PRESENTATION_TEXT_START, PRESENTATION_TEXT_END, presentationItem, presentationValue } from "./types.js";
-import type { PresentationCasReference, PresentationV3ObjectInput, PresentationPackageStore, PresentationStyles, SlideAnnotation, SlideChunkDescriptor, SlideChunkView, SlideNodeView } from "./types.js";
+import type { PresentationCasReference, PresentationObjectInput, PresentationPackageStore, PresentationStyles, SlideAnnotation, SlideChunkDescriptor, SlideChunkView, SlideNodeView } from "./types.js";
 export interface PresentationKernelSessionOptions extends KernelActorOptions {
     readonly store: PresentationPackageStore;
     readonly client?: KernelClient;
@@ -709,7 +709,7 @@ export class PresentationKernelSession {
     rotateObject(target: PresentationNodeTarget, rotation: number, options?: KernelOpOptions): Promise<void> { return this.setObjectProperties(target, { rotation }, options); }
     deleteObject(target: PresentationNodeTarget, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "deleteObject", target }], options); }
     private createText(tx: SlideTransaction, chunkId: string, parentId: string, text: string): string { validText(text); const id = this.id("text"), content = PRESENTATION_TEXT_START + text + PRESENTATION_TEXT_END; tx.create(chunkId, id, parentId, presentationPositionBetween(), "#text"); const op = tx.insert(chunkId, this.loadedChunk(chunkId).index.length, content); tx.set(chunkId, id, "textStart", presentationValue(op.opId)); tx.set(chunkId, id, "textEnd", presentationValue(presentationItem(op.opId, content.length - 1))); return id; }
-    private insert(tx: SlideTransaction, chunkId: string, input: PresentationV3ObjectInput, parentId?: string): string {
+    private insert(tx: SlideTransaction, chunkId: string, input: PresentationObjectInput, parentId?: string): string {
         const view = this.loadedChunk(chunkId).view, id = input.object.nodeId || this.id("object"), parent = parentId ?? view.descriptor.rootNodeId;
         if (view.nodes.has(id))
             fail("An object identity already exists.");
@@ -751,8 +751,8 @@ export class PresentationKernelSession {
         }
         return id;
     }
-    insertObject(chunkId: string, input: PresentationV3ObjectInput, options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { await this.ensure(chunkId); return this.insert(tx, chunkId, input); }, options); }
-    insertTextBox(chunkId: string, text: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { return this.insertObject(chunkId, { object: { kind: "text", nodeId: this.id("textbox") }, text, geometry }, options); }
+    insertObject(chunkId: string, input: PresentationObjectInput, options?: KernelOpOptions): Promise<string> { return this.edit(async (tx) => { await this.ensure(chunkId); return this.insert(tx, chunkId, input); }, options); }
+    insertTextBox(chunkId: string, text: string, geometry: NonNullable<PresentationObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { return this.insertObject(chunkId, { object: { kind: "text", nodeId: this.id("textbox") }, text, geometry }, options); }
     reorderObject(target: PresentationNodeTarget, beforeNodeId?: string, options?: KernelOpOptions): Promise<void> { return this.applyAtomicEdits([{ kind: "reorderObject", target, ...(beforeNodeId ? { beforeNodeId } : {}) }], options); }
     private async writeObjectOrder(tx: SlideTransaction, target: PresentationNodeTarget, beforeNodeId?: string): Promise<void> {
         const node = await this.target(target), nodes = new Map(this.loadedChunk(target.chunkId).projection.nodes.map(value => [value.nodeId, { ...value }]));
@@ -870,7 +870,7 @@ export class PresentationKernelSession {
             offset += run.text.length;
         }
     }
-    insertRichTextBox(chunkId: string, runs: readonly PresentationTextRun[], geometry: NonNullable<PresentationV3ObjectInput["geometry"]>): Promise<string> {
+    insertRichTextBox(chunkId: string, runs: readonly PresentationTextRun[], geometry: NonNullable<PresentationObjectInput["geometry"]>): Promise<string> {
         return this.edit(async tx => {
             if (!Array.isArray(runs) || !runs.length || runs.length > 4096) fail("Invalid clipboard content.");
             let length = 0;
@@ -1247,7 +1247,7 @@ export class PresentationKernelSession {
         this.createText(tx, chunkId, paragraph, text);
         return cell;
     }
-    insertTable(chunkId: string, rows: number, columns: number, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
+    insertTable(chunkId: string, rows: number, columns: number, geometry: NonNullable<PresentationObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
         return this.edit(async (tx) => {
             await this.ensure(chunkId);
             if (![rows, columns].every(n => Number.isSafeInteger(n) && n > 0) || rows * columns > 10000)
@@ -1408,7 +1408,7 @@ export class PresentationKernelSession {
         this.createText(tx, target.chunkId, cell.nodeId, text); }, options); }
     private *walk(node: SlideNodeView): Generator<SlideNodeView> { yield node; for (const child of node.children)
         yield* this.walk(child); }
-    insertChart(chunkId: string, kind: "column" | "line" | "pie", data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
+    insertChart(chunkId: string, kind: "column" | "line" | "pie", data: Omit<PresentationMetadata["dataSets"][number], "dataSetId">, geometry: NonNullable<PresentationObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
         return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (!data.series.length || data.series.some(series => series.values.length !== data.categories.length || series.values.some(value => value !== null && (!Number.isFinite(value) || kind === "pie" && value < 0))) || kind === "pie" && data.series.length !== 1)
             fail("Invalid chart constants."); const chartId = this.id("chart"), dataSetId = this.id("chart-data"), nodeId = this.insert(tx, chunkId, { object: { kind: "chart", nodeId: this.id("chart-object"), chartId }, geometry }); tx.set(chunkId, view.descriptor.rootNodeId, "record:charts", presentationValue([...(view.records.charts ?? []) as unknown as PresentationMetadata["charts"], { chartId, nodeId, dataSetId, kind, legend: "right", showLabels: false }])); tx.set(chunkId, view.descriptor.rootNodeId, "record:dataSets", presentationValue([...(view.projection.properties[view.descriptor.rootNodeId]?.["record:dataSets"] ?? []) as unknown as PresentationMetadata["dataSets"], { ...data, dataSetId }])); return chartId; }, options);
     }
@@ -1599,7 +1599,7 @@ export class PresentationKernelSession {
         }, options);
     }
     removeAnnotation(chunkId: string, annotationId: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); tx.set(chunkId, view.descriptor.rootNodeId, `annotation:${annotationId}`, null); }, options); }
-    async insertMedia(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
+    async insertMedia(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> {
         validatePresentationMedia(bytes, mimeType);
         for (const [name, value] of Object.entries(geometry))
             if (typeof value === "number" && (!Number.isFinite(value) || ["width", "height"].includes(name) && value <= 0))
@@ -1626,7 +1626,7 @@ export class PresentationKernelSession {
             return id;
         }, options);
     }
-    insertImage(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationV3ObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { if (!mimeType.startsWith("image/"))
+    insertImage(chunkId: string, bytes: Uint8Array, mimeType: string, geometry: NonNullable<PresentationObjectInput["geometry"]>, options?: KernelOpOptions): Promise<string> { if (!mimeType.startsWith("image/"))
         return Promise.reject(new DocumentError("UnsupportedFeature", "An image MIME type is required.")); return this.insertMedia(chunkId, bytes, mimeType, geometry, options); }
     /** Update a picture in place so that grouping, crop, layering, geometry,
      * selection and annotations keep the owning object identity. */

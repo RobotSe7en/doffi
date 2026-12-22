@@ -25,12 +25,12 @@ it.each([false, true])("keeps centered table borders and empty grid slots when o
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>;
-      const session = w.wordV3.createWordKernelSession({actorId:"grid",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      const session = w.wordV3.createWordKernelSession({actorId:"grid",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
       await session.open();
       const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {session, mode:"readonly", canvas:{background:false}});
       await editor.ready;
       await editor.canvas.measureAll();
-      const print = await w.wordV3.renderWordV3Print(session);
+      const print = await w.wordV3.renderWordPrint(session);
       const check = (page: HTMLElement) => {
         const cells = [...page.querySelectorAll("tr:first-child > td")];
         const first = cells[0]!, bounds = first.getBoundingClientRect();

@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository, reactWorkbenchTestHelpers } from "../shared/workbench-v3-harness.js";
 
 const entry = `
 ${reactWorkbenchTestHelpers}
 window.setReactControlValue = setReactControlValue; window.flushReact=flushSync;
 
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
-import { projectWorkbookV3Preview } from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")};
+import { projectWorkbookPreview } from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")};
 import { WorkbookWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
 function mountWorkbookWorkbench(container, session, options = {}) { const adapter = mountReactWorkbench(container, WorkbookWorkbench, { ...options, session }); const handle = adapter.handle; return new Proxy(handle, { get(target, key) { if (key === "update") return next => adapter.update(next); if (key === "refreshReact") return () => adapter.update({}); if (key === "dispose") return () => adapter.dispose(); if (key === "setTab") return id => flushSync(() => target.setTab(id)); if (key === "setAgentRuns") return ids => flushSync(() => target.setAgentRuns(ids)); const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; } }); }
 window.workbookSDK = { core, mountWorkbookWorkbench };
@@ -26,7 +26,7 @@ window.createBook = async (options = {}) => {
 };`;
 
 it("mounts isolated accessible chrome outside the two-canvas editor and updates modes without remounting", async () => {
-  const h = await createWorkbenchV3Browser({ entry, hostname: "doffi.lan" });
+  const h = await createWorkbenchBrowser({ entry, hostname: "doffi.lan" });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb, session, host } = await w.createBook({ title: "第一工作簿" }), second = await w.createBook({ title: "第二工作簿" });
@@ -46,7 +46,7 @@ it("mounts isolated accessible chrome outside the two-canvas editor and updates 
 });
 
 it("serializes delayed commits and native paste, keeps formula provenance and gates floating/IME editing", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook(), { session } = book; await book.wb.dispose();
@@ -69,7 +69,7 @@ it("serializes delayed commits and native paste, keeps formula provenance and ga
 });
 
 it("restores diagnostics per sheet and source and hosts real suggestion review outside the grid", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook({ diagnosticsSource: true }), { session } = book; await book.wb.dispose();
@@ -94,7 +94,7 @@ it("restores diagnostics per sheet and source and hosts real suggestion review o
 });
 
 it("applies row/column and rename dialogs in one undo, cancels without history and fits a narrow viewport", async () => {
-  const h = await createWorkbenchV3Browser({ entry, viewport: { width: 390, height: 844 } });
+  const h = await createWorkbenchBrowser({ entry, viewport: { width: 390, height: 844 } });
   try {
     await h.page.evaluate(async () => { const w = window as unknown as Record<string, any>; w.book = await w.createBook(); });
     await h.page.getByRole("button", {name:"格式",exact:true}).click();
@@ -114,7 +114,7 @@ it("applies row/column and rename dialogs in one undo, cancels without history a
 });
 
 it("opens bounded loaded-tile find from Ctrl+F and commits drafts before host export and synchronous print handoff", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book; let exported: unknown, printed: unknown, synchronousPrint = false;
@@ -136,7 +136,7 @@ it("opens bounded loaded-tile find from Ctrl+F and commits drafts before host ex
 });
 
 it("keeps review selection on chrome updates and allows an export callback to flush its prepared input", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, book = await w.createBook(), { wb, session } = book;
@@ -150,7 +150,7 @@ it("keeps review selection on chrome updates and allows an export callback to fl
 });
 
 it("refreshes the active endpoint for reversed selections and prefers current system clipboard text", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb, session } = await w.createBook(), e = wb.editor;
@@ -166,7 +166,7 @@ it("refreshes the active endpoint for reversed selections and prefers current sy
 });
 
 it("restores the compact V1 ribbon without clipping either Cells row or adding cell DOM", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const w = window as any, {wb,session} = await w.createBook();
@@ -181,7 +181,7 @@ it("restores the compact V1 ribbon without clipping either Cells row or adding c
 });
 
 it("disposes a pending hosted-font format without mutating the host-owned session", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as any; const gate = new Promise<void>(yes => { w.releaseFont = yes; });
@@ -199,7 +199,7 @@ it("disposes a pending hosted-font format without mutating the host-owned sessio
 });
 
 it("keeps text menus readable and uses distinct row, column and number-format artwork", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const m = await (window as any).createBook(),
@@ -267,7 +267,7 @@ it("keeps text menus readable and uses distinct row, column and number-format ar
 });
 
 it("checks host grants for cell groups, structural objects and task reversal at the Workbook review bar",async()=>{
-  const h=await createWorkbenchV3Browser({entry});
+  const h=await createWorkbenchBrowser({entry});
   try{
     const result=await h.page.evaluate(async()=>{
       const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
@@ -297,7 +297,7 @@ it("checks host grants for cell groups, structural objects and task reversal at 
   }finally{await h.close();}
 });
 it("scopes table and validation suggestions by their affected ranges and rechecks individual grants",async()=>{
-  const h=await createWorkbenchV3Browser({entry});
+  const h=await createWorkbenchBrowser({entry});
   try {
     const result=await h.page.evaluate(async()=>{
       const w=window as unknown as Record<string,any>, reviewed:string[][]=[];
@@ -337,7 +337,7 @@ it("scopes table and validation suggestions by their affected ranges and recheck
   } finally {await h.close();}
 });
 it("finds and replaces matches on two sheets through the worker with a single undo", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const result = await h.page.evaluate(async () => {
       const win = window as unknown as Record<string, any>, { wb, session } = await win.createBook();
@@ -379,7 +379,7 @@ it("finds and replaces matches on two sheets through the worker with a single un
 });
 
 it("submits two sort keys and a displayed-value filter using the Data ribbon without changing the header", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
@@ -419,7 +419,7 @@ it("submits two sort keys and a displayed-value filter using the Data ribbon wit
 });
 
 it("creates and uses a name, inserts a function and sums from the formula commands", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
@@ -453,7 +453,7 @@ it("creates and uses a name, inserts a function and sums from the formula comman
 });
 
 it("round-trips safe HTML, skips blanks, and clears selected categories through a Worker in one undo", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     const initial = await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb, session } = w.book = await w.createBook();
@@ -505,7 +505,7 @@ it("round-trips safe HTML, skips blanks, and clears selected categories through 
 });
 
 it("edits hyperlinks and delegates navigation to the latest host grant", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
@@ -532,7 +532,7 @@ it("edits hyperlinks and delegates navigation to the latest host grant", async (
 });
 
 it("creates a calculated table from the ribbon and edits the style with one undo", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
@@ -573,7 +573,7 @@ it("creates a calculated table from the ribbon and edits the style with one undo
 });
 
 it("edits validation and conditional rules in the workbench and guards real formula-bar input", async () => {
-  const h = await createWorkbenchV3Browser({ entry });
+  const h = await createWorkbenchBrowser({ entry });
   try {
     await h.page.evaluate(async () => {
       const w = window as unknown as Record<string, any>, { wb } = w.book = await w.createBook();
@@ -639,13 +639,13 @@ window.openObjectWorkbook = async (bytes, freeze) => {
  document.getElementById("host").append(host);
  const wb=mountWorkbookWorkbench(host,session,{mode:"edit"});await wb.ready;await wb.settled();
  const editor=wb.editor;editor.surface.setZoom(freeze?1.5:1);await wb.settled();
- const snapshot=()=>projectWorkbookV3Preview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
+ const snapshot=()=>projectWorkbookPreview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
  window.nativeBook={session,wb,editor,sheet,snapshot};
  return snapshot().metadata.workbook.objects[0].nodeId;
 };`;
 
 it("moves a native picture across four frozen fragments at 150% and keeps the active input aligned", async () => {
-  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  const h = await createWorkbenchBrowser({ entry: objectsEntry });
   try {
     const images = [...readFileSync(new URL("../../../examples/xlsx/08-images-shapes.xlsx", import.meta.url))];
     const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, true), images);
@@ -709,7 +709,7 @@ it("moves a native picture across four frozen fragments at 150% and keeps the ac
 });
 
 it("edits a native chart through its actual drawing frame and updates the Worker source", async () => {
-  const h = await createWorkbenchV3Browser({ entry: objectsEntry });
+  const h = await createWorkbenchBrowser({ entry: objectsEntry });
   try {
     const charts = [...readFileSync(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))];
     const nodeId = await h.page.evaluate(bytes => (window as any).openObjectWorkbook(bytes, false), charts);

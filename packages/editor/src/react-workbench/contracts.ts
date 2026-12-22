@@ -120,51 +120,51 @@ import type {
   PresentationKernelSession,
   WorkbookKernelSession,
 } from "@doffi/core";
-import type { WordEditorController, WordV3EditorOptions } from "../editors/word/index.js";
+import type { WordEditorController, WordEditorOptions } from "../editors/word/index.js";
 import type {
   WorkbookEditorController,
-  WorkbookV3EditorOptions,
+  WorkbookEditorOptions,
 } from "../editors/workbook/index.js";
 import type {
   PresentationEditorController,
-  PresentationV3EditorOptions,
+  PresentationEditorOptions,
 } from "../editors/presentation/index.js";
-export interface WordV3WorkbenchInstance extends WorkbenchInstance<WordEditorController> {}
-export interface WorkbookV3WorkbenchInstance extends WorkbenchInstance<WorkbookEditorController> {
+export interface WordWorkbenchInstance extends WorkbenchInstance<WordEditorController> {}
+export interface WorkbookWorkbenchInstance extends WorkbenchInstance<WorkbookEditorController> {
   settled(): Promise<void>;
   flush(): Promise<void>;
   setAgentRuns(ids: readonly string[]): void;
 }
-export interface PresentationV3WorkbenchInstance extends WorkbenchInstance<PresentationEditorController> {
+export interface PresentationWorkbenchInstance extends WorkbenchInstance<PresentationEditorController> {
   settled(): Promise<void>;
   flush(): Promise<void>;
 }
-export type WordEditorProps = WordV3EditorOptions & {
+export type WordEditorProps = WordEditorOptions & {
   readonly className?: string;
   readonly onEditorChange?: (editor: WordEditorController | undefined) => void;
 };
-export type WorkbookEditorProps = WorkbookV3EditorOptions & {
+export type WorkbookEditorProps = WorkbookEditorOptions & {
   readonly session: WorkbookKernelSession;
   readonly className?: string;
   readonly onEditorChange?: (editor: WorkbookEditorController | undefined) => void;
 };
-export type PresentationEditorProps = PresentationV3EditorOptions & {
+export type PresentationEditorProps = PresentationEditorOptions & {
   readonly session: PresentationKernelSession;
   readonly className?: string;
   readonly onEditorChange?: (editor: PresentationEditorController | undefined) => void;
 };
-export type WordWorkbenchProps = Omit<WordV3EditorOptions, "disposeSession"> &
+export type WordWorkbenchProps = Omit<WordEditorOptions, "disposeSession"> &
   WorkbenchOptions & {
     /** The host imports authorized DOCX bytes into an isolated current Kernel
      * and returns its ordered body text. No Office codec is bundled in editor. */
     readonly onReadComparisonDocument?: (file: File, signal: AbortSignal) => Promise<string>;
     readonly onWorkbenchChange?: (
-      workbench: WordV3WorkbenchInstance | undefined,
+      workbench: WordWorkbenchInstance | undefined,
     ) => void;
     readonly onEditorChange?: (editor: WordEditorController | undefined) => void;
   };
 export type WorkbookWorkbenchProps = Omit<
-  WorkbookV3EditorOptions,
+  WorkbookEditorOptions,
   "chrome" | "disposeSession"
 > &
   WorkbenchOptions & {
@@ -173,18 +173,18 @@ export type WorkbookWorkbenchProps = Omit<
     readonly styleLabels?: readonly string[];
     readonly agentRunIds?: readonly string[];
     readonly onWorkbenchChange?: (
-      workbench: WorkbookV3WorkbenchInstance | undefined,
+      workbench: WorkbookWorkbenchInstance | undefined,
     ) => void;
     readonly onEditorChange?: (editor: WorkbookEditorController | undefined) => void;
   };
 export type PresentationWorkbenchProps = Omit<
-  PresentationV3EditorOptions,
+  PresentationEditorOptions,
   "mode" | "thumbnails" | "chrome"
 > &
   WorkbenchOptions & {
     readonly session: PresentationKernelSession;
     readonly onWorkbenchChange?: (
-      workbench: PresentationV3WorkbenchInstance | undefined,
+      workbench: PresentationWorkbenchInstance | undefined,
     ) => void;
     readonly onEditorChange?: (
       editor: PresentationEditorController | undefined,

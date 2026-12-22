@@ -4,7 +4,7 @@ import type { WorkbookDrawingAnchor, WorkbookDrawingMarker, WorkbookMetadata, Wo
 import { DocumentError } from "../../errors.js";
 import { WorkbookReferences } from "../reference.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
-import type { WorkbookV3Catalog } from "./structure.js";
+import type { WorkbookCatalog } from "./structure.js";
 
 const color = z.union([z.string().regex(/^#[a-f\d]{6}$/i), z.literal("none")]);
 const fraction = z.number().min(0).lt(1).transform(value => Math.round(value * 100000) / 100000);
@@ -112,8 +112,8 @@ export function applyChartEdit(chart: WorkbookChart, edit: WorkbookChartEdit): W
     return next;
 }
 
-export function editWorkbookDrawing(catalog: WorkbookV3Catalog, store: ColumnarWorkbookStore, workbook: WorkbookMetadata,
-    sheetId: string, input: WorkbookDrawingEdit, version: string): WorkbookV3Catalog {
+export function editWorkbookDrawing(catalog: WorkbookCatalog, store: ColumnarWorkbookStore, workbook: WorkbookMetadata,
+    sheetId: string, input: WorkbookDrawingEdit, version: string): WorkbookCatalog {
     const { motion: delta, layer, previous, chart, ...style } = input;
     const sheet = catalog.sheets.find(s => s.sheetId === sheetId);
     const objects = workbook.objects?.filter(o => o.sheetId === sheetId) ?? [];
@@ -161,7 +161,7 @@ export function rewriteChartEdit(edit: WorkbookChartEdit, rewrite: (expression: 
         ...(edit.series ? { series: edit.series.map(s => s.expression ? { ...s, expression: rewrite(s.expression) } : s) } : {}) };
 }
 
-export function rewriteDrawingSeries(sheet: WorkbookV3Catalog["sheets"][number], rewrite: (expression: string) => string) {
+export function rewriteDrawingSeries(sheet: WorkbookCatalog["sheets"][number], rewrite: (expression: string) => string) {
     return sheet.drawingChanges ? { drawingChanges: sheet.drawingChanges.map(c =>
         c.chart ? { ...c, chart: rewriteChartEdit(c.chart, rewrite) } : c) } : {};
 }
@@ -205,7 +205,7 @@ function segments(source: string): Segment[] {
     return result;
 }
 
-export function projectDrawingContent(source: string | undefined, sheets: WorkbookV3Catalog["sheets"],
+export function projectDrawingContent(source: string | undefined, sheets: WorkbookCatalog["sheets"],
     changes: ReadonlyMap<string, WorkbookDrawingChange>, nativeCharts: WorkbookChart[] = [], deleted: string[] = []): string | undefined {
     if (!source || !changes.size && !deleted.length && !sheets.some(s => s.drawingOrder)) return source;
     const copies = sheets.flatMap(s => s.drawingCopies ?? []);

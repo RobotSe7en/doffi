@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, reactWorkbenchTestHelpers, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, reactWorkbenchTestHelpers, workbenchRepository } from "../shared/workbench-v3-harness.js";
 
 it("repaints only affected thumbnails after typing, repagination, theme and margin changes", async () => {
-  const harness = await createWorkbenchV3Browser({ entry: `
+  const harness = await createWorkbenchBrowser({ entry: `
     ${reactWorkbenchTestHelpers}
     import * as sdk from "@doffi/core"; import * as source from "@doffi/core/internal"; const core = { ...sdk, ...source };
     import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};

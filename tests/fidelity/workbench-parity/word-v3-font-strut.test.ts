@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-v3-harness.js";
 
 it("shrinks inherited source run boxes in preview and editing and restores them through undo", async () => {
-  const h = await createWorkbenchV3Browser({ entry: `
+  const h = await createWorkbenchBrowser({ entry: `
 import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { mountWordEditor } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/editors/word/editor.ts")};
 window.runStrut = async () => {

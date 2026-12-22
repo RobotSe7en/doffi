@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordMetadata, WordRecord } from "@doffi/core";
 /** Chunk LWW field records override shared import metadata. Retired nested
  * cached fields remain suppressed across refreshes and native reopen assembly. */
-export function wordV3FieldsFromRecords(shared: readonly DeepReadonly<WordMetadata["fields"][number]>[], records: readonly WordRecord[]): readonly DeepReadonly<WordMetadata["fields"][number]>[] {
+export function wordFieldsFromRecords(shared: readonly DeepReadonly<WordMetadata["fields"][number]>[], records: readonly WordRecord[]): readonly DeepReadonly<WordMetadata["fields"][number]>[] {
   const removed = new Set<string>(), fields = new Map(shared.map(field => [field.nodeId, field]));
   for (const record of records) {
     if (record.field === "fieldRemovals") {

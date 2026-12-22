@@ -1,8 +1,8 @@
-import { workbookV3ShiftIndex } from "./structure.js";
-import type { WorkbookV3AxisEdit, WorkbookV3Catalog } from "./structure.js";
+import { workbookShiftIndex } from "./structure.js";
+import type { WorkbookAxisEdit, WorkbookCatalog } from "./structure.js";
 import { workbookTileId } from "./types.js";
 
-export type AxisStep = WorkbookV3AxisEdit & { readonly shift: NonNullable<WorkbookV3AxisEdit["shift"]> };
+export type AxisStep = WorkbookAxisEdit & { readonly shift: NonNullable<WorkbookAxisEdit["shift"]> };
 type Point = { sheetId: string; row: number; column: number };
 
 /** Retain source bands (including a vacated tail) as well as every possible
@@ -18,8 +18,8 @@ function shiftedTiles(sources: Set<string>, step: AxisStep): string[] {
         const add = (at: number) => ids.add(workbookTileId(sheetId, rows ? Math.floor(at / stride) : r, rows ? c : Math.floor(at / stride)));
         const start = Math.max(first, index + (action === "delete" ? count : 0));
         if (start <= last) {
-            add(workbookV3ShiftIndex(start, step)!);
-            add(workbookV3ShiftIndex(last, step)!);
+            add(workbookShiftIndex(start, step)!);
+            add(workbookShiftIndex(last, step)!);
         }
         if (shift.template !== undefined && shift.template >= first && shift.template <= last) {
             for (let at = index; at < index + count; at += stride) add(at);
@@ -31,13 +31,13 @@ function shiftedTiles(sources: Set<string>, step: AxisStep): string[] {
 
 /** Formula references follow each individual edit, even when the coordinate
  * mapping of several edits cancels out. Seeds take precedence over moved cells. */
-export function shiftCatalog(catalog: WorkbookV3Catalog, step: AxisStep, sources: Set<string>,
-    rewrite: (expression: string, from: Point, to: Point) => string, dropped: boolean): WorkbookV3Catalog {
+export function shiftCatalog(catalog: WorkbookCatalog, step: AxisStep, sources: Set<string>,
+    rewrite: (expression: string, from: Point, to: Point) => string, dropped: boolean): WorkbookCatalog {
     const { axis, sheetId, shift } = step;
     const seeds = [...shift.seeds], replaced = new Set(seeds.map(at => at.sheetId + "." + (at.row * 16384 + at.column)));
     const formulaIndex = [];
     for (const from of catalog.formulaIndex) {
-        const next = from.sheetId === sheetId ? workbookV3ShiftIndex(from[axis], step) : from[axis];
+        const next = from.sheetId === sheetId ? workbookShiftIndex(from[axis], step) : from[axis];
         if (next === undefined) continue;
         const to = { sheetId: from.sheetId, row: from.row, column: from.column, [axis]: next };
         if (replaced.has(to.sheetId + "." + (to.row * 16384 + to.column))) continue;

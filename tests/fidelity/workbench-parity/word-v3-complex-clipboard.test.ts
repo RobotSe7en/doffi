@@ -7,8 +7,8 @@ import {
 } from "@doffi/core";
 import { exportChunkedPackageToDocx } from "@doffi/office";
 import { dailyWord as dailyFixture } from "../shared/word-v3-parity-fixture.js";
-import { WordV3Selection } from "../../../packages/editor/src/editors/word/selection.js";
-import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/editors/word/clipboard.js";
+import { WordSelection } from "../../../packages/editor/src/editors/word/selection.js";
+import { wordClipboardContent, wordClipboardHtml } from "../../../packages/editor/src/editors/word/clipboard.js";
 import { strFromU8, unzipSync } from "../macos-1to1/word-zip.js";
 import { tinyPng } from "../shared/tiny-png.js";
 
@@ -40,11 +40,11 @@ it("copies fields, notes, shapes and replies into one undoable destination witho
       comment = await s.addAnnotation(anchor, "批注");
     await s.addAnnotation(anchor, "回复", { replyTo: comment });
     await s.resolveAnnotation(comment);
-    const selection = new WordV3Selection(s);
+    const selection = new WordSelection(s);
     selection.set({ ...point, offset: 0 }, { ...point, offset: 6 });
     const reads = vi.spyOn(source.store, "readChunk"),
       assets = vi.spyOn(s, "loadAsset");
-    const copied = wordV3ClipboardContent(s, selection)!;
+    const copied = wordClipboardContent(s, selection)!;
     const p = copied.blocks[0]!;
     if (p.kind !== "paragraph") throw Error("No clipboard paragraph.");
     expect(p.comments).toEqual([{ body: "批注", replies: ["回复"], resolved: true, from: 0, to: 2 }]);
@@ -54,7 +54,7 @@ it("copies fields, notes, shapes and replies into one undoable destination witho
     ]);
     expect(p.runs.find((r) => r.field)?.field).toEqual({ instruction: "PAGE", result: "3" });
     expect(p.runs.find((r) => r.drawing)?.drawing).toMatchObject(drawing);
-    const html = wordV3ClipboardHtml(copied);
+    const html = wordClipboardHtml(copied);
     expect(html).not.toContain(marker.noteId);
     expect(html).not.toContain(comment);
     expect(reads).not.toHaveBeenCalled();
@@ -125,9 +125,9 @@ it("keeps floating image geometry through merge-format using the source authoriz
       ],
     };
     await session.pasteContent(range, image);
-    const selection = new WordV3Selection(session);
+    const selection = new WordSelection(session);
     selection.set(point, { ...point, offset: 2 });
-    const copied = wordV3ClipboardContent(session, selection)!;
+    const copied = wordClipboardContent(session, selection)!;
     await session.pasteContent(range, copied, { mode: "mergeFormat" });
     expect(session.getDrawings()).toMatchObject([
       { kind: "image", geometry, layout },

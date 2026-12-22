@@ -1,6 +1,6 @@
 import { DetachedChunkStore } from "./detached-store.js";
 import { DocumentError, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
-import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import { projectWorkbookPreview } from "@doffi/core/internal";
 import type { ChunkPackageStore, DocumentPackage, WorkbookDocumentMetadata, WorkbookSheet, WorkbookSharedData, KernelValue, WorkbookCell, AssetDescriptor, WorkbookChunkDescriptor } from "@doffi/core";
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
@@ -70,7 +70,7 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
     try {
         const shared = session.getStyles().workbook;
         const manifest = (await import("@doffi/core")).decodeChunkManifest(await store.readManifest()), files = new Map<string, Uint8Array>(), descriptors: WorkbookChunkDescriptor[] = [];
-        const preview = projectWorkbookV3Preview(shared, manifest.documentId, 0, session.getStyles().themeCss);
+        const preview = projectWorkbookPreview(shared, manifest.documentId, 0, session.getStyles().themeCss);
         const annotations = preview.annotations, auxiliaryContent = preview.content?.html;
         const extra = { ...preview.metadata.workbook } as WorkbookDocumentMetadata["workbook"];
         const sheets = shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) as WorkbookSheet[];

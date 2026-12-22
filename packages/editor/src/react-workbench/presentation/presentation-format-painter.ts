@@ -4,7 +4,7 @@ import type {
   PresentationParagraphProperties,
   PresentationTextFormat,
 } from "@doffi/core";
-import type { PresentationEditorController, PresentationV3EditorState, PresentationV3TextFormatState } from "../../editors/presentation/index.js";
+import type { PresentationEditorController, PresentationEditorState, PresentationTextFormatState } from "../../editors/presentation/index.js";
 import { quotePresentationFont } from "../../editors/presentation/state.js";
 
 type BrushMode = "once" | "sticky";
@@ -15,7 +15,7 @@ interface Sample {
   paint?: { fillColor: string | null; fillOpacity: number; strokeColor: string | null; strokeWidth: number };
 }
 
-export function canSamplePresentationFormat(state: PresentationV3EditorState | undefined): boolean {
+export function canSamplePresentationFormat(state: PresentationEditorState | undefined): boolean {
   if (state?.selectedObjects.length !== 1) return false;
   const type = state.selectedObjects[0]?.type;
   return type === "text" || type === "geometry" || (type === "table" && !!state.activeTableCell);
@@ -23,7 +23,7 @@ export function canSamplePresentationFormat(state: PresentationV3EditorState | u
 
 /** Store the concrete values at pick-up time, never the source object or
  * geometry. A mixed attribute is left alone on the destination. */
-function characterStyle(state: PresentationV3TextFormatState): PresentationTextFormat {
+function characterStyle(state: PresentationTextFormatState): PresentationTextFormat {
   const entries: [string, string | number | boolean][] = [];
   for (const key of [
     "bold", "italic", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform",

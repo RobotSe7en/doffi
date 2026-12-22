@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { projectWordRevisionView } from "../../../packages/core/src/word/index.js";
 import {wordStoreData} from "../shared/word-browser-harness.mjs";
-import {createWordV3EditorBrowser} from "../../performance/stress/word-editor-benchmark.mjs";
+import {createWordEditorBrowser} from "../../performance/stress/word-editor-benchmark.mjs";
 import {dailyWord} from "../shared/word-v3-parity-fixture.js";
 
 it("repaginates four revision views, keeps visible permanent endpoints and lazily navigates the source directory",async()=>{
@@ -11,13 +11,13 @@ it("repaginates four revision views, keeps visible permanent endpoints and lazil
     await session.insertText("p90",0,"末尾修订");
     await session.flush();
   }finally{await session.dispose();}
-  const browser=await createWordV3EditorBrowser();
+  const browser=await createWordEditorBrowser();
   try{
     const value=await browser.page.evaluate(async data=>{
       const w=window as unknown as Record<string,any>;
-      const session=w.wordV3.createWordKernelSession({actorId:"display",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+      const session=w.wordV3.createWordKernelSession({actorId:"display",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
       await session.open();
-      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordFonts}});
       try{
         await editor.ready;
         const canvas=editor.canvas,stage=canvas.stage as HTMLElement,id="s0.c0";
