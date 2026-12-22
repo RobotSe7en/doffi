@@ -1,3 +1,4 @@
+import * as internal from "@doffi/core/internal";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
@@ -8,7 +9,7 @@ import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../..
 import { bandTable, body, crossSectionRangesFixture, mutateDocx } from "../shared/regression-fixtures.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 import { rowExceptionFixture } from "../shared/row-exception-fixture.js";
-import { nativeThreadDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
+import { nativeThreadDocxFixture } from "../shared/docx-complete-fixture.js";
 import { wordProducerDrawingFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { rowGapFixture } from "../shared/row-gap-fixture.js";
 
@@ -37,7 +38,7 @@ async function read(bytes: Uint8Array, threshold = 1, capacity = 1) {
   const result = await importDocxToChunkedPackage(bytes, store, {
     documentId,
     blocksPerChunk: capacity,
-    streamThresholdBytes: threshold,
+    ...{ streamThresholdBytes: threshold },
     onProgress: (event) => phases.add(event.phase),
   });
   const { tokens, themeCss } = await store.readStyles();
@@ -64,7 +65,7 @@ function canonical(view: core.WordChunkView) {
 }
 async function equivalent(bytes: Uint8Array, capacity = 1, fallback = false) {
   const original = await read(bytes, Number.MAX_SAFE_INTEGER, capacity);
-  const tree = vi.spyOn(core, "openContentModelFromTree");
+  const tree = vi.spyOn(internal, "openContentModelFromTree");
   const streamed = await read(bytes, 1, capacity);
   expect(tree).toHaveBeenCalledTimes(fallback ? 1 : 0);
   tree.mockRestore();
@@ -136,8 +137,8 @@ if (process.env.DOFFI_STRESS_DOCX)
 // Observe private staging, before finish() seals any builders still pending at EOF.
 function traceStream() {
   const staged: string[] = [], tables: number[] = [];
-  const create = core.createWordChunkStream;
-  vi.spyOn(core, "createWordChunkStream").mockImplementationOnce((input) => {
+  const create = internal.createWordChunkStream;
+  vi.spyOn(internal, "createWordChunkStream").mockImplementationOnce((input) => {
     let finished = false;
     const stream = create({
       ...input,
@@ -184,7 +185,7 @@ it("keeps overlapping root comments on shared text until both have closed", asyn
 });
 
 it("retains a thread beside a single comment without pinning a reply-only block", async () => {
-  const files = unzipSync(nativeThreadDocxV3Fixture());
+  const files = unzipSync(nativeThreadDocxFixture());
   files["word/comments.xml"] = strToU8(strFromU8(files["word/comments.xml"]!).replace(
     "</w:comments>", `<w:comment w:id="2">${p("single")}</w:comment></w:comments>`));
   files["word/document.xml"] = strToU8(body(strFromU8(files["word/document.xml"]!),
@@ -418,7 +419,7 @@ it.each(["nested link", "javascript", "duplicate names", "raster", "crc", "abort
 );
 
 it("streams 5,000 direct rows with a single implicit tbody, active merge heads and nested tables", async () => {
-  const tree = vi.spyOn(core, "openContentModelFromTree");
+  const tree = vi.spyOn(internal, "openContentModelFromTree");
   const result = await read(bandTable(5000), 1, 64);
   expect(tree).not.toHaveBeenCalled();
   tree.mockRestore();
@@ -471,7 +472,7 @@ it("discards staged chunks and restarts the whole table for nonempty merge conti
       p("independent") +
       "</w:tc></w:tr></w:tbl><w:p/>",
   );
-  const tree = vi.spyOn(core, "openContentModelFromTree"),
+  const tree = vi.spyOn(internal, "openContentModelFromTree"),
     store = empty();
   const save = vi.spyOn(store, "commitChunkSnapshot");
   const result = await importDocxToChunkedPackage(bytes, store, options);
@@ -488,7 +489,7 @@ it.each(["maxCssNodes", "maxDepth", "maxNodes", "maxFiles", "maxFileBytes", "max
     const attempt = (limit: number, streamThresholdBytes: number, store = empty()) =>
       importDocxToChunkedPackage(bytes, store, {
         ...options,
-        streamThresholdBytes,
+        ...{ streamThresholdBytes },
         limits: { [key]: limit },
       });
     let low = 0,
@@ -513,7 +514,7 @@ it.each(["maxCssNodes", "maxDepth", "maxNodes", "maxFiles", "maxFileBytes", "max
 it("reads over 50 MiB of main XML in two passes at the default threshold", async () => {
   const text = "流式输入".repeat(1024);
   const bytes = docx(p(text).repeat(4300));
-  const tree = vi.spyOn(core, "openContentModelFromTree");
+  const tree = vi.spyOn(internal, "openContentModelFromTree");
   const inflate = vi.spyOn(zip, "inflatePart");
   const store = empty();
   const result = await importDocxToChunkedPackage(bytes, store, { documentId });

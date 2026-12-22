@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, WorkbookCell, WorkbookCoordinate, WorkbookSheet, WorkbookSnapshot } from "@doffi/core";
+import type { DeepReadonly, WorkbookCoordinate, WorkbookSheet } from "@doffi/core";
+import type { LegacyWorkbookCell, LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { AxisDimensions } from "./dimensions.js";
 import { projectWorkbookCells, projectionWindows, WorkbookMergeIndex } from "./projection.js";
 import type { WorkbookGridCell } from "./projection.js";
@@ -22,7 +23,7 @@ export interface WorkbookWindowFrame {
   /** These displayed rows have been read across every actual source chunk. */
   readonly completeRows: readonly number[];
   readonly skewColumns: readonly WorkbookSkewColumns[];
-  getCell(row: number, column: number): WorkbookCell | undefined;
+  getCell(row: number, column: number): LegacyWorkbookCell | undefined;
 }
 export interface WorkbookViewportReadLimits extends WorkbookWindowLimits { readonly maxSourceCells: number; readonly maxRowReadCells: number }
 
@@ -35,7 +36,7 @@ export class WorkbookWindowLoader {
   private readonly limits: WorkbookWindowLimits;
   private readonly maxSourceCells: number;
   private readonly maxRowReadCells: number;
-  private readonly snapshot: WorkbookSnapshot;
+  private readonly snapshot: LegacyWorkbookSnapshot;
   private readonly sheets: ReadonlyMap<string, { readonly sheet: DeepReadonly<WorkbookSheet>; readonly merges: WorkbookMergeIndex }>;
   private disposed = false;
   constructor(private readonly source: WorkbookWindowSource, limits: Partial<WorkbookViewportReadLimits> = {}, private readonly includeRowSources = false, private readonly skewCoefficient = 0) {
@@ -58,7 +59,7 @@ export class WorkbookWindowLoader {
     const batches = workbookWindowBatches(projectionWindows(sheetId, rowSources?.coordinates ?? appearance), this.maxSourceCells);
     const { documentId, revision } = this.snapshot.manifest;
     try {
-      const cells = new Map<number, WorkbookCell>(); let units = 0;
+      const cells = new Map<number, LegacyWorkbookCell>(); let units = 0;
       for (const [index, windows] of batches.entries()) {
         if (controller.signal.aborted || this.disposed || this.controller !== controller) return false;
         const response = await this.source.read(Object.freeze({ documentId, revision, windows, maxCells: this.maxSourceCells, maxCodeUnits: this.limits.maxCodeUnits }), controller.signal);

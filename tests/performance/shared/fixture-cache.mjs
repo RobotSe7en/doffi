@@ -11,8 +11,8 @@ function cacheKey(format, tier) {
   const files = [
     "./fixtures.mjs",
     "../stress/large-xlsx.mjs",
-    "../../fidelity/shared/docx-v3-complete-fixture.ts",
-    "../../fidelity/shared/presentation-v3-harness.mjs",
+    "../../fidelity/shared/docx-complete-fixture.ts",
+    "../../fidelity/shared/presentation-harness.mjs",
     "../../../pnpm-lock.yaml",
   ];
   for (const file of files) hash.update(readFileSync(new URL(file, import.meta.url)));

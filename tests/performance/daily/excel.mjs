@@ -194,7 +194,7 @@ export function excel(a) {
       await series(2);
       await wheel(grid, 35, 70);
       await a.frames();
-      assert((await p.locator("[data-workbook-v3-editor] *").count()) < 100, "Grid DOM grew past 99 nodes");
+      assert((await p.locator("[data-doffi-workbook-editor] *").count()) < 100, "Grid DOM grew past 99 nodes");
     },
   };
 }

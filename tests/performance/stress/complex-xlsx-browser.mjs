@@ -21,10 +21,10 @@ await writeFile(root + "/codec.js", 'import {startXlsxCodecWorker} from "@doffi/
 await writeFile(root + "/main.js", `
 import {InMemoryWorkbookChunkStore, createWorkbookKernelSession} from "@doffi/core";
 import {importXlsxInWorker} from "@doffi/office";
-import {mountWorkbookV3Editor} from "@doffi/editor";
-window.api = {InMemoryWorkbookChunkStore, createWorkbookKernelSession, mountWorkbookV3Editor,
+import {mountWorkbookEditor} from "@doffi/editor";
+window.api = {InMemoryWorkbookChunkStore, createWorkbookKernelSession, mountWorkbookEditor,
   decode: (bytes, store) => importXlsxInWorker(new Worker(new URL("./codec.js", import.meta.url), {type:"module"}),
-    bytes, store, {documentId:"workbook-v3"})};
+    bytes, store, {documentId:"workbook"})};
 `);
 await build({root, configFile:false, logLevel:"error", build:{target:"es2019"}});
 const server = await preview({root, configFile:false, preview:{host:"127.0.0.1",port:0,open:false}});
@@ -38,7 +38,7 @@ try {
   await page.route("**/input.xlsx", route => route.fulfill({path:file}));
   await page.goto(server.resolvedUrls.local[0]);
   const report = await page.evaluate(async () => {
-    const {InMemoryWorkbookChunkStore, createWorkbookKernelSession, mountWorkbookV3Editor, decode} = window.api;
+    const {InMemoryWorkbookChunkStore, createWorkbookKernelSession, mountWorkbookEditor, decode} = window.api;
     const bytes = new Uint8Array(await (await fetch("/input.xlsx")).arrayBuffer());
     const start = performance.now(), store = new InMemoryWorkbookChunkStore();
     const {cells, formulas} = await decode(bytes, store);
@@ -61,7 +61,7 @@ try {
     };
     try {
       await session.open();
-      editor = mountWorkbookV3Editor(document.getElementById("host"), session, {
+      editor = mountWorkbookEditor(document.getElementById("host"), session, {
         onFrame: frame => paints.push(frame.durationMs), onError: error => errors.push(String(error))
       });
       await editor.ready;

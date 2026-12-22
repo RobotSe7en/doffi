@@ -8,9 +8,9 @@ function sources(directory: string): string[] {
   return readdirSync(resolve(root, directory), { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? sources(directory + "/" + entry.name) : /\.[cm]?[jt]sx?$/.test(entry.name) ? [directory + "/" + entry.name] : []);
 }
 
-it("keeps the macOS parity implementation and fixtures on current v3 entrypoints without resurrecting a V1 editing runtime", () => {
-  const directories = ["packages/core/src/word-v3", "packages/core/src/kernel", "packages/core/src/presentation-v3", "packages/editor/src/word-v3", "packages/editor/src/react-workbench/word", "packages/render/src/word-v3", "packages/editor/src/presentation-v3", "packages/render/src/presentation-v3", "tests/fidelity/macos-1to1"];
-  const files = ["tests/fidelity/core-contracts/kernel-item-point-anchors.test.ts", "tests/fidelity/shared/word-v3-parity-fixture.ts", "tests/fidelity/workbench-parity/word-v3-default-template.test.ts", "tests/fidelity/workbench-parity/word-v3-auto-text.test.ts", "tests/fidelity/workbench-parity/word-v3-auto-text-browser.test.ts", "tests/fidelity/workbench-parity/word-v3-compare-document.test.ts", "apps/playground/src/WordV3Playground.tsx", "apps/playground/src/word-v3-comparison.ts", ...directories.flatMap(sources)];
+it("keeps the macOS parity implementation and fixtures on current entrypoints without resurrecting a V1 editing runtime", () => {
+  const directories = ["packages/core/src/word", "packages/core/src/kernel", "packages/core/src/presentation", "packages/editor/src/editors/word", "packages/editor/src/react-workbench/word", "packages/render/src/word", "packages/editor/src/editors/presentation", "packages/render/src/presentation/stage", "tests/fidelity/macos-1to1"];
+  const files = ["tests/fidelity/core-contracts/kernel-item-point-anchors.test.ts", "tests/fidelity/shared/word-parity-fixture.ts", "tests/fidelity/workbench-parity/word-default-template.test.ts", "tests/fidelity/workbench-parity/word-auto-text.test.ts", "tests/fidelity/workbench-parity/word-auto-text-browser.test.ts", "tests/fidelity/workbench-parity/word-compare-document.test.ts", "apps/playground/src/WordPlayground.tsx", "apps/playground/src/word-comparison.ts", ...directories.flatMap(sources)];
   const retired = new Set(["createDocumentSession", "DocumentSession", "DocumentTextEditor", "mountDocumentTextEditor", "createDocumentPreview", "mountWordWorkbench", "mountWorkbookWorkbench", "mountPresentationWorkbench"]);
   const violations: string[] = [];
   for (const file of files) {

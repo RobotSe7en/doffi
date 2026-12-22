@@ -2,13 +2,13 @@ import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import type { WorkbookKernelSession } from "@doffi/core";
-import type { WorkbookV3Editor } from "../../workbook-v3/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 export interface WorkbookSheetDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly session: WorkbookKernelSession;
-  readonly editor: WorkbookV3Editor;
+  readonly editor: WorkbookEditorController;
   readonly run: <T>(action: () => Promise<T>) => Promise<T>;
 }
 export function WorkbookSheetDialog(

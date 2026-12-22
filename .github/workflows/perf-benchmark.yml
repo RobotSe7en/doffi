@@ -54,8 +54,8 @@ jobs:
           path: |
             .cache/perf-runs/*/*.json
             .cache/perf-runs/*/report.md
-            .cache/v3-phase2-4/metrics.json
-            .cache/v3-phase3-2/metrics.json
+            .cache/phase2-4/metrics.json
+            .cache/phase3-2/metrics.json
             .cache/phase4-2-presentation-ui/metrics.json
             .cache/phase5-1-node/*.json
             .cache/stress.log

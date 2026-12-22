@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from '../../../packages/core/src/index.js';
-import type { WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookModel, WorkbookRuleReadLimits } from '../../../packages/core/src/index.js';
+import { DEFAULT_WORKBOOK_RULE_LIMITS } from "../../../packages/core/src/index.js";
+import { readWorkbookRules } from "../../../packages/core/src/internal.js";
+import type { WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookRuleReadLimits } from "../../../packages/core/src/index.js";
+import type { LegacyWorkbookModel } from "../../../packages/core/src/internal.js";
 import { scalarWorkbook } from '../shared/workbook-scalar-fixture.js';
 
 const origin = { row: 0, column: 0 }, ranges = [{ from: origin, to: { row: 2, column: 0 } }];
 const condition = (ruleId: string, priority: number, expression: string, stopIfTrue = false): WorkbookConditionalRule => ({ ruleId, priority, expression, stopIfTrue, kind: 'expression', origin, ranges });
 const validation = { ruleId: 'validation', origin, ranges, allowBlank: true, showErrorMessage: true, showInputMessage: true,
   errorStyle: 'stop' as const, errorTitle: '', error: '', promptTitle: '', prompt: '' };
-function request(model: WorkbookModel, coordinates: readonly WorkbookCoordinate[], limits: Partial<WorkbookRuleReadLimits> = {}) {
+function request(model: LegacyWorkbookModel, coordinates: readonly WorkbookCoordinate[], limits: Partial<WorkbookRuleReadLimits> = {}) {
   return { documentId: model.snapshot().manifest.documentId, revision: 0, sheetId: 'sheet-1', coordinates, ...DEFAULT_WORKBOOK_RULE_LIMITS, ...limits };
 }
 describe('bounded current-source workbook rule reads', () => {
@@ -48,7 +50,7 @@ describe('bounded current-source workbook rule reads', () => {
     const files = new Map(model.serialize()), metadata = JSON.parse(new TextDecoder().decode(files.get('metadata.json')!));
     metadata.workbook.sheets[1].dataValidations[0].allowBlank = false;
     files.set('metadata.json', new TextEncoder().encode(JSON.stringify(metadata)));
-    const { openDocument } = await import('../../../packages/core/src/index.js'), strict = openDocument(files, { kind: 'workbook' });
+    const { openDocument } = await import('@doffi/core/internal'), strict = openDocument(files, { kind: 'workbook' });
     expect((await readWorkbookRules(strict, input)).cells[0]!.validation).toMatchObject({ state: 'unavailable', issue: { reason: 'unsupported-function' } });
   });
   it('budgets entire batches, checks cancellation between host yields and captures mutable requests', async () => {

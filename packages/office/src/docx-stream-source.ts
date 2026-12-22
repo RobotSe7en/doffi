@@ -1,22 +1,7 @@
-import {
-  bodyTags,
-  byteSize,
-  checkWordString,
-  DocumentError,
-  resolveReference,
-  structuralTags,
-  validateHtmlAttribute,
-  walkWordNode,
-  walkWordSource,
-} from "@doffi/core";
-import type {
-  DocumentReadLimits,
-  WordNodeView,
-  WordProjectionOptions,
-  WordSourceNode,
-  WordSourceVisitor,
-  WordValidationIndex,
-} from "@doffi/core";
+import { checkWordString, DocumentError, walkWordNode, walkWordSource } from "@doffi/core";
+import { bodyTags, byteSize, resolveReference, structuralTags, validateHtmlAttribute } from "@doffi/core/internal";
+import type { DocumentReadLimits, WordNodeView, WordProjectionOptions, WordSourceNode, WordSourceVisitor } from "@doffi/core";
+import type { WordValidationIndex } from "@doffi/core/internal";
 import {
   element,
   sourceText,

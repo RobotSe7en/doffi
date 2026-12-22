@@ -1,5 +1,6 @@
 import { DocumentError, wordScriptRole } from "@doffi/core";
-import type { ContentDocumentModel, WordScriptRole } from "@doffi/core";
+import type { WordScriptRole } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { ownViewAttribute, markViewNode, viewNodeRole } from "./view-nodes.js";
 // General punctuation, symbols and ambiguous alphabetic blocks selected by
@@ -11,7 +12,7 @@ const chineseHint =
 /** Font/language role wrappers belong to the view and retain exact source text. */
 export function composeWordLanguages(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   scope?: HTMLElement,
 ): void {

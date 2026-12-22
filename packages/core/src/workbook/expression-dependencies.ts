@@ -1,4 +1,4 @@
-import type { DeepReadonly, WorkbookModel } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookModel } from "../runtime.js";
 import type { FormulaExpression } from "./formula.js";
 import { parseFormula } from "./formula.js";
 import { workbookReferences, type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
@@ -6,7 +6,7 @@ import type { WorkbookDefinedName } from "../contracts/workbook.js";
 
 /** Shared, bounded source-reference discovery for calculation and validation.
  * Reference rectangles stay compact; function evaluation remains separate. */
-export function workbookExpressionDependencies(model: WorkbookModel, expression: FormulaExpression, origin: WorkbookReferenceLocation,
+export function workbookExpressionDependencies(model: LegacyWorkbookModel, expression: FormulaExpression, origin: WorkbookReferenceLocation,
   step: () => void, add: (area: DeepReadonly<WorkbookReferenceArea>) => void, call?: (name: string) => void,
   resolve: (expression: FormulaExpression, at: WorkbookReferenceLocation, context: WorkbookNameContext) => WorkbookReferenceResult = (expression, at, context) => workbookReferences(model.snapshot().metadata.workbook).resolveExpression(expression, at, context),
   options: { readonly onName?: (definition: DeepReadonly<WorkbookDefinedName>, location: WorkbookReferenceLocation, context: WorkbookNameContext) => void; readonly includeFilterRanges?: boolean; readonly context?: WorkbookNameContext } = {}): void {

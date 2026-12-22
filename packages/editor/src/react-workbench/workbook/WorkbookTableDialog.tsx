@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { DocumentError, workbookV3SheetMetadata } from "@doffi/core";
+import { DocumentError, workbookSheetMetadata } from "@doffi/core";
 import type { WorkbookTableEdit, WorkbookTableColumn } from "@doffi/core";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
@@ -18,7 +18,7 @@ export function WorkbookTableDialog({ controller: c }: WorkbookPanelProps): Reac
   const [snapshot] = useState(() => {
     const selected = c.editor.selectionRanges()[0]!;
     const sheet = c.state.sheets.find(item => item.sheetId === selected.sheetId)!;
-    const table = workbookV3SheetMetadata(sheet).tables?.find(t => selected.from.row >= t.range.from.row && selected.from.row <= t.range.to.row &&
+    const table = workbookSheetMetadata(sheet).tables?.find(t => selected.from.row >= t.range.from.row && selected.from.row <= t.range.to.row &&
       selected.from.column >= t.range.from.column && selected.from.column <= t.range.to.column);
     return { sheet, table, selected };
   });

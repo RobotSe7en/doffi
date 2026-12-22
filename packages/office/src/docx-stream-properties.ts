@@ -1,9 +1,5 @@
-import type {
-  ContentDocumentSnapshot,
-  DocumentReadLimits,
-  WordDocumentMetadata,
-  WordMetadata,
-} from "@doffi/core";
+import type { DocumentReadLimits, WordDocumentMetadata, WordMetadata } from "@doffi/core";
+import type { ContentDocumentSnapshot } from "@doffi/core/internal";
 import { NATIVE_MARKER, restoreDocxNative } from "./docx-native-export.js";
 import { drawingIdentityKind } from "./docx-native-identities.js";
 import { wordIdentityFamily } from "./docx-native-word-identities.js";

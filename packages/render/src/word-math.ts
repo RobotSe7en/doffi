@@ -1,5 +1,6 @@
 import { officeFontSegments } from "./font-scripts.js";
-import type { WordEquationValue, ContentDocumentModel, DeepReadonly, WordTextStyle } from "@doffi/core";
+import type { WordEquationValue, DeepReadonly, WordTextStyle } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { DocumentError } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
@@ -8,7 +9,7 @@ const NS = "http://www.w3.org/1998/Math/MathML";
  * never accepted as authored HTML or a second editable document model. */
 export function composeWordMath(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   defaultFont: (stack: string) => string,
 ): void {

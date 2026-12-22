@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { Annotation, DeepReadonly, WorkbookComment, WorkbookRange, WorkbookSnapshot } from "@doffi/core";
+import type { Annotation, DeepReadonly, WorkbookComment, WorkbookRange } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { AxisDimensions } from "./dimensions.js";
 import { intersectRect, paneRect, WorkbookMergeIndex } from "./projection.js";
 import type { WorkbookRect } from "./projection.js";
@@ -33,7 +34,7 @@ export interface WorkbookAnnotationProjectionLimits {
 /** Source geometry only: no per-cell expansion, Office-cache lookup or status
  * mutation. Status filtering, marker appearance and panel interaction belong
  * to the UI owner. Resolved/closed annotations remain addressable here. */
-export function projectWorkbookAnnotations(snapshot: WorkbookSnapshot, frame: WorkbookWindowFrame,
+export function projectWorkbookAnnotations(snapshot: LegacyWorkbookSnapshot, frame: WorkbookWindowFrame,
   dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }, input: WorkbookAnnotationProjectionLimits = {}): WorkbookAnnotationWindow {
   checkWindowIdentity(frame, snapshot);
   const limits = { maxAnnotations: 5000, maxRanges: 20_000, maxFragments: 20_000, ...input };

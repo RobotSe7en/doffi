@@ -1,8 +1,8 @@
 import { createElement, useEffect, useRef } from "react";
 import type { ReactElement } from "react";
-import { mountWordV3Editor } from "./word-v3/index.js";
-import { mountWorkbookV3Editor } from "./workbook-v3/index.js";
-import { mountPresentationV3Editor } from "./presentation-v3/index.js";
+import { mountWordEditor } from "./editors/word/index.js";
+import { mountWorkbookEditor } from "./editors/workbook/index.js";
+import { mountPresentationEditor } from "./editors/presentation/index.js";
 import type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
 export type { WordEditorProps, WorkbookEditorProps, PresentationEditorProps } from "./react-workbench/contracts.js";
 
@@ -12,7 +12,7 @@ export function WordEditor(props: WordEditorProps): ReactElement {
   useEffect(() => {
     if (!container.current) return;
     const { className: _className, onEditorChange: _onEditorChange, ...options } = props;
-    const editor = mountWordV3Editor(container.current, { ...options, onError: error => latest.current.onError?.(error) });
+    const editor = mountWordEditor(container.current, { ...options, onError: error => latest.current.onError?.(error) });
     const dispose = (): void => { void editor.dispose().catch(error => latest.current.onError?.(error)); };
     void editor.ready.catch(error => latest.current.onError?.(error));
     try { latest.current.onEditorChange?.(editor); } catch (error) { dispose(); throw error; }
@@ -26,7 +26,7 @@ export function WorkbookEditor(props: WorkbookEditorProps): ReactElement {
   useEffect(() => {
     if (!container.current) return;
     const { session, className: _className, onEditorChange: _onEditorChange, ...options } = props;
-    const editor = mountWorkbookV3Editor(container.current, session, { ...options,
+    const editor = mountWorkbookEditor(container.current, session, { ...options,
       onError: error => latest.current.onError?.(error), onFrame: info => latest.current.onFrame?.(info),
       onDiagnostic: issue => latest.current.onDiagnostic?.(issue), onSelectionChange: selection => latest.current.onSelectionChange?.(selection),
       onFontDiagnostics: fonts => latest.current.onFontDiagnostics?.(fonts),
@@ -44,7 +44,7 @@ export function PresentationEditor(props: PresentationEditorProps): ReactElement
   useEffect(() => {
     if (!container.current) return;
     const { session, className: _className, onEditorChange: _onEditorChange, ...options } = props;
-    const editor = mountPresentationV3Editor(container.current, session, { ...options,
+    const editor = mountPresentationEditor(container.current, session, { ...options,
       onError: error => latest.current.onError?.(error), onSelectionChange: selection => latest.current.onSelectionChange?.(selection),
     });
     void editor.ready.catch(error => latest.current.onError?.(error));
@@ -54,4 +54,92 @@ export function PresentationEditor(props: PresentationEditorProps): ReactElement
   return createElement("div", { ref: container, className: props.className });
 }
 
-export * from "./react-workbench/index.js";
+export {
+  WordWorkbench,
+  WorkbookWorkbench,
+  PresentationWorkbench,
+  createWorkbenchId,
+  createWorkbenchCommandQueue,
+  createWorkbenchCommandRegistry,
+  officeSizeLabel,
+  parseOfficeFontSize,
+  officeNumberLabel,
+  wordSizeNames,
+  officeSizePresets,
+  officeNumberPresets,
+  CJK_FONTS,
+  defaultThemeColors,
+  standardColors,
+  wordHighlightColors,
+  printWordSession,
+  captureWorkbenchScroll,
+  ensureWorkbenchStyle,
+  useWorkbenchStyle,
+  OfficeChrome,
+  useWorkbenchCommands,
+  RibbonTool,
+  RibbonGroup,
+  RibbonSplitButton,
+  RibbonRow,
+  RibbonStack,
+  RibbonDivider,
+  WorkbenchCommandContext,
+  OfficeMenu,
+  themeVariation,
+  OfficeColorMenu,
+  OfficeComboBox,
+  OfficeDialog,
+  OfficeFieldList,
+  OfficeDockedPane,
+  OfficeIcon,
+  workbenchCommandIcon,
+  CollaborationDrawer,
+} from "./react-workbench/index.js";
+export type {
+  WorkbenchKind,
+  WorkbenchMode,
+  WorkbenchCommandState,
+  WorkbenchCommandTarget,
+  WorkbenchHostAction,
+  CollaborationBranch,
+  WorkbenchCollaboration,
+  WorkbenchHostActions,
+  WorkbenchTabSpec,
+  WorkbenchContextualTabSpec,
+  WorkbenchContextMenuItem,
+  WorkbenchContextMenuExtension,
+  WorkbenchUpdate,
+  WorkbenchOptions,
+  WorkbenchInstance,
+  WordWorkbenchInstance,
+  WorkbookWorkbenchInstance,
+  PresentationWorkbenchInstance,
+  WordWorkbenchProps,
+  WorkbookWorkbenchProps,
+  PresentationWorkbenchProps,
+  WorkbenchQueueToken,
+  WorkbenchCommandQueue,
+  WorkbenchCommandSpec,
+  WorkbenchCommandGates,
+  WorkbenchCommandRegistry,
+  OfficeNumberFormatState,
+  WordSessionPrintOptions,
+  OfficeChromeProps,
+  RibbonToolProps,
+  RibbonGroupLauncher,
+  RibbonGroupProps,
+  RibbonSplitButtonProps,
+  RibbonLayoutProps,
+  OfficeMenuProps,
+  WorkbenchValues,
+  OfficeColorMenuProps,
+  OfficeComboBoxProps,
+  OfficeDialogTab,
+  OfficeDialogFooterButton,
+  OfficeDialogProps,
+  OfficeFieldListProps,
+  OfficeDockedPaneProps,
+  OfficeIconName,
+  OfficeIconProps,
+  CollaborationDrawerProps,
+} from "./react-workbench/index.js";

@@ -2,9 +2,9 @@ import { expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { createWordKernelSession, InMemoryChunkStore, formatWordBibliography, formatWordCitation, wordNodeHtml, WORD_ART_PAGE_BORDER_STYLES } from "@doffi/core";
 import type { WordCitationSource } from "@doffi/core";
-import { wordTableLayout } from "../../../packages/core/src/word-v3/table-layout.js";
-import { wordNativeText } from "../../../packages/core/src/word-v3/block-projection.js";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { wordTableLayout } from "../../../packages/core/src/word/table-layout.js";
+import { wordNativeText } from "../../../packages/core/src/word/block-projection.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 import { body, mutateDocx, styles } from "../shared/regression-fixtures.js";
 
@@ -275,7 +275,7 @@ it("MAC-COMP-01 retains emoji range, rich reply paragraphs, authors, UTC dates a
     const root = await session.addAnnotation(range, "原意见");
     await session.addAnnotation(range, "第一回复", {replyTo: root});
     await session.flush();
-    // Supply authoring data in native parts, independently of V3's plain-text command.
+    // Supply authoring data in native parts, independently of's plain-text command.
     const parts = unzipSync((await exportChunkedPackageToDocx(store)).bytes);
     let message = 0;
     parts["word/comments.xml"] = strToU8(strFromU8(parts["word/comments.xml"]!)

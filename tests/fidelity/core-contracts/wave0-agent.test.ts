@@ -2,11 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createPresentationKernelSession, createWordKernelSession, createWorkbookKernelSession, decodeOpLogFrame, decodeSyncFrame } from "@doffi/core";
 import type { ChunkPackageStore } from "@doffi/core";
 import * as digest from "../../../packages/core/dist/document/assets.js";
-import { syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
-import { readSemanticChunk, readDocumentOutline, buildOpsFromAgentPatch, validateAgentPatchForCommit } from "../../../packages/node/src/v3/agent-bridge.js";
-import type { SemanticNode } from "../../../packages/node/src/v3/agent-bridge.js";
-import { DetachedChunkStore } from "../../../packages/node/src/v3/detached-store.js";
-import { appendOps, nativeStore } from "../shared/v3-fixtures.js";
+import { syntheticWordEditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
+import { readSemanticChunk, readDocumentOutline, buildOpsFromAgentPatch, validateAgentPatchForCommit } from "../../../packages/node/src/chunked/agent-bridge.js";
+import type { SemanticNode } from "../../../packages/node/src/chunked/agent-bridge.js";
+import { DetachedChunkStore } from "../../../packages/node/src/chunked/detached-store.js";
+import { appendOps, nativeStore } from "../shared/fixtures.js";
 
 const clientOptions = { inlineFallback: true }, scoped = { concurrency: "scoped" } as const;
 const agent = { actorId: "bot", agentRunId: "one" };
@@ -14,7 +14,7 @@ function flatten(nodes: readonly SemanticNode[]): SemanticNode[] { return nodes.
 afterEach(() => vi.restoreAllMocks());
 
 it("Wave 0 scopes generation and commit to page 200 as a human edits page 1 and inserts a prefix during generation", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(200);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(200);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open({ initialChunkIds: ["s0.c0", "s0.c9"] });
     const read = await readSemanticChunk(store, { nodeIds: ["p199"] }, scoped);
@@ -49,7 +49,7 @@ it("Wave 0 scopes generation and commit to page 200 as a human edits page 1 and 
 });
 
 it("Wave 0 rebases before generation and rejects partial replacement both at submission and at review", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(5);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(5);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open();
     const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
@@ -148,7 +148,7 @@ it("Wave 0 reuses immutable style branches, isolates writes and projects a defin
 });
 
 it("Wave 0 scopes formatting by property and interval through acceptance", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open();
     const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
@@ -176,7 +176,7 @@ it.each([
     ["suggestion_overlay", "甲乙", 4],
     ["suggestion_overlay", "比原段落更长的一整段替换内容𠀀", 0],
 ] as const)("formats the result of a scoped %s replacement of two characters with %s (end %i)", async (mode, text, end) => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
     const to = end || text.length;
     const patch = { documentId: read.documentId, versionVector: read.versionVector, operations: [
@@ -199,7 +199,7 @@ it.each([
 });
 
 it.each(["format", "replace"] as const)("protects old characters around a longer replacement against a concurrent %s at commit and review", async action => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open();
     await human.formatText("p0", 0, 4, { bold: true });
@@ -231,7 +231,7 @@ it.each(["format", "replace"] as const)("protects old characters around a longer
 });
 
 it("rebases subsequent replacement and comment coordinates in patch order without persisting temporary identities", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open();
@@ -258,7 +258,7 @@ it("rebases subsequent replacement and comment coordinates in patch order withou
 });
 
 it("protects a prior insertion by the same actor when that actor formats new and existing text", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const read = await readSemanticChunk(store, { nodeIds: ["p0"] }, scoped);
     const first = await buildOpsFromAgentPatch(store, { documentId: read.documentId, versionVector: read.versionVector,
         operations: [{ op: "replaceText", nodeId: "p0", from: 0, to: 0, text: "旧" }] },
@@ -274,7 +274,7 @@ it("protects a prior insertion by the same actor when that actor formats new and
 });
 
 it("accepts scoped Word insertion at the seam of removed characters", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     await human.open();
     await human.deleteText("p0", 1, 3);
@@ -340,7 +340,7 @@ it("reviews a PPT replacement and format spanning its newly generated and origin
 });
 
 it("rechecks source deltas written while generating a scoped patch even if the manifest vector is unchanged", async () => {
-    const store: ChunkPackageStore = await syntheticWordV3EditorStore(1);
+    const store: ChunkPackageStore = await syntheticWordEditorStore(1);
     const human = createWordKernelSession({ actorId: "human", clientOptions, store });
     try {
         await human.open();

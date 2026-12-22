@@ -3,7 +3,7 @@ import { DocumentError } from "@doffi/core";
 import type { ChunkPackageStore, KernelAbortSignal, KernelMessageEndpoint } from "@doffi/core";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "./docx-chunk-codec.js";
 import type { DocxChunkImportOptions, DocxChunkExportOptions, DocxChunkImportResult } from "./docx-chunk-codec.js";
-import type { DocxExportResult } from "./docx-export.js";
+import type { DocxExportResult } from "./native-contracts.js";
 
 const protocol = "doffi/docx/1";
 type Protocol = typeof protocol | "doffi/pptx/1";

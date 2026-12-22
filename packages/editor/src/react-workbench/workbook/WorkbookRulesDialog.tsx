@@ -1,12 +1,12 @@
 import {useRef, useState} from "react";
 import type {ReactElement} from "react";
-import {createOpaqueId,DocumentError,workbookRuleVersion,workbookV3SheetMetadata} from "@doffi/core";
-import type {WorkbookConditionalRule,WorkbookDataValidation,WorkbookRuleEdit,WorkbookV3NativeVisualRule} from "@doffi/core";
+import {createOpaqueId,DocumentError,workbookRuleVersion,workbookSheetMetadata} from "@doffi/core";
+import type {WorkbookConditionalRule,WorkbookDataValidation,WorkbookRuleEdit,WorkbookNativeVisualRule} from "@doffi/core";
 import {OfficeDialog} from "../OfficeDialog.js";
 import {parseRange,rangeText} from "./workbook-ranges.js";
 import type {WorkbookPanelProps} from "./WorkbookPanels.js";
 
-type Rule=WorkbookConditionalRule|WorkbookDataValidation|WorkbookV3NativeVisualRule;
+type Rule=WorkbookConditionalRule|WorkbookDataValidation|WorkbookNativeVisualRule;
 type Compare=Extract<WorkbookConditionalRule,{kind:"cellIs"}>["operator"];
 const comparisons:Record<Compare,string>={between:"介于",notBetween:"不介于",equal:"等于",notEqual:"不等于",
   lessThan:"小于",lessThanOrEqual:"小于或等于",greaterThan:"大于",greaterThanOrEqual:"大于或等于"};
@@ -21,7 +21,7 @@ const color=(style:string|undefined,fallback:string)=>style?.match(/^v3-rule-\w+
 export function WorkbookRulesDialog({controller:c}:WorkbookPanelProps):ReactElement {
   const [data]=useState(()=>c.session.getStyles().workbook);
   const [sheet]=useState(()=>data.sheets.find(s=>s.sheetId===c.state.activeSheetId)!);
-  const [meta]=useState(()=>workbookV3SheetMetadata(sheet));
+  const [meta]=useState(()=>workbookSheetMetadata(sheet));
   const isValidation=c.rulesDialog==="validation";
   const [rules]=useState<readonly Rule[]>(()=>isValidation?meta.dataValidations??[]:
     [...meta.conditionalRules??[],...data.visualRules?.filter(rule=>rule.sheetId===sheet.sheetId)??[]].sort((a,b)=>a.priority-b.priority));

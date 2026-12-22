@@ -1,5 +1,6 @@
-import { assetDigest, captureWorkbookModel, DocumentError } from "@doffi/core";
-import type { WorkbookModel, WorkbookSnapshot } from "@doffi/core";
+import { assetDigest, DocumentError } from "@doffi/core";
+import { captureWorkbookModel } from "@doffi/core/internal";
+import type { LegacyWorkbookModel, LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { checkWindowCancellation, checkWindowIdentity } from "./window-source.js";
 import { workbookImageFootprint } from "./image-footprint.js";
 
@@ -7,7 +8,7 @@ export interface WorkbookAssetRequest { readonly documentId: string; readonly re
 export interface WorkbookAssetResponse { readonly documentId: string; readonly revision: number; readonly path: string; readonly bytes: Uint8Array }
 /** This source owns an already validated, authorized immutable workbook. */
 export interface WorkbookAssetSource {
-  readonly snapshot: WorkbookSnapshot;
+  readonly snapshot: LegacyWorkbookSnapshot;
   readAsset(request: WorkbookAssetRequest, signal: AbortSignal): Promise<WorkbookAssetResponse>;
 }
 export interface WorkbookAssetLimits {
@@ -22,7 +23,7 @@ export interface WorkbookPreparedAssets {
   dispose(): void;
 }
 
-export function modelAssetSource(model: WorkbookModel): WorkbookAssetSource {
+export function modelAssetSource(model: LegacyWorkbookModel): WorkbookAssetSource {
   model = captureWorkbookModel(model);
   const snapshot = model.snapshot();
   return Object.freeze({ snapshot, async readAsset(request: WorkbookAssetRequest, signal: AbortSignal): Promise<WorkbookAssetResponse> {

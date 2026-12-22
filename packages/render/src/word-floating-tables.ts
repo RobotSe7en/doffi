@@ -7,7 +7,8 @@ import {
 import type { WordFloatingPlacement } from "./word-floating-placement.js";
 import { needsWordTableLineExclusion } from "./word-center-wrap.js";
 import { resolveSourceCssLength } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleResolver } from "@doffi/core";
+import type { SourceStyleResolver } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { DocumentError } from "@doffi/core";
 import type { LayoutDiagnostic, RenderLimits, RenderedPage } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
@@ -34,7 +35,7 @@ const align = (
  * measured margins are view data; native coordinates stay in the source CSS. */
 export function composeWordFloatingTables(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
 ): {
   readonly active: boolean;

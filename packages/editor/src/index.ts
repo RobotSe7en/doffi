@@ -1,3 +1,56 @@
-export * from "./word-v3/index.js";
-export * from "./workbook-v3/index.js";
-export * from "./presentation-v3/index.js";
+export { WordEditorController, mountWordEditor } from "./editors/word/index.js";
+export type {
+  WordChromeOptions,
+  WordEditorOptions,
+  WordEditorMode,
+  WordSelection,
+  WordPoint,
+  WordRange,
+  WordTextPart,
+  WordCommands,
+  WordResize,
+  WordAnnotations,
+  WordFields,
+  WordReview,
+  WordPasteData,
+  WordEditorState,
+  WordSelectionFormat,
+  WordOutlineItem,
+  WordNumberingOption,
+  WordTableCellContext,
+  WordFindMatch,
+  WordFindOptions,
+  WordFindResult,
+  WordDefaultTemplate,
+  WordTemplateStorage,
+  WordAutoTextEntry,
+} from "./editors/word/index.js";
+export { WorkbookEditorController, mountWorkbookEditor } from "./editors/workbook/index.js";
+export type {
+  WorkbookEditorOptions,
+  WorkbookCellEdit,
+  WorkbookUISession,
+  FloatingWorkbookEditor,
+  FloatingWorkbookEditorOptions,
+  WorkbookEditorState,
+  WorkbookChromeOptions,
+  WorkbookSelectionSummary,
+  WorkbookFindMatch,
+  WorkbookFindOptions,
+  WorkbookActiveCellSnapshot,
+  WorkbookClipboardSnapshot,
+  WorkbookSelectionFormat,
+} from "./editors/workbook/index.js";
+export { PresentationEditorController, mountPresentationEditor } from "./editors/presentation/index.js";
+export type {
+  PresentationEditorOptions,
+  PresentationTextInputOptions,
+  PresentationTextSelection,
+  PresentationChromeOptions,
+  PresentationEditorState,
+  PresentationObjectStylePatch,
+  PresentationObjectSummary,
+  PresentationTableCellRef,
+  PresentationTextFormatState,
+  PresentationTextFormatValues,
+} from "./editors/presentation/index.js";

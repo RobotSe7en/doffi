@@ -1,5 +1,6 @@
 import { DocumentError, resolveWorkbookDisplayLocale, SourceStyleResolver, workbookBuiltinNumberFormat } from "@doffi/core";
-import type { DeepReadonly, DocumentReadLimits, SourceStyleMap, SourceStyleNode, WorkbookSnapshot, WorkbookStyleApplication, WorkbookTableStyleReference } from "@doffi/core";
+import type { DeepReadonly, DocumentReadLimits, SourceStyleMap, SourceStyleNode, WorkbookStyleApplication, WorkbookTableStyleReference } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { OutputOpc } from "../export/opc.js";
 import { declaration, empty } from "../export/xml.js";
 import { alignment, border, fill, flag, font, pattern } from "./style-values.js";
@@ -39,7 +40,7 @@ export class WorkbookStylesWriter {
   private readonly namedIds = new Map<string, number>();
   private readonly cellIndices = new Map<string, number>();
   private readonly dxfIndices = new Map<string, number>();
-  private readonly bindings: ReadonlyMap<string, NonNullable<WorkbookSnapshot["metadata"]["workbook"]["cellStyles"]>["bindings"][number]>;
+  private readonly bindings: ReadonlyMap<string, NonNullable<LegacyWorkbookSnapshot["metadata"]["workbook"]["cellStyles"]>["bindings"][number]>;
   private readonly named: readonly string[];
   private readonly names: readonly string[];
   private readonly normal: number;
@@ -55,7 +56,7 @@ export class WorkbookStylesWriter {
     }
   };
 
-  constructor(private readonly snapshot: WorkbookSnapshot, limits: DocumentReadLimits, private readonly losses: XlsxExportLoss[]) {
+  constructor(private readonly snapshot: LegacyWorkbookSnapshot, limits: DocumentReadLimits, private readonly losses: XlsxExportLoss[]) {
     this.resolver = new SourceStyleResolver(snapshot.styles.map(style => style.css), limits);
     const { workbook } = snapshot.metadata;
     this.themeScope = { tag: "section", attrs: { class: workbook.themeCssClass ?? "" }, parent: undefined };

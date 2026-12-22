@@ -1,5 +1,5 @@
 import { resolveSourceCssLength } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 const rowInsets = new WeakMap<HTMLTableRowElement, number>();
@@ -8,7 +8,7 @@ export function getWordRowHeightInset(row: HTMLTableRowElement): number {
   return rowInsets.get(row) ?? 0;
 }
 /** Exact native heights add the bottom cell margin. The view attribute carries
- * that measured inset through v3 fragment cloning without changing source. */
+ * that measured inset through fragment cloning without changing source. */
 export function getWordExactRowHeightInset(row: HTMLTableRowElement): number {
   const value = Number(row.dataset.sdkWordRowExactInset ?? 0);
   return Number.isFinite(value) && value >= 0 ? value : 0;
@@ -17,7 +17,7 @@ export function getWordExactRowHeightInset(row: HTMLTableRowElement): number {
 /** Native trHeight is not a CSS border-box height. Word adds the largest
  * bottom cell margin to exact heights; minimum heights reserve the cell's
  * margins and horizontal strokes as well. Keep these projections view-owned. */
-export function composeWordRowHeights(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): Map<HTMLTableRowElement, number> {
+export function composeWordRowHeights(document: Document, model: LayoutSource, scope?: HTMLTableElement): Map<HTMLTableRowElement, number> {
   const snapshot = model.snapshot(), exact = new Map<HTMLTableRowElement, number>();
   if (!snapshot.metadata.word) return exact;
   const view = document.defaultView!,

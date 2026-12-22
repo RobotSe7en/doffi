@@ -1,6 +1,6 @@
 import { DocumentError } from "../errors.js";
 import { freeze } from "../document/validation.js";
-import type { WorkbookModel, WorkbookRangeChange } from "../runtime.js";
+import type { LegacyWorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
 import { parseCalculationCellKey, workbookCalculationSource } from "./calculation-source.js";
 import type { ScalarResolved } from "./scalar.js";
@@ -25,7 +25,7 @@ function sameValue(a: ScalarResolved | undefined, b: ScalarResolved | undefined)
 /** Compare actual immutable models and optional completed batches. Imported
  * caches cannot stand in for a missing batch. Equal revision numbers do not
  * replace the private model/batch ownership checks. */
-export function readWorkbookChangeImpact(previous: WorkbookModel, model: WorkbookModel, previousCalculation?: WorkbookCalculationResult, calculation?: WorkbookCalculationResult): WorkbookChangeImpact {
+export function readWorkbookChangeImpact(previous: LegacyWorkbookModel, model: LegacyWorkbookModel, previousCalculation?: WorkbookCalculationResult, calculation?: WorkbookCalculationResult): WorkbookChangeImpact {
   previous = currentWorkbookModel(previous); model = currentWorkbookModel(model);
   if (!workbookSource(previous) || !workbookSource(model)) throw new DocumentError("InvalidOperation", "Workbook change impact requires validated first-party models.");
   const before = previous.snapshot().manifest, after = model.snapshot().manifest;

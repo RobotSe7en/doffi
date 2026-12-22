@@ -1,21 +1,21 @@
 import { useMemo,useState } from "react";
 import type { ReactElement } from "react";
-import { DocumentError,workbookV3SheetMetadata } from "@doffi/core";
+import { DocumentError,workbookSheetMetadata } from "@doffi/core";
 import type { OpEnvelope,WorkbookRange,WorkbookStructureCommand } from "@doffi/core";
-import { WorkbookV3CellAddress } from "../../workbook-v3/state.js";
+import { WorkbookCellAddress } from "../../editors/workbook/state.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
 
 type Branch=`sug:${string}`;
 const identity=(op:OpEnvelope)=>op.opId.actor+":"+op.opId.seq;
 const within=(range:WorkbookRange,row:number,column:number)=>row>=range.from.row && row<=range.to.row && column>=range.from.column && column<=range.to.column;
-const location=(range:WorkbookRange)=>WorkbookV3CellAddress(range.from.row,range.from.column)+":"+WorkbookV3CellAddress(range.to.row,range.to.column);
+const location=(range:WorkbookRange)=>WorkbookCellAddress(range.from.row,range.from.column)+":"+WorkbookCellAddress(range.to.row,range.to.column);
 function cell(op:OpEnvelope) {
   return op.payload.kind==="map-set" && op.payload.key==="cell" ?
     op.payload.value as unknown as {sheetId:string;row:number;column:number}:undefined;
 }
 function description(op:OpEnvelope):string {
   const at=cell(op);
-  if (at) return at.sheetId+" · "+WorkbookV3CellAddress(at.row,at.column);
+  if (at) return at.sheetId+" · "+WorkbookCellAddress(at.row,at.column);
   if (op.payload.kind!=="map-set" || op.payload.key!=="structure") return "工作簿";
   const command=op.payload.value as unknown as WorkbookStructureCommand;
   switch(command.kind) {
@@ -50,7 +50,7 @@ export function WorkbookReviewBar({controller:c}:WorkbookPanelProps): ReactEleme
   const areas=c.editor.selectionRanges(), range=areas[0]!,sheetId=c.state.activeSheetId;
   const data=branch ? c.session.getStyles().workbook:undefined;
   const sheet=data?.sheets.find(s=>s.sheetId===sheetId);
-  const metadata=useMemo(()=>sheet && workbookV3SheetMetadata(sheet),[sheet]);
+  const metadata=useMemo(()=>sheet && workbookSheetMetadata(sheet),[sheet]);
   const table=metadata?.tables?.find(t=>within(t.range,range.from.row,range.from.column));
   const visible=useMemo(()=>{
     if(scope==="global") return pending;

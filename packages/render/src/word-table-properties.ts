@@ -1,11 +1,11 @@
 import { wordEffectiveTableProperties, wordRowExceptionKey } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
 
 /** Resolve from the current source, including structural edits to the first
  * row. These properties are projections, never authoritative table edits. */
-export function wordTablePropertyResolver(model: ContentDocumentModel): (table: HTMLTableElement) => Record<string, string> {
+export function wordTablePropertyResolver(model: LayoutSource): (table: HTMLTableElement) => Record<string, string> {
   const snapshot = model.snapshot(),
     resolver = createModelSourceStyleResolver(model),
     project = createModelNodeProjector(model);
@@ -25,7 +25,7 @@ function firstRowHasWidth(table: HTMLTableElement): boolean {
     .getPropertyValue(wordRowExceptionKey("width")).trim();
 }
 
-export function composeWordTableProperties(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
+export function composeWordTableProperties(document: Document, model: LayoutSource, scope?: HTMLTableElement): void {
   const snapshot = model.snapshot(), resolve = wordTablePropertyResolver(model),
     ids = new Set(snapshot.metadata.word?.tables.map(table => table.nodeId));
   for (const table of scope ? [scope] : document.querySelectorAll<HTMLTableElement>("table[data-node-id]")) {

@@ -4,17 +4,17 @@ import { DocumentError, workbookSeriesUnit } from "@doffi/core";
 import type {
   WorkbookKernelSession,
   WorkbookRange,
-  WorkbookV3FillOptions,
+  WorkbookFillOptions,
 } from "@doffi/core";
-import type { WorkbookV3Editor } from "../../workbook-v3/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 export interface WorkbookFillSeriesDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly session: WorkbookKernelSession;
-  readonly editor: WorkbookV3Editor;
+  readonly editor: WorkbookEditorController;
   readonly run: <T>(action: () => Promise<T>) => Promise<T>;
-  readonly format: WorkbookV3FillOptions["format"];
+  readonly format: WorkbookFillOptions["format"];
 }
 export function WorkbookFillSeriesDialog(
   props: WorkbookFillSeriesDialogProps,

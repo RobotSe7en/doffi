@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
-import { presentationV3TableCells } from "../../presentation-v3/state.js";
+import { presentationTableCells } from "../../editors/presentation/state.js";
 import type { PresentationRuntime } from "./presentation-runtime.js";
 
 interface Match {
@@ -35,7 +35,7 @@ async function search(
     if (signal.aborted || runtime.disposed) break;
     for (const object of view.objects) {
       const ids = object.kind === "table"
-        ? presentationV3TableCells(view, object.nodeId).map(cell => cell.cellNodeId)
+        ? presentationTableCells(view, object.nodeId).map(cell => cell.cellNodeId)
         : object.kind === "geometry" || object.kind === "text" ? [object.nodeId] : [];
       for (const sourceId of ids) {
         const text = view.nodes.get(sourceId)?.text;

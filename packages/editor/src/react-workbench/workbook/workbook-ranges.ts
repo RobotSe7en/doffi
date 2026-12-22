@@ -1,10 +1,10 @@
 import { DocumentError } from "@doffi/core";
 import type { WorkbookRange } from "@doffi/core";
-import { WorkbookV3CellAddress } from "../../workbook-v3/state.js";
+import { WorkbookCellAddress } from "../../editors/workbook/state.js";
 
 export function rangeText(range: WorkbookRange): string {
-  const a = WorkbookV3CellAddress(range.from.row, range.from.column);
-  const b = WorkbookV3CellAddress(range.to.row, range.to.column);
+  const a = WorkbookCellAddress(range.from.row, range.from.column);
+  const b = WorkbookCellAddress(range.to.row, range.to.column);
   return a === b ? a : a + ":" + b;
 }
 

@@ -3,6 +3,12 @@ import { isBuiltin } from "node:module";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+export { checkDeclarations } from "./check-declarations.mjs";
+
+const internalConsumers = new Map([
+  ["@doffi/core/internal", ["packages/office", "packages/render", "packages/editor", "packages/node"]],
+  ["@doffi/render/internal", ["packages/editor", "packages/node"]],
+]);
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
 const layers = {
@@ -85,11 +91,22 @@ export function checkBoundaries(root = repositoryRoot) {
     }
 
     for (const file of sourceFiles(resolve(project.directory, "src"))) {
+      const entry = ["src/index.ts", "src/react.ts"].includes(relative(project.directory, file).split(sep).join("/"));
+      if (entry && project.path !== "apps/playground") {
+        const ast = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+        if (ast.statements.some(node => ts.isExportDeclaration(node) && (!node.exportClause || ts.isNamespaceExport(node.exportClause))))
+          report(file, "Use explicit named exports at public entries");
+      }
       for (const specifier of moduleReferences(file)) {
         if (specifier === null) {
           report(file, "Module references must be string literals so package boundaries can be checked");
           continue;
         }
+        const consumers = internalConsumers.get(specifier);
+        if (consumers && !consumers.includes(project.path)) report(file, "Unauthorized internal dependency " + specifier);
+        if (entry && (consumers || (specifier.startsWith(".") &&
+          resolve(dirname(file), specifier).replace(/\.[jt]s$/, "") === resolve(project.directory, "src/internal"))))
+          report(file, "Public entry references an internal module");
         if (isBuiltin(specifier)) {
           if (project.path !== "packages/node") report(file, "Node builtin is forbidden: " + specifier);
           continue;

@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
-import { assembleWordPackage, createWordKernelSession, openDocument, wordNodeHtml } from "../../../packages/core/src/index.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
+import { createWordKernelSession, wordNodeHtml } from "../../../packages/core/src/index.js";
+import { assembleWordPackage, openDocument } from "../../../packages/core/src/internal.js";
 
 it("MAC-WORD-OPTIONS keeps native page, section, bibliography, template and protection settings in reversible Kernel records", async()=>{
  const {session,store}=await dailyWord();try{

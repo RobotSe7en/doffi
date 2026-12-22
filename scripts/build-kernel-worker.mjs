@@ -50,8 +50,8 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
   await build({ configFile: false, logLevel: "error", build: {
     emptyOutDir: false, target: "es2019",
-    outDir: fileURLToPath(new URL("packages/core/dist/workbook-v3/", root)),
+    outDir: fileURLToPath(new URL("packages/core/dist/workbook/columnar/", root)),
     rolldownOptions: { output: { banner: "/*! @license\n" + notice + "\n*/", comments: { legal: true } } },
-    lib: { entry: fileURLToPath(new URL("packages/core/src/workbook-v3/worker-entry.ts", root)), formats: ["iife"], name: "DoffiWorkbookWorker", fileName: () => "workbook-worker.js" },
+    lib: { entry: fileURLToPath(new URL("packages/core/src/workbook/columnar/worker-entry.ts", root)), formats: ["iife"], name: "DoffiWorkbookWorker", fileName: () => "workbook-worker.js" },
   } });
 }

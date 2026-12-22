@@ -96,9 +96,6 @@ class CommentMapper {
     }
   }
 }
-export function mapThreadedComments(native: NativeThreads, threads: readonly NativeCommentThread[], content: WorkbookContent, documentId: string): WorkbookCommentRecords {
-  const mapper = new CommentMapper(content, documentId); mapper.modern(native, threads); return mapper.records;
-}
 export function mapWorkbookComments(native: NativeThreads, threads: readonly NativeCommentThread[], notes: NativeClassicNotes, boxes: ReadonlyMap<string, NativeNoteBoxSources>, content: WorkbookContent, documentId: string): WorkbookCommentRecords {
   const roots = new Map(threads.map(thread => [thread.root.id, thread])), matched = new Set<string>();
   const recovery = new Map<string, RecoveryReason[]>(), orphans = new Map<string, string>(), legacyUids = new Map<string, string[]>(), classic: NativeClassicNotes["notes"][number][] = [];

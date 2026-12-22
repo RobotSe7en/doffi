@@ -18,7 +18,7 @@ async function session(bytes: Uint8Array) {
   return { store, kernel };
 }
 
-describe("macOS PowerPoint parity through the current v3 Kernel and codec", () => {
+describe("macOS PowerPoint parity through the current Kernel and codec", () => {
   it.each(["10-notes", "13-multi-slide"])("gives the notes master an independent theme part across two exports of %s", async name => {
     let bytes: Uint8Array = await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url));
     for (let pass = 0; pass < 2; pass++) {

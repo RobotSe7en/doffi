@@ -1,6 +1,6 @@
-import type { WordV3PageBoundary } from "./word-v3/page-projection.js";
+import type { WordPageBoundary } from "./word/page-projection.js";
 import { DocumentError } from "@doffi/core";
-import type { WorkbookV3ResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
+import type { WorkbookResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 
 /** Font names stay in the source. This report describes only the current preview. */
 export interface FontResolution {
@@ -108,7 +108,7 @@ interface RenderReport {
 }
 
 export interface WordRenderReport extends RenderReport {
-  readonly v3PageBoundaries?: readonly WordV3PageBoundary[];
+  readonly pageBoundaries?: readonly WordPageBoundary[];
   readonly kind?: "document";
 }
 export interface RenderedSlide {
@@ -176,23 +176,23 @@ export interface RenderOptions {
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
   | { readonly ok: false; readonly error: DocumentErrorData };
-/** Authorized read-only package transfer for the managed Word v3 print bridge. */
-export interface BrowserWordV3Package {
+/** Authorized read-only package transfer for the managed Word print bridge. */
+export interface BrowserWordPackage {
   readonly manifestBase64: string;
   readonly tokens: ChunkStyleTokens;
   readonly themeCss: string;
   readonly chunks: readonly { readonly chunkId: string; readonly snapshotBase64?: string; readonly opLogBase64?: string }[];
   readonly assets: readonly { readonly sha256: string; readonly bytesBase64: string }[];
 }
-/** Authorized read-only package transfer for the managed Presentation v3 print bridge. */
-export type BrowserPresentationV3Package = BrowserWordV3Package;
+/** Authorized read-only package transfer for the managed Presentation print bridge. */
+export type BrowserPresentationPackage = BrowserWordPackage;
 
-/** Current canonical v3 rule projections for complete workbook output. */
-export interface BrowserWorkbookV3VisualPayload {
+/** Current canonical rule projections for complete workbook output. */
+export interface BrowserWorkbookVisualPayload {
   readonly themeCss: string;
   readonly sheets: readonly {
     readonly sheetId: string;
-    readonly rules: readonly WorkbookV3ResolvedVisualRule[];
+    readonly rules: readonly WorkbookResolvedVisualRule[];
     readonly cells: readonly { readonly row: number; readonly column: number; readonly value: number; readonly ruleIds: readonly string[] }[];
     readonly issues: readonly { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }[];
   }[];
@@ -201,9 +201,9 @@ export interface BrowserWorkbookV3VisualPayload {
   readonly scale: number;
 }
 export interface BrowserRenderBridge {
-  paintWorkbookV3Visuals(payload: BrowserWorkbookV3VisualPayload): BrowserRenderResult;
-  mountWordV3(input: BrowserWordV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
-  mountPresentationV3(input: BrowserPresentationV3Package, options?: RenderOptions): Promise<BrowserRenderResult>;
+  paintWorkbookVisuals(payload: BrowserWorkbookVisualPayload): BrowserRenderResult;
+  mountWord(input: BrowserWordPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
+  mountPresentation(input: BrowserPresentationPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(
     files: readonly (readonly [string, string])[],
     options?: RenderOptions,

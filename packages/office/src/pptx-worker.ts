@@ -1,8 +1,8 @@
 import type { ChunkPackageStore, KernelAbortSignal, KernelMessageEndpoint } from "@doffi/core";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "./pptx-chunk-codec.js";
 import type { PptxChunkImportResult } from "./pptx-chunk-codec.js";
-import type { PptxImportOptions } from "./pptx-import.js";
-import type { PptxExportOptions, PptxExportResult } from "./pptx-export.js";
+import type { PptxImportOptions } from "./native-contracts.js";
+import type { PptxExportOptions, PptxExportResult } from "./pptx-export/types.js";
 import { runNativeCodec, startNativeCodec } from "./docx-worker.js";
 
 const protocol = "doffi/pptx/1";

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { openDocument } from '../../../packages/core/src/index.js';
+import { openDocument } from "../../../packages/core/src/internal.js";
 import type { WorkbookDocumentMetadata, WorkbookManifest, WorkbookValue } from '../../../packages/core/src/index.js';
 
 const encoder = new TextEncoder();

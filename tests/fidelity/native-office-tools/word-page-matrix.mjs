@@ -6,11 +6,11 @@ import { basename } from "node:path";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importDocxToChunkedPackage } from "@doffi/office";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
-import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
+import { createWordEditorBrowser } from "../../performance/stress/word-editor-benchmark.mjs";
 
 const inputs = process.argv.slice(2);
 assert(inputs.length);
-const harness = await createWordV3EditorBrowser();
+const harness = await createWordEditorBrowser();
 try {
   for (const input of inputs) {
     const documentId = "word-pages";
@@ -31,16 +31,16 @@ try {
     const result = await harness.page.evaluate(
       async (data) => {
         const w = window,
-          fonts = w.wordV3Fonts;
-        const session = w.wordV3.createWordKernelSession({
-          store: await w.wordV3Store(data),
+          fonts = w.wordFonts;
+        const session = w.doffiWord.createWordKernelSession({
+          store: await w.wordStore(data),
           actorId: "pages",
           clientOptions: { inlineFallback: true },
         });
         await session.open();
         const host = document.getElementById("host"),
           errors = [];
-        const editor = w.WordV3Editor.mountWordV3Editor(host, {
+        const editor = w.WordEditorController.mountWordEditor(host, {
           session,
           mode: "readonly",
           canvas: { background: false, fonts },
@@ -54,7 +54,7 @@ try {
           await editor.idle();
           const pageInfo = (page) => {
             const rect = page.getBoundingClientRect();
-            const body = page.querySelector(".word-v3-body");
+            const body = page.querySelector(".doffi-word-body");
             return {
               width: Math.round(rect.width),
               height: Math.round(rect.height),
@@ -80,7 +80,7 @@ try {
               pages.push(
                 pageInfo(
                   stage.querySelector(
-                    '.word-v3-page[data-word-page-index="' + i + '"]',
+                    '.doffi-word-page[data-word-page-index="' + i + '"]',
                   ),
                 ),
               );
@@ -91,7 +91,7 @@ try {
           editor.setMode("edit");
           await editor.idle();
           const edit = await capture();
-          const printed = await w.wordV3.renderWordV3Print(session, { fonts });
+          const printed = await w.doffiWord.renderWordPrint(session, { fonts });
           try {
             const print = printed.pages.map(pageInfo);
             return {

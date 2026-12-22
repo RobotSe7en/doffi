@@ -8,7 +8,8 @@ import {
   isDocumentTextBoundary,
   resolveSourceCssLength,
 } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, SourceStyleResolver, WordDrawing } from "@doffi/core";
+import type { DeepReadonly, SourceStyleResolver, WordDrawing } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits, RenderedPage } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
@@ -60,7 +61,7 @@ export interface WordCenterWrap {
 }
 export function wordCenterWrap(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
 ): WordCenterWrap {
   const snapshot = model.snapshot(),

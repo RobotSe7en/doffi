@@ -1,14 +1,14 @@
 import {useEffect, useState} from "react";
 import type {ReactElement} from "react";
-import type {WorkbookV3CommentEdit,WorkbookV3CommentThread} from "@doffi/core";
-import {WorkbookV3CellAddress} from "../../workbook-v3/state.js";
+import type {WorkbookCommentEdit,WorkbookCommentThread} from "@doffi/core";
+import {WorkbookCellAddress} from "../../editors/workbook/state.js";
 import type {WorkbookController} from "./workbook-controller.js";
 
-type Thread=WorkbookV3CommentThread;
+type Thread=WorkbookCommentThread;
 const location=(t:Thread) => {
   if (!t.range) return "待定位";
-  const {from,to}=t.range, first=WorkbookV3CellAddress(from.row,from.column);
-  return from.row===to.row && from.column===to.column ? first : first+":"+WorkbookV3CellAddress(to.row,to.column);
+  const {from,to}=t.range, first=WorkbookCellAddress(from.row,from.column);
+  return from.row===to.row && from.column===to.column ? first : first+":"+WorkbookCellAddress(to.row,to.column);
 };
 type Draft={kind:"edit"|"reply";replyId?:string;value:string;version:string;id:string}|{kind:"add";format:"classic"|"modern";value:string};
 
@@ -39,7 +39,7 @@ export function WorkbookComments({controller:c}:{controller:WorkbookController})
     return ()=>{el.removeEventListener("pointermove",move);el.removeEventListener("pointerleave",clear);el.removeEventListener("wheel",clear);};
   },[c,threads,panel]);
   if (!panel) return tip ? <div role="tooltip" className="wb-comment-tip" style={{left:tip.x,top:tip.y}}><b>{location(tip.thread)} · {tip.thread.root.author}</b><p>{tip.thread.root.text.slice(0,260)}</p></div>:null;
-  const submit=(edit:WorkbookV3CommentEdit)=>{
+  const submit=(edit:WorkbookCommentEdit)=>{
     void c.run(async()=>{
       await c.session.editComment(sheetId,edit);
       if (edit.kind==="add") {

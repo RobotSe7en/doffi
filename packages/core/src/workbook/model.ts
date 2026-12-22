@@ -1,6 +1,6 @@
 import { ident, parse, walk } from "css-tree";
 import type { WorkbookManifest } from "../contracts/document.js";
-import type { DocumentReadLimits, WorkbookReadLimits, WorkbookModel, WorkbookCell, WorkbookWindow, WorkbookSnapshot } from "../runtime.js";
+import type { DocumentReadLimits, WorkbookReadLimits, LegacyWorkbookModel, LegacyWorkbookCell, LegacyWorkbookWindow, LegacyWorkbookSnapshot } from "../runtime.js";
 import { parseContract } from "../schema-registry.js";
 import { normalizeCss } from "../document/css.js";
 import { assetDigest, validateAssets } from "../document/assets.js";
@@ -42,25 +42,24 @@ interface WorkbookModelInternals {
   readonly workbookLimits: WorkbookReadLimits;
 }
 
-const modelInternals = new WeakMap<WorkbookModel, WorkbookModelInternals>();
 
 function assembleWorkbookModel(
-  snapshot: WorkbookSnapshot,
+  snapshot: LegacyWorkbookSnapshot,
   files: Map<string, Uint8Array>,
   internals: WorkbookModelInternals,
-): WorkbookModel {
+): LegacyWorkbookModel {
   const { sheets, chunks, chunkPaths, assetPaths, references, classes, bindingKey, stylesheetNodes, contentCssNodes, content, limits: documentLimits, workbookLimits: limits } = internals;
   // Foreground values/rules and one authorized read-ahead window coexist.
   // Keep the same 8-Mi-code-unit byte protection while bounding both windows.
   const decodedCells = new WorkbookCellReadCache(Math.min(10000, limits.maxWindowCells * 2));
-  function readWindow(window: WorkbookWindow): readonly WorkbookCell[] {
+  function readWindow(window: LegacyWorkbookWindow): readonly LegacyWorkbookCell[] {
     if (Object.keys(window).some(key => !["sheetId", "row", "column", "rows", "columns"].includes(key))
       || ![window.row, window.column, window.rows, window.columns].every(Number.isSafeInteger)
       || window.row < 0 || window.column < 0 || window.rows <= 0 || window.columns <= 0
       || window.row + window.rows > MAX_SHEET_ROWS || window.column + window.columns > MAX_SHEET_COLUMNS) invalid("Invalid workbook window.");
     checkLimit(window.rows * window.columns, limits.maxWindowCells);
     const sheet = sheets.get(window.sheetId); if (!sheet) invalid("A workbook query references an unknown worksheet.");
-    const cells: WorkbookCell[] = [];
+    const cells: LegacyWorkbookCell[] = [];
     for (let row = Math.floor(window.row / CHUNK_ROWS); row <= Math.floor((window.row + window.rows - 1) / CHUNK_ROWS); row++) {
       for (let column = Math.floor(window.column / CHUNK_COLUMNS); column <= Math.floor((window.column + window.columns - 1) / CHUNK_COLUMNS); column++) {
         const chunk = sheet.get(row * (MAX_SHEET_COLUMNS / CHUNK_COLUMNS) + column);
@@ -70,7 +69,7 @@ function assembleWorkbookModel(
     cells.sort((a, b) => a.row - b.row || a.column - b.column);
     return Object.freeze(cells);
   }
-  function getCell(sheetId: string, row: number, column: number): WorkbookCell | undefined {
+  function getCell(sheetId: string, row: number, column: number): LegacyWorkbookCell | undefined {
     if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column) || row < 0 || column < 0 || row >= MAX_SHEET_ROWS || column >= MAX_SHEET_COLUMNS) invalid("Invalid workbook window.");
     const sheet = sheets.get(sheetId); if (!sheet) invalid("A workbook query references an unknown worksheet.");
     const known = decodedCells.get(sheetId, row, column); if (known) return known;
@@ -78,7 +77,7 @@ function assembleWorkbookModel(
     const cell = chunk?.getCell(row, column);
     return cell ? decodedCells.read(sheetId, cell) : undefined;
   }
-  const model: WorkbookModel = Object.freeze({
+  const model: LegacyWorkbookModel = Object.freeze({
     kind: "workbook", snapshot: () => snapshot, getNode: (nodeId: string) => content?.getNode(nodeId),
     readWindow,
     getAsset(path: string, maxBytes = documentLimits.maxFileBytes): Uint8Array | undefined {
@@ -95,49 +94,12 @@ function assembleWorkbookModel(
     ...(contentCssNodes === undefined ? {} : { contentCssNodes }),
     releaseReads() { decodedCells.clear(); for (const chunk of chunks) chunk.index.releaseText(); },
     limits: documentLimits, workbookLimits: limits, ...(content ? { content } : {}) });
-  modelInternals.set(model, internals);
   return model;
-}
-
-/** Advance only the revision and live annotation bindings of an already validated workbook model. */
-export function rebaseWorkbookModel(previous: WorkbookModel, revision: number): WorkbookModel {
-  const internals = modelInternals.get(previous);
-  const source = workbookSource(previous);
-  if (!internals || !source) invalid("Rebasing requires an owned workbook model.");
-  const prevSnapshot = previous.snapshot();
-  const manifest = freeze({ ...prevSnapshot.manifest, revision });
-  const annotationsChanged = prevSnapshot.annotations.some(
-    (annotation) => annotation.status !== "needs_reanchor" && annotation.baseRevision !== revision,
-  );
-  const annotations = freeze(
-    annotationsChanged
-      ? prevSnapshot.annotations.map((annotation) =>
-          annotation.status === "needs_reanchor" ? annotation : { ...annotation, baseRevision: revision },
-        )
-      : prevSnapshot.annotations,
-  );
-  const files = new Map(source.files);
-  files.set("manifest.json", encode(JSON.stringify(manifest)));
-  if (annotationsChanged) files.set(manifest.annotations, encode(JSON.stringify(annotations)));
-  let total = 0;
-  for (const bytes of files.values()) {
-    checkLimit(bytes.byteLength, internals.limits.maxFileBytes);
-    total += bytes.byteLength;
-  }
-  checkLimit(total, internals.limits.maxPackageBytes);
-  const snapshot: WorkbookSnapshot = freeze({
-    manifest,
-    metadata: prevSnapshot.metadata,
-    annotations,
-    styles: prevSnapshot.styles,
-    ...(prevSnapshot.content ? { content: prevSnapshot.content } : {}),
-  });
-  return assembleWorkbookModel(snapshot, files, internals);
 }
 
 /** Receives an isolated package copy. Indexed chunks take sole ownership of their
  * stored bytes; the remaining map retains only non-chunk package files. */
-export function openWorkbookModel(files: Map<string, Uint8Array>, manifest: WorkbookManifest, documentLimits: DocumentReadLimits, inputLimits?: Partial<WorkbookReadLimits>, previous?: WorkbookModel): WorkbookModel {
+export function openWorkbookModel(files: Map<string, Uint8Array>, manifest: WorkbookManifest, documentLimits: DocumentReadLimits, inputLimits?: Partial<WorkbookReadLimits>, previous?: LegacyWorkbookModel): LegacyWorkbookModel {
   const steps = openWorkbookModelSteps(files, manifest, documentLimits, inputLimits, previous);
   for (;;) { const next = steps.next(); if (next.done) return next.value ?? invalid("Workbook model loading did not complete."); }
 }
@@ -146,7 +108,7 @@ export function openWorkbookModel(files: Map<string, Uint8Array>, manifest: Work
  * registered. The synchronous reader consumes these exact same steps. The
  * optional digest memo belongs solely to the current transaction serializer;
  * public opens never supply it or borrow its private byte identities. */
-export function* openWorkbookModelSteps(files: Map<string, Uint8Array>, manifest: WorkbookManifest, documentLimits: DocumentReadLimits, inputLimits?: Partial<WorkbookReadLimits>, previous?: WorkbookModel, ownedChunkDigests?: WeakMap<Uint8Array, string>): Generator<{ completed: number; total: number }, WorkbookModel | undefined> {
+export function* openWorkbookModelSteps(files: Map<string, Uint8Array>, manifest: WorkbookManifest, documentLimits: DocumentReadLimits, inputLimits?: Partial<WorkbookReadLimits>, previous?: LegacyWorkbookModel, ownedChunkDigests?: WeakMap<Uint8Array, string>): Generator<{ completed: number; total: number }, LegacyWorkbookModel | undefined> {
   const limits = readLimits(inputLimits);
   const prior = previous ? workbookSource(previous) : undefined, priorSnapshot = previous?.snapshot(), priorStyles = priorSnapshot?.styles;
   const reuseMetadata =
@@ -270,7 +232,7 @@ export function* openWorkbookModelSteps(files: Map<string, Uint8Array>, manifest
   const chunkPaths = new Map(chunks.map(chunk => [chunk.path, chunk.index]));
   const assetPaths = new Set(manifest.assets.map(asset => asset.path));
   const references = workbookReferences(metadata.workbook);
-  const snapshot: WorkbookSnapshot = freeze({ manifest, metadata, annotations, styles, ...(content ? { content: { path: manifest.content!, html: content.html } } : {}) });
+  const snapshot: LegacyWorkbookSnapshot = freeze({ manifest, metadata, annotations, styles, ...(content ? { content: { path: manifest.content!, html: content.html } } : {}) });
   const internals: WorkbookModelInternals = {
     sheets,
     chunks,

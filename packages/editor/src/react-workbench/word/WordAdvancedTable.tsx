@@ -1,7 +1,7 @@
 import { useState, type ReactElement } from "react";
 import { DocumentError, type WordNodeView } from "@doffi/core";
 import { evaluateWordTableFormulaFromNode } from "@doffi/render";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { wordTableCells } from "../../editors/word/state.js";
 import type { WorkbenchCommandSpec } from "../command-registry.js";
 import { WordDialogFrame } from "./WordParagraphDialogs.js";
 import { wordOptions, WordField, WordFlag } from "./WordFields.js";
@@ -13,11 +13,11 @@ const sides = ["top", "right", "bottom", "left"] as const;
 const names = ["上", "右", "下", "左"];
 const css = (n: WordNodeView, key: string, fallback = ""): string => String(n.properties["css:" + key] ?? fallback);
 
-const tableGrids = new WeakMap<WordNodeView, ReturnType<typeof wordV3TableCells>>();
+const tableGrids = new WeakMap<WordNodeView, ReturnType<typeof wordTableCells>>();
 function tableGrid(table: WordNodeView) {
   let grid = tableGrids.get(table);
   if (!grid) {
-    grid = wordV3TableCells(table);
+    grid = wordTableCells(table);
     tableGrids.set(table, grid);
   }
   return grid;

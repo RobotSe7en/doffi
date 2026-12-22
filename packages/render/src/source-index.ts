@@ -1,5 +1,6 @@
 import { DocumentError, isDocumentTextBoundary } from "@doffi/core";
-import type { Anchor, DeepReadonly, ContentDocumentModel, Rectangle, TextRange } from "@doffi/core";
+import type { Anchor, DeepReadonly, Rectangle, TextRange } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderedPage } from "./contracts.js";
 import { FNV1A_OFFSET, fnv1aString, fnv1aUint32 } from "./fnv1a.js";
 import { viewNodeRole } from "./view-nodes.js";
@@ -191,7 +192,7 @@ export class PreviewSource {
     }
   }
 
-  constructor(document: Document, model: ContentDocumentModel) {
+  constructor(document: Document, model: LayoutSource) {
     this.document = document;
     this.model = model;
     const documentRoot = document.querySelector<HTMLElement>(
@@ -205,7 +206,7 @@ export class PreviewSource {
       (node) => node.dataset.nodeId!,
     );
   }
-  private readonly model: ContentDocumentModel;
+  private readonly model: LayoutSource;
   /** Text splitting at measured line boundaries changes DOM positions, never source offsets. */
   reindex(): void {
     this.elements.clear();
@@ -373,7 +374,7 @@ export class PreviewSource {
     });
   }
 
-  textAnchor(range: Range, model: ContentDocumentModel): Anchor | undefined {
+  textAnchor(range: Range, model: LayoutSource): Anchor | undefined {
     if (range.collapsed) return undefined;
     if (!this.contains(range.startContainer) || !this.contains(range.endContainer))
       throw new DocumentError("InvalidOperation", "文字选择必须位于同一正文内容域。");

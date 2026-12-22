@@ -1,7 +1,7 @@
 import type { AssetStreamProvider, ChunkStore } from "../kernel/types.js";
 import type { ChunkStyleTokens } from "./schema.js";
 
-/** Additive host-owned package persistence shared by the three v3 formats. */
+/** Additive host-owned package persistence shared by the three formats. */
 export interface ChunkPackageStore extends ChunkStore, AssetStreamProvider {
   /** putAsset atomically maintains manifest.assetIndex when true. */
   readonly managesAssetIndex?: boolean;

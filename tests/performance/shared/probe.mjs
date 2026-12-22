@@ -80,7 +80,7 @@ export function installProbe(host) {
     if (!current) return;
     if (lastFrame !== undefined) current.frames.push(time - lastFrame);
     lastFrame = time;
-    if (host.editor && host.format === "word" && !host.editor.canvas.stage.querySelector(".word-v3-page"))
+    if (host.editor && host.format === "word" && !host.editor.canvas.stage.querySelector(".doffi-word-page"))
       current.blankFrames++;
     current.raf = requestAnimationFrame(tick);
   }

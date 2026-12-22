@@ -1,8 +1,8 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookCell } from "@doffi/core";
+import type { LegacyWorkbookCell } from "@doffi/core/internal";
 
 export const workbookCellSourceAttributes: ReadonlySet<string> = new Set(["data-column", "data-value-type", "data-value", "data-formula", "data-cache-state", "data-format-id", "class"]);
-export function checkWorkbookCellSource(source: WorkbookCell, attribute: (name: string) => string | null, text: string): void {
+export function checkWorkbookCellSource(source: LegacyWorkbookCell, attribute: (name: string) => string | null, text: string): void {
   const value = attribute("data-value"), equalValue = source.value.type === "number" ? value !== null && value.trim() !== "" && Number(value) === source.value.value
     : source.value.type === "boolean" ? value === String(source.value.value) : source.value.type === "error" ? value === source.value.value : value === null;
   if (attribute("data-column") !== String(source.column) || attribute("data-value-type") !== source.value.type
@@ -15,7 +15,7 @@ export function checkWorkbookCellSource(source: WorkbookCell, attribute: (name: 
 /** Exact small fast path for canonical, entity-free plain cells. Anything
  * requiring HTML decoding or rich structure uses the existing inert DOM parser.
  * No input markup is inserted or silently stripped by this classifier. */
-export function checkedPlainWorkbookAttributes(source: WorkbookCell): ReadonlyMap<string, string> | undefined {
+export function checkedPlainWorkbookAttributes(source: LegacyWorkbookCell): ReadonlyMap<string, string> | undefined {
   const html = source.html;
   if (typeof html !== "string" || html.length > 8 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "Workbook cell HTML exceeds its source budget.");
   if (!html.startsWith("<td") || !/[\t\n\f >]/.test(html[3] ?? "") || !html.endsWith("</td>") || /[&\r\u0000]/.test(html)) return undefined;
@@ -32,4 +32,4 @@ export function checkedPlainWorkbookAttributes(source: WorkbookCell): ReadonlyMa
   checkWorkbookCellSource(source, name => attributes.get(name) ?? null, body);
   return attributes;
 }
-export function checkedPlainWorkbookCell(source: WorkbookCell): boolean { return checkedPlainWorkbookAttributes(source) !== undefined; }
+export function checkedPlainWorkbookCell(source: LegacyWorkbookCell): boolean { return checkedPlainWorkbookAttributes(source) !== undefined; }

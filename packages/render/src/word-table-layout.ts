@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { composeWordRowHeights } from "./word-row-heights.js";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, ownViewStyle, ownViewAttribute, viewNodeRole } from "./view-nodes.js";
@@ -7,7 +7,7 @@ import { markViewNode, ownViewStyle, ownViewAttribute, viewNodeRole } from "./vi
 export function composeWordTableLayout(
   document: Document,
   limits: Readonly<RenderLimits>,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   scope?: HTMLTableElement,
   rowHeights?: ReadonlyMap<HTMLTableRowElement, number>,
 ): void {

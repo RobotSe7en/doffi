@@ -1,4 +1,4 @@
-import type { DeepReadonly, WorkbookModel, WorkbookRangeChange } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import type { WorkbookValue } from "../contracts/workbook.js";
 import type { WorkbookReferenceArea, WorkbookReferenceLocation } from "./reference.js";
 import type { FormulaExpression } from "./formula.js";
@@ -47,7 +47,7 @@ function formulaChunk(records: readonly FormulaRecord[]): FormulaChunk {
   for (const record of records) { dependencies += record.dependencies.length; volatile ||= record.volatile; }
   return { records, dependencies, volatile };
 }
-interface Graph { readonly model: WorkbookModel; readonly namespace: string; readonly records: Map<string, FormulaRecord>; readonly chunks: Map<ChunkIndex, FormulaChunk>;
+interface Graph { readonly model: LegacyWorkbookModel; readonly namespace: string; readonly records: Map<string, FormulaRecord>; readonly chunks: Map<ChunkIndex, FormulaChunk>;
   readonly reverse: WorkbookDependencyIndex; readonly points: WorkbookDependencyIndex; readonly dependencies: number; readonly volatile: boolean }
 interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly contextKey: string; readonly localeKey: string;
   readonly expressionCodeUnits: number; readonly outputCodeUnits: number }
@@ -65,16 +65,16 @@ class DependencyPending { constructor(readonly record: FormulaRecord) {} }
 
 /** A calculator retains derived results for one authorized source/provider.
  * Results are installed atomically after cancellation and revision guards. */
-export function createWorkbookCalculator(source: WorkbookModel | (() => WorkbookModel), input: Partial<WorkbookCalculationLimits> = {}, previous?: WorkbookCalculationResult): WorkbookCalculator {
+export function createWorkbookCalculator(source: LegacyWorkbookModel | (() => LegacyWorkbookModel), input: Partial<WorkbookCalculationLimits> = {}, previous?: WorkbookCalculationResult): WorkbookCalculator {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(name => !Object.hasOwn(DEFAULT_WORKBOOK_CALCULATION_LIMITS, name)) || Object.values(input).some(value => !Number.isSafeInteger(value) || value! < 1)) throw new DocumentError("InvalidOperation", "Invalid workbook calculation limits.");
   const limits = { ...DEFAULT_WORKBOOK_CALCULATION_LIMITS, ...input };
-  let provider: (() => WorkbookModel) | undefined = typeof source === "function" ? source : () => source;
+  let provider: (() => LegacyWorkbookModel) | undefined = typeof source === "function" ? source : () => source;
   const seed = previous === undefined ? undefined : calculationSeeds.get(previous);
   if (previous !== undefined && !seed) throw new DocumentError("InvalidOperation", "Calculation reuse requires a completed first-party batch.");
   let graph = seed?.graph, values: ReadonlyMap<string, ScalarResolved> = seed?.values ?? new Map(), contextKey = seed?.contextKey ?? "", localeKey = seed?.localeKey ?? "", batch = previous?.batchId ?? 0, publishedBatch = batch;
   let expressionCodeUnits = seed?.expressionCodeUnits ?? 0, outputCodeUnits = seed?.outputCodeUnits ?? 0;
-  function current(): WorkbookModel { if (!provider) throw new DocumentError("InvalidOperation", "This workbook calculator has been disposed."); return currentWorkbookModel(provider()); }
-  function recordResult(model: WorkbookModel, location: WorkbookReferenceLocation, result?: ScalarResolved, resultBatch = publishedBatch): WorkbookCalculatedCell {
+  function current(): LegacyWorkbookModel { if (!provider) throw new DocumentError("InvalidOperation", "This workbook calculator has been disposed."); return currentWorkbookModel(provider()); }
+  function recordResult(model: LegacyWorkbookModel, location: WorkbookReferenceLocation, result?: ScalarResolved, resultBatch = publishedBatch): WorkbookCalculatedCell {
     const manifest = model.snapshot().manifest, identity = { ...location, documentId: manifest.documentId, revision: manifest.revision, batchId: resultBatch, engineVersion: WORKBOOK_CALCULATION_VERSION };
     return freeze(result === undefined ? { ...identity, state: "stale" } : "type" in result ? { ...identity, state: "valid", value: result } : { ...identity, state: "unavailable", issue: result });
   }

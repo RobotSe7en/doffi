@@ -4,8 +4,8 @@ import type {
   PresentationParagraphProperties,
   PresentationTextFormat,
 } from "@doffi/core";
-import type { PresentationV3Editor, PresentationV3EditorState, PresentationV3TextFormatState } from "../../presentation-v3/index.js";
-import { quotePresentationFont } from "../../presentation-v3/state.js";
+import type { PresentationEditorController, PresentationEditorState, PresentationTextFormatState } from "../../editors/presentation/index.js";
+import { quotePresentationFont } from "../../editors/presentation/state.js";
 
 type BrushMode = "once" | "sticky";
 interface Sample {
@@ -15,7 +15,7 @@ interface Sample {
   paint?: { fillColor: string | null; fillOpacity: number; strokeColor: string | null; strokeWidth: number };
 }
 
-export function canSamplePresentationFormat(state: PresentationV3EditorState | undefined): boolean {
+export function canSamplePresentationFormat(state: PresentationEditorState | undefined): boolean {
   if (state?.selectedObjects.length !== 1) return false;
   const type = state.selectedObjects[0]?.type;
   return type === "text" || type === "geometry" || (type === "table" && !!state.activeTableCell);
@@ -23,7 +23,7 @@ export function canSamplePresentationFormat(state: PresentationV3EditorState | u
 
 /** Store the concrete values at pick-up time, never the source object or
  * geometry. A mixed attribute is left alone on the destination. */
-function characterStyle(state: PresentationV3TextFormatState): PresentationTextFormat {
+function characterStyle(state: PresentationTextFormatState): PresentationTextFormat {
   const entries: [string, string | number | boolean][] = [];
   for (const key of [
     "bold", "italic", "strike", "underlineStyle", "verticalAlign", "fontVariant", "textTransform",
@@ -40,7 +40,7 @@ function characterStyle(state: PresentationV3TextFormatState): PresentationTextF
   return Object.fromEntries(entries);
 }
 
-function sample(editor: PresentationV3Editor, mode: BrushMode): Sample | undefined {
+function sample(editor: PresentationEditorController, mode: BrushMode): Sample | undefined {
   const state = editor.getState();
   if (!canSamplePresentationFormat(state)) return;
   const source = state.selectedObjects[0]!;
@@ -87,7 +87,7 @@ export class PresentationFormatPainter {
   }
 
   arm(
-    editor: PresentationV3Editor,
+    editor: PresentationEditorController,
     mode: BrushMode,
     apply: (job: () => Promise<void>) => void,
     refresh: () => void,

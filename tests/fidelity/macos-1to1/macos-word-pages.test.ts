@@ -11,9 +11,9 @@ it("MAC-PAGES preserves every paragraph and the inline manual page break in prev
   const h = await createMacosWordBrowser();
   try {
     const result = await h.page.evaluate(async data => {
-      const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "pages", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+      const w = window as any, s = w.doffiWord.createWordKernelSession({ actorId: "pages", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
       await s.open();
-      const fonts = w.wordV3Fonts, editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session:s, mode:"readonly", canvas:{background:false,fonts} });
+      const fonts = w.wordFonts, editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session:s, mode:"readonly", canvas:{background:false,fonts} });
       await editor.ready;
       await editor.canvas.measureAll();
       const pages = async () => {
@@ -21,13 +21,13 @@ it("MAC-PAGES preserves every paragraph and the inline manual page break in prev
         for (let i=0;i<editor.canvas.layout.pageCount();i++) {
           await editor.canvas.jumpToPage(i); await editor.idle();
           const page = editor.canvas.stage.querySelector('[data-word-page-index="'+i+'"]');
-          texts.push(page.querySelector(".word-v3-body").innerText);
+          texts.push(page.querySelector(".doffi-word-body").innerText);
         }
         return texts;
       };
       const preview=await pages(); editor.setMode("edit"); await editor.idle();
-      const edit=await pages(), print=await w.wordV3.renderWordV3Print(s,{fonts});
-      const paper=print.pages.map((page:HTMLElement)=>page.querySelector<HTMLElement>(".word-v3-body")!.innerText);
+      const edit=await pages(), print=await w.doffiWord.renderWordPrint(s,{fonts});
+      const paper=print.pages.map((page:HTMLElement)=>page.querySelector<HTMLElement>(".doffi-word-body")!.innerText);
       const undo=s.canUndo;
       print.dispose(); await editor.dispose(); await s.dispose();
       return {preview,edit,paper,undo};

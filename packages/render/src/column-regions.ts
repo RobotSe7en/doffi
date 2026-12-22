@@ -1,5 +1,4 @@
 import type { WrapBounds } from "./word-wrap-geometry.js";
-import type { DeepReadonly, DocumentSection } from "@doffi/core";
 import { viewNodeRole } from "./view-nodes.js";
 import { wordTableRepeatHeader } from "./word-table-layout.js";
 
@@ -52,23 +51,4 @@ export function columnRegion(
     if (locate) return locate(node, rect, owner);
   }
   return undefined;
-}
-
-export function sameColumnGeometry(
-  a: DeepReadonly<DocumentSection>["columns"],
-  b: DeepReadonly<DocumentSection>["columns"],
-  width: number,
-): boolean {
-  const count = a?.count ?? 1;
-  if (count !== (b?.count ?? 1)) return false;
-  const gap = (columns: typeof a, index: number) => columns?.spaces?.[index] ?? columns?.gap ?? 0;
-  const span = (columns: typeof a, index: number) =>
-    columns?.widths?.[index] ?? (width - (count - 1) * (columns?.gap ?? 0)) / count;
-  for (let index = 0; index < count; index++)
-    if (
-      Math.abs(span(a, index) - span(b, index)) > 0.001 ||
-      (index < count - 1 && Math.abs(gap(a, index) - gap(b, index)) > 0.001)
-    )
-      return false;
-  return true;
 }

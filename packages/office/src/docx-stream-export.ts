@@ -1,53 +1,7 @@
-import {
-  applyWordRecords,
-  assembleWordAnnotations,
-  byteSize,
-  copyWordMetadata,
-  createDocumentKernel,
-  DocumentError,
-  joinWordViews,
-  nativeReview,
-  normalizeJsonSizes,
-  overlayWordDefinitions,
-  parseContract,
-  projectWordChunk,
-  resolveReference,
-  readIndexedChunk,
-  readLimits,
-  sectionShell,
-  validateAnnotations,
-  validateAssetFormat,
-  validateManifest,
-  validateWord,
-  validateWordNodeChunkIndex,
-  walkWordNode,
-  wordChunkAssetReferences,
-  wordChunkNodeBucket,
-  wordDefinitionRecord,
-  wordNativeOffset,
-  wordNativeText,
-  wordNodeChunk,
-  WordMetadataSchema,
-  WordNativeContentSchema,
-} from "@doffi/core";
-import type {
-  ChunkManifest,
-  ContentDocumentSnapshot,
-  DocumentReadLimits,
-  WordAnnotationView,
-  WordCasReference,
-  WordChunkNodeBucket,
-  WordChunkView,
-  WordLocalRecords,
-  WordMetadata,
-  WordNodeView,
-  WordPackageStore,
-  WordProjectionOptions,
-  WordRecord,
-  WordSourceNode,
-  WordStreamValidation,
-  WordStyles,
-} from "@doffi/core";
+import { applyWordRecords, assembleWordAnnotations, copyWordMetadata, createDocumentKernel, DocumentError, joinWordViews, nativeReview, overlayWordDefinitions, parseContract, projectWordChunk, readIndexedChunk, sectionShell, validateAssetFormat, validateWordNodeChunkIndex, walkWordNode, wordChunkAssetReferences, wordChunkNodeBucket, wordDefinitionRecord, wordNativeOffset, wordNativeText, wordNodeChunk, WordMetadataSchema, WordNativeContentSchema } from "@doffi/core";
+import { byteSize, normalizeJsonSizes, resolveReference, readLimits, validateAnnotations, validateManifest, validateWord } from "@doffi/core/internal";
+import type { ChunkManifest, DocumentReadLimits, WordAnnotationView, WordCasReference, WordChunkNodeBucket, WordChunkView, WordMetadata, WordNodeView, WordPackageStore, WordProjectionOptions, WordRecord, WordSourceNode, WordStyles } from "@doffi/core";
+import type { ContentDocumentSnapshot, WordLocalRecords, WordStreamValidation } from "@doffi/core/internal";
 import { blockTags, Exporter, WordFlow, type DocxExportResult } from "./docx-export.js";
 import type { DocxChunkExportOptions } from "./docx-chunk-codec.js";
 import { ImportControl } from "./import-control.js";

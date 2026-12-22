@@ -1,5 +1,5 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { WorkbookSnapshot } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { packagePath } from "../preview-package.js";
 import { markViewNode } from "../view-nodes.js";
 import { workbookDrawingOrientation } from "./drawing-view.js";
@@ -33,7 +33,7 @@ export class WorkbookContentSources {
   private readonly active = new Set<WorkbookContentProjection>();
   private readonly themeCssClass: string;
   private disposed = false;
-  constructor(private readonly document: Document, snapshot: WorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
+  constructor(private readonly document: Document, snapshot: LegacyWorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
     this.version = { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision };
     this.themeCssClass = snapshot.metadata.workbook.themeCssClass ?? "";
     if (![maxNodes, maxCodeUnits].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Auxiliary source budgets must be positive safe integers.");
@@ -58,7 +58,7 @@ export class WorkbookContentSources {
       if (!id || ids.has(id) || element.namespaceURI !== "http://www.w3.org/1999/xhtml" || !tags.has(element.localName)) invalid();
       ids.add(id!);
       for (const attribute of element.attributes) if (attribute.namespaceURI || !globals.has(attribute.name) && !/^(?:data-[a-z0-9-]+|aria-[a-z-]+)$/.test(attribute.name) && !(element.localName === "img" && imageAttributes.has(attribute.name))) invalid();
-      // A v3 host may supply chunk bytes directly. Admit inline CSS before any
+      // A host may supply chunk bytes directly. Admit inline CSS before any
       // source subtree becomes connected, including escaped URL functions.
       const style = element.getAttribute("style"); if (style) inlineStyles.specified({ tag: element.localName, attrs: { style }, parent: undefined });
       if (element.localName === "img") {

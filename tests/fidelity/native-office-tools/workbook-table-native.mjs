@@ -2,18 +2,18 @@
 // takes a native Excel resave with A2 changed to 9 and checks its calculation.
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookV3SheetMetadata } from "@doffi/core";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookSheetMetadata } from "@doffi/core";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "@doffi/office";
 
 const [output, resaved] = process.argv.slice(2);
 assert(output);
 async function open(bytes) {
   const store = new InMemoryWorkbookChunkStore();
-  await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook-v3"});
+  await importXlsxToChunkedPackage(bytes,store,{documentId:"workbook"});
   const s = createWorkbookKernelSession({store,actorId:"author",clientOptions:{inlineFallback:true}});
   await s.open();
   const sheet=()=>s.getStyles().workbook.sheets[0];
-  return {store,s,sheetId:sheet().sheetId,metadata:()=>workbookV3SheetMetadata(sheet())};
+  return {store,s,sheetId:sheet().sheetId,metadata:()=>workbookSheetMetadata(sheet())};
 }
 async function verify(book, expected) {
   const {s,metadata,sheetId}=book;

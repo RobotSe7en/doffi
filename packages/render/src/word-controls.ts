@@ -1,6 +1,6 @@
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { ownViewAttribute, ownViewStyle } from "./view-nodes.js";
-export function composeWordControls(document: Document, model: ContentDocumentModel): void {
+export function composeWordControls(document: Document, model: LayoutSource): void {
   for (const control of model.snapshot().metadata.word?.controls ?? []) {
     const node = document.querySelector<HTMLElement>(
       '[data-node-id="' + CSS.escape(control.nodeId) + '"]',

@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, WorkbookCell, WorkbookCoordinate, WorkbookNumberFormatter, WorkbookRuleReadLimits, WorkbookSheet, WorkbookWindow } from "@doffi/core";
+import type { DeepReadonly, WorkbookCoordinate, WorkbookNumberFormatter, WorkbookRuleReadLimits, WorkbookSheet } from "@doffi/core";
+import type { LegacyWorkbookCell, LegacyWorkbookWindow } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { WorkbookCellSources } from "./cell-source.js";
@@ -50,8 +51,8 @@ export interface WorkbookAutoRowReuse {
 
 /** At most one authorized next read overlaps current row measurement. Each
  * response remains bounded; failure/early exit aborts the owned pending read. */
-async function* autoRowReads(source: WorkbookWindowSource, windows: readonly WorkbookWindow[], maxCodeUnits: number, signal: AbortSignal):
-  AsyncGenerator<readonly [WorkbookWindow, WorkbookWindowResponse]> {
+async function* autoRowReads(source: WorkbookWindowSource, windows: readonly LegacyWorkbookWindow[], maxCodeUnits: number, signal: AbortSignal):
+  AsyncGenerator<readonly [LegacyWorkbookWindow, WorkbookWindowResponse]> {
   if (!windows.length) return;
   checkWindowCancellation(signal);
   const identity = { documentId: source.snapshot.manifest.documentId, revision: source.snapshot.manifest.revision };
@@ -59,7 +60,7 @@ async function* autoRowReads(source: WorkbookWindowSource, windows: readonly Wor
   signal.addEventListener("abort", cancel, { once: true });
   let ahead = false;
   try { ahead = source.allowReadAhead === true; } catch { /* Optional preference cannot fail a foreground read. */ }
-  const read = async (window: WorkbookWindow): Promise<{ response: WorkbookWindowResponse } | { error: unknown }> => {
+  const read = async (window: LegacyWorkbookWindow): Promise<{ response: WorkbookWindowResponse } | { error: unknown }> => {
     try {
       checkWindowCancellation(signal);
       return { response: await source.read({ ...identity, windows: [window], maxCells: 4096, maxCodeUnits }, abort.signal) };
@@ -159,8 +160,8 @@ export async function measureWorkbookAutoRows(surface: Pick<WorkbookSurface, "so
   const identity = { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision };
   // Preflight sparse query slots before the first provider request. Fixed or
   // hidden rows need no measurement; column fonts still need their used bounds.
-  async function rowWindows(includeRow: (row: number) => boolean): Promise<WorkbookWindow[]> {
-    const windows: WorkbookWindow[] = [];
+  async function rowWindows(includeRow: (row: number) => boolean): Promise<LegacyWorkbookWindow[]> {
+    const windows: LegacyWorkbookWindow[] = [];
     for (const [index, chunk] of chunks.entries()) {
       checkWindowCancellation(signal);
       if (index && index % 32 === 0) { await new Promise<void>(resolve => setTimeout(resolve, 0)); checkWindowCancellation(signal); }
@@ -185,7 +186,7 @@ export async function measureWorkbookAutoRows(surface: Pick<WorkbookSurface, "so
   const windows = await rowWindows(selectedRow);
   const prototypes = simpleClasses && !sheet.conditionalRules?.length && !sheet.tables?.length ? new WorkbookRowSourcePrototypes(surface.source, snapshot, sheetId) : undefined;
   const probes = surface.fontProbes ?? new FontProbeCache(), fontEpoch = probes.watch(surface.source.ownerDocument.fonts).epoch;
-  async function measure(coordinates: readonly Readonly<WorkbookCoordinate>[], byCoordinate: ReadonlyMap<number, WorkbookCell>, band?: number): Promise<void> {
+  async function measure(coordinates: readonly Readonly<WorkbookCoordinate>[], byCoordinate: ReadonlyMap<number, LegacyWorkbookCell>, band?: number): Promise<void> {
     checkWindowCancellation(signal);
     checkReuse();
     const fontState = probes.watch(surface.source.ownerDocument.fonts);
@@ -241,13 +242,13 @@ export async function measureWorkbookAutoRows(surface: Pick<WorkbookSurface, "so
     } finally { sources?.dispose(); }
     if (performance.now() - checkpoint >= 8) { await new Promise<void>(resolve => setTimeout(resolve, 0)); checkpoint = performance.now(); }
   }
-  async function measureWindows(reads: readonly WorkbookWindow[]): Promise<void> {
+  async function measureWindows(reads: readonly LegacyWorkbookWindow[]): Promise<void> {
     for await (const [window, response] of autoRowReads(source, reads, Math.min(limits.maxCodeUnits, 8 * 1024 * 1024), signal)) {
       checkWindowCancellation(signal); checkWindowIdentity(response, snapshot);
       checkReuse();
       if (response.cells.length > window.rows * window.columns) throw new DocumentError("InvalidDocument", "Automatic row data exceeds its requested coordinates.");
       const seen = new Set<number>();
-      const cells: WorkbookCell[] = [];
+      const cells: LegacyWorkbookCell[] = [];
       for (const cell of response.cells) {
         if (cell.sheetId !== sheetId || !Number.isSafeInteger(cell.row) || !Number.isSafeInteger(cell.column) || cell.row < window.row || cell.row >= window.row + window.rows
           || cell.column < window.column || cell.column >= window.column + window.columns || seen.has(cell.row * 16_384 + cell.column))

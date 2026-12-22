@@ -1,4 +1,5 @@
-import { createTreeAssetDescriptor, DocumentError } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { createTreeAssetDescriptor } from "@doffi/core/internal";
 import type { Annotation, ContentDocumentManifest, PresentationMetadata } from "@doffi/core";
 import { openOpc } from "../ooxml/package.js";
 import type { OpcPackage } from "../ooxml/package.js";

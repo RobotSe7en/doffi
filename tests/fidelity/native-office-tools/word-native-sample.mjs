@@ -1,15 +1,8 @@
 // Generate a DOCX, or verify a Word resave with "MacQA " inserted at the start.
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
-import {
-  createWordDocument,
-  openDocument,
-  createWordChunkPlan,
-  createWordKernelSession,
-  InMemoryChunkStore,
-  encodeChunkSnapshot,
-  wordNativeText,
-} from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, wordNativeText } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import {
   importDocxToChunkedPackage,
   exportChunkedPackageToDocx,
@@ -25,7 +18,7 @@ const session = (store) =>
     clientOptions: { inlineFallback: true },
   });
 async function generate() {
-  const files = new Map(createWordDocument({ documentId }));
+  const files = new Map(createWordDocumentSource({ documentId }));
   const body = new TextDecoder().decode(files.get("content.html"));
   const paragraphs = [
     "季度报告",

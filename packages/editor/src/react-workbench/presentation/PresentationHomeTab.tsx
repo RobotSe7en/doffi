@@ -1,6 +1,6 @@
 import { DocumentError, type PresentationObject } from "@doffi/core";
 import { OfficeDialog } from "../OfficeDialog.js";
-import { quotePresentationFont } from "../../presentation-v3/state.js";
+import { quotePresentationFont } from "../../editors/presentation/state.js";
 import { OfficeRibbonMenu } from "../OfficeRibbonMenu.js";
 import { useRef, useState } from "react";
 import type { ReactElement } from "react";

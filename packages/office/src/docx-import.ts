@@ -1,4 +1,7 @@
-import { createWordChunkStream, DEFAULT_WORD_BLOCKS_PER_CHUNK, type WordChunkModelOptions, type WordDocumentMetadata } from "@doffi/core";
+import type { DocxImportOptions, DocxImportReport } from "./native-contracts.js";
+export type { DocxImportOptions, DocxImportReport } from "./native-contracts.js";
+import { DEFAULT_WORD_BLOCKS_PER_CHUNK, type WordChunkModelOptions, type WordDocumentMetadata } from "@doffi/core";
+import { createWordChunkStream } from "@doffi/core/internal";
 import { documentPass, scanDocument, sectionProperties, WordImportScratch } from "./docx-stream.js";
 import type { DeferredZipPart } from "./document-zip.js";
 import type { ImportControl } from "./import-control.js";
@@ -28,18 +31,10 @@ import { readWordControl } from "./docx-control.js";
 import { readNoteOptions } from "./docx-note-options.js";
 import { M, readWordMath } from "./docx-math.js";
 import { importWordDrawing, WPS, WPG } from "./docx-drawing-import.js";
-import { createTreeAssetDescriptor, wordScriptRole, DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
-import type {
-  ContentDocumentManifest,
-  ContentDocumentMetadata,
-  ContentDocumentModel,
-  DocumentPackage,
-  DocumentSection,
-  PageSetup,
-  WordMetadata,
-  WordTableEmptyParagraph,
-} from "@doffi/core";
-import type { DocumentZipOptions } from "./document-zip.js";
+import { wordScriptRole, DocumentError } from "@doffi/core";
+import { createTreeAssetDescriptor, openDocument, openContentModelFromTree } from "@doffi/core/internal";
+import type { ContentDocumentManifest, ContentDocumentMetadata, DocumentPackage, DocumentSection, PageSetup, WordMetadata, WordTableEmptyParagraph } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import { encodeUtf8 } from "./ooxml/codecs.js";
 import { openOpc, openOpcFiles } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
@@ -75,10 +70,6 @@ import type { XmlNode } from "./ooxml/xml.js";
 
 import { DocxNativeImport, RestartWordImport } from "./docx-native-import.js";
 
-export interface DocxImportOptions extends DocumentZipOptions {
-  readonly unsupportedContent?: "preserve" | "reject";
-  readonly documentId: string;
-}
 interface Html {
   tag: string;
   attrs: Record<string, string>;
@@ -2884,15 +2875,6 @@ export function importDocx(bytes: Uint8Array, options: DocxImportOptions): Docum
   return importDocxModel(bytes, options).model.serialize();
 }
 
-export interface DocxImportReport {
-  readonly documentId: string;
-  readonly preserved: readonly {
-    readonly nativeId: string;
-    readonly nodeId?: string;
-    readonly kind: "inline" | "block" | "property";
-    readonly label: string;
-  }[];
-}
 export interface DocxImportResult {
   readonly files: DocumentPackage;
   readonly report: DocxImportReport;

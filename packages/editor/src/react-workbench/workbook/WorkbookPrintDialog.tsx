@@ -1,15 +1,15 @@
 import { useRef,useState } from "react";
 import type {ReactElement} from "react";
-import {defaultWorkbookPrint,DocumentError,workbookV3SheetMetadata} from "@doffi/core";
+import {defaultWorkbookPrint,DocumentError,workbookSheetMetadata} from "@doffi/core";
 import type {WorkbookPrint} from "@doffi/core";
 import {OfficeDialog} from "../OfficeDialog.js";
 import {parseRange,rangeText} from "./workbook-ranges.js";
-import {WorkbookV3CellAddress} from "../../workbook-v3/state.js";
+import {WorkbookCellAddress} from "../../editors/workbook/state.js";
 import type {WorkbookPanelProps} from "./WorkbookPanels.js";
 
 const mm=(w:number,h:number)=>({widthPt:w*72/25.4,heightPt:h*72/25.4});
 const sizes=[["A4",mm(210,297)],["A3",mm(297,420)],["A5",mm(148,210)],["Letter",{widthPt:612,heightPt:792}],["Legal",{widthPt:612,heightPt:1008}]] as const;
-const column=(i:number)=>WorkbookV3CellAddress(0,i).slice(0,-1);
+const column=(i:number)=>WorkbookCellAddress(0,i).slice(0,-1);
 const parts=(s:string)=>s.split(/[，,;；]/).map(t=>t.trim()).filter(Boolean);
 const labels={left:"左",right:"右",top:"上",bottom:"下",header:"页眉",footer:"页脚"} as const;
 const bools={headings:"打印行号列标",gridLines:"打印网格线",horizontalCentered:"水平居中",verticalCentered:"垂直居中",blackAndWhite:"黑白打印"} as const;
@@ -23,7 +23,7 @@ function title(value:string,axis:"row"|"column") {
 
 export function WorkbookPrintDialog({controller:c}:WorkbookPanelProps):ReactElement {
   const [sheet]=useState(()=>c.session.getStyles().workbook.sheets.find(s=>s.sheetId===c.state.activeSheetId)!);
-  const [print]=useState(()=>workbookV3SheetMetadata(sheet).print??defaultWorkbookPrint());
+  const [print]=useState(()=>workbookSheetMetadata(sheet).print??defaultWorkbookPrint());
   const margins=print.marginsPt??{left:54,right:54,top:54,bottom:54,header:24,footer:24};
   const fields=useRef<HTMLDivElement>(null);
   const [areas,setAreas]=useState(()=>print.areas.map(rangeText).join(", "));

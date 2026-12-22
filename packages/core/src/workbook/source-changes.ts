@@ -1,6 +1,6 @@
-import type { ChangeMapping, DocumentNodeChange, WorkbookModel, WorkbookRangeChange } from "../runtime.js";
+import type { ChangeMapping, DocumentNodeChange, LegacyWorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import { freeze, invalid } from "../document/validation.js";
-import { readonlyMap, sameBytes, samePlainValue } from "../internal/plain.js";
+import { readonlyMap, samePlainValue } from "../internal/plain.js";
 import { workbookSource } from "./source.js";
 import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell } from "./chunk-index.js";
 
@@ -21,17 +21,17 @@ const EMPTY_WORKBOOK_DIFF: WorkbookSourceDiff = freeze({
   changedAnnotationIds: [],
   mapping: { nodes: EMPTY_NODES_MAP, textEdits: [], workbook: [] },
 });
-const comparisons = new WeakMap<WorkbookModel, WeakMap<WorkbookModel, WorkbookSourceDiff>>();
+const comparisons = new WeakMap<LegacyWorkbookModel, WeakMap<LegacyWorkbookModel, WorkbookSourceDiff>>();
 const calculationImpacts = new WeakMap<WorkbookSourceDiff, readonly WorkbookRangeChange[]>();
-export function workbookCalculationChanges(before: WorkbookModel, after: WorkbookModel): readonly WorkbookRangeChange[] {
+export function workbookCalculationChanges(before: LegacyWorkbookModel, after: LegacyWorkbookModel): readonly WorkbookRangeChange[] {
   const diff = compareWorkbooks(before, after);
   return calculationImpacts.get(diff) ?? diff.changedRanges;
 }
-export function compareWorkbooks(before: WorkbookModel, after: WorkbookModel, mapping?: ChangeMapping): WorkbookSourceDiff {
+export function compareWorkbooks(before: LegacyWorkbookModel, after: LegacyWorkbookModel, mapping?: ChangeMapping): WorkbookSourceDiff {
   const steps = compareWorkbookSteps(before, after, mapping);
   for (;;) { const next = steps.next(); if (next.done) return next.value ?? invalid("Workbook comparison did not complete."); }
 }
-export function* compareWorkbookSteps(before: WorkbookModel, after: WorkbookModel, mapping?: ChangeMapping): Generator<{ completed: number; total: number }, WorkbookSourceDiff | undefined> {
+export function* compareWorkbookSteps(before: LegacyWorkbookModel, after: LegacyWorkbookModel, mapping?: ChangeMapping): Generator<{ completed: number; total: number }, WorkbookSourceDiff | undefined> {
   if (before === after) {
     return mapping === undefined
       ? EMPTY_WORKBOOK_DIFF
@@ -154,21 +154,4 @@ function inputsDiffer(before: string, after: string): boolean {
   return a.value.type !== b.value.type ||
     !Object.is("value" in a.value ? a.value.value : undefined, "value" in b.value ? b.value.value : undefined) ||
     a.formula?.expression !== b.formula?.expression || a.formula?.cacheState !== b.formula?.cacheState;
-}
-export function sameWorkbookSource(before: WorkbookModel, after: WorkbookModel): boolean {
-  if (before === after) return true;
-  return sameWorkbookFiles(before, workbookSource(after)!.files);
-}
-export function sameWorkbookFiles(before: WorkbookModel, right: import("../runtime.js").DocumentPackage): boolean {
-  const left = workbookSource(before)!.files;
-  if (left.size !== right.size) return false;
-  for (const [path, bytes] of left) {
-    if (!sameBytes(bytes, right.get(path))) return false;
-  }
-  return true;
-}
-export function retainedWorkbookBytes(models: Iterable<WorkbookModel>): number {
-  const buffers = new Set<Uint8Array>(); let total = 0;
-  for (const model of models) for (const bytes of workbookSource(model)!.files.values()) if (!buffers.has(bytes)) { buffers.add(bytes); total += bytes.byteLength; }
-  return total;
 }

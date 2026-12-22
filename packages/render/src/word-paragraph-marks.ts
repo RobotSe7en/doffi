@@ -1,11 +1,12 @@
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { SourceStyleNode } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { createSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 /** Empty lines and formatting symbols use their authored paragraph-mark run.
  * The paragraph's source paragraph formatting remains unchanged. */
 export function composeWordParagraphMarks(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   scope?: ParentNode,
 ): void {
   const markers = [...(scope ?? document).querySelectorAll<HTMLElement>('[data-word-paragraph-mark="true"]')];

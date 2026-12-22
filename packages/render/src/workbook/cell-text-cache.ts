@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookNumberFormatter, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookNumberFormatter } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { markViewNode, viewNodeRole } from "../view-nodes.js";
@@ -75,7 +76,7 @@ export class WorkbookCellTextCache {
   clear(): void { this.entries.clear(); this.nodes = 0; this.units = 0; this.fontEpoch = undefined; if (this.ownsProbes) this.probes.clear(); }
 }
 
-export function layoutCachedWorkbookCellTexts(scope: HTMLElement, snapshot: WorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], keys: readonly string[],
+export function layoutCachedWorkbookCellTexts(scope: HTMLElement, snapshot: LegacyWorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], keys: readonly string[],
   formatter: WorkbookNumberFormatter, options: { readonly normalSpaceWidthPx: number }, maxNodes: number, maxUnits: number, cache: WorkbookCellTextCache): WorkbookCellTextLayouts {
   const entries = cache.settled(scope.ownerDocument.fonts) ? keys.map(key => cache.get(key)) : inputs.map(() => undefined);
   let nodes = 0, units = 0, fallback = false;

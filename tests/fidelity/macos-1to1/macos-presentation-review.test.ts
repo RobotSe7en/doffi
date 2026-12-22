@@ -3,17 +3,17 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
 import { importPptxToChunkedPackage } from "../../../packages/office/src/pptx-chunk-codec.js";
 import { readDocumentZip, writeOpcZip } from "../../../packages/office/src/document-zip.js";
-import { createPresentationV3Browser } from "../shared/presentation-v3-harness.mjs";
+import { createPresentationBrowser } from "../shared/presentation-harness.mjs";
 
-let browser: Awaited<ReturnType<typeof createPresentationV3Browser>>;
-beforeAll(async () => { browser = await createPresentationV3Browser(); });
+let browser: Awaited<ReturnType<typeof createPresentationBrowser>>;
+beforeAll(async () => { browser = await createPresentationBrowser(); });
 afterAll(async () => { await browser?.close(); });
 const decode = (bytes: Uint8Array): string => new TextDecoder().decode(bytes), encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 async function openNative(name: string, change: (parts: Map<string, Uint8Array>) => void): Promise<void> {
   const parts = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url))))); change(parts);
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt-review", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importPptxToChunkedPackage(writeOpcZip(parts), store, { documentId: "mac-ppt-review" }); await browser.install(store);
-  await browser.page.evaluate(`(async()=>{window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt-review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();window.e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();})()`);
+  await browser.page.evaluate(`(async()=>{window.errors=[];window.s=doffiPresentation.createPresentationKernelSession({actorId:'mac-ppt-review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();window.e=doffiPresentation.mountPresentationEditor(document.getElementById('host'),s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();})()`);
 }
 async function open(): Promise<void> {
   await openNative("01-rich-text", parts => {
@@ -43,7 +43,7 @@ it("MAC-PPT-REVIEW refreshes the active derived page number when another slide c
   try {
     const result = await browser.page.evaluate<Record<string, any>>(`(async()=>{
       const first=s.getSlides()[0].chunkId,second=await s.duplicateSlide(first);await e.idle();await e.stage.showSlide(second);await e.idle();const read=()=>e.stage.slide.querySelector('[data-office-field="slidenum"]').textContent,before=read();
-      await s.reorderSlide(first);await e.idle();const reordered=read(),order=s.getSlides().map(slide=>slide.chunkId),printed=await presentationV3.renderPresentationV3Print(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]').textContent;printed.dispose();await s.undo();await e.idle();
+      await s.reorderSlide(first);await e.idle();const reordered=read(),order=s.getSlides().map(slide=>slide.chunkId),printed=await doffiPresentation.renderPresentationPrint(s),print=printed.pages[0].querySelector('[data-office-field="slidenum"]').textContent;printed.dispose();await s.undo();await e.idle();
       return{before,reordered,print,undone:read(),active:e.stage.activeChunkId===second,orderCorrect:order[0]===second,errors};
     })()`);
     expect(result).toEqual({ before: "8", reordered: "7", print: "7", undone: "8", active: true, orderCorrect: true, errors: [] });

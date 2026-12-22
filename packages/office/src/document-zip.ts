@@ -1,4 +1,5 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, openDocument } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { DocumentPackage, DocumentReadLimits, OpenDocumentOptions } from "@doffi/core";
 import { Inflate, Zip, ZipDeflate, ZipPassThrough } from "fflate/browser";
 import { inspectZip, invalidZip, updateCrc32, zipLimit } from "./zip-format.js";
@@ -183,7 +184,7 @@ export async function readDocumentZipAsync(
   }
 }
 
-/** Read a bounded ZIP into independent package files. Use core.openDocument to validate the document. */
+/** Read a bounded ZIP into independent package files. Use format import APIs to validate and import Office documents. */
 export function readDocumentZip(input: Uint8Array, options: DocumentZipOptions = {}): DocumentPackage {
   const { limits, maxZipBytes } = zipOptions(options);
   if (!(input instanceof Uint8Array)) invalidZip();

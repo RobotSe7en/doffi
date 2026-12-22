@@ -45,7 +45,7 @@ test("upload deadlines release capacity even when the request body never ends", 
     expect(await send(port).response).toBe(400);
   } finally { upload.client.destroy(); }
 });
-test("native v3 render requests enforce host byte quotas before starting a child", async () => {
+test("native render requests enforce host byte quotas before starting a child", async () => {
   await expect(runConversionProcess({ format: "pdf", input: { bytesBase64: Buffer.from("PK-too-large").toString("base64") } }, { maxInputBytes: 1 })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
 });
 test("remote development hosts require an exact configured origin and the actual listening port", async () => {

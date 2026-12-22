@@ -6,14 +6,8 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
-import {
-  createPresentation,
-  createPresentationChunkPlan,
-  createPresentationKernelSession,
-  encodeChunkSnapshot,
-  InMemoryChunkStore,
-  openDocument,
-} from "@doffi/core";
+import { createPresentationKernelSession, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
+import { createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "@doffi/office";
 import { unzipSync, strFromU8 } from "fflate";
 
@@ -34,7 +28,7 @@ const layout = "交付分析";
 async function generate() {
   const documentId = "presentation-acceptance";
   const plan = createPresentationChunkPlan(
-    openDocument(createPresentation({ documentId }), { kind: "presentation" }),
+    openDocument(createPresentationSource({ documentId }), { kind: "presentation" }),
   );
   const source = new InMemoryChunkStore(plan.manifest);
   await source.writeStyles(plan.styles.tokens, plan.styles.themeCss);

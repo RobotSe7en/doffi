@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookNumberFormatter, WorkbookRuleReadResponse, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookNumberFormatter, WorkbookRuleReadResponse } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { WorkbookFormulaSource, WorkbookNumberDisplay } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
@@ -51,7 +52,7 @@ export interface WorkbookWindowLayout {
  * derived text is measured in the isolated display surface. This prepares a
  * whole detached grid and never replaces the caller's published window.
  * Objects/rules/automatic row heights belong to the enclosing preview stage. */
-export function layoutWorkbookWindow(surface: Pick<WorkbookSurface, "source" | "view">, snapshot: WorkbookSnapshot, frame: WorkbookWindowFrame,
+export function layoutWorkbookWindow(surface: Pick<WorkbookSurface, "source" | "view">, snapshot: LegacyWorkbookSnapshot, frame: WorkbookWindowFrame,
   dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }, formatter: WorkbookNumberFormatter,
   options: WorkbookWindowLayoutOptions, rules?: WorkbookRuleReadResponse, cache?: WorkbookCellTextCache, probes?: FontProbeCache): WorkbookWindowLayout {
   const maxNodes = options.maxNodes ?? 50_000, maxSourceNodes = options.maxSourceNodes ?? 50_000, maxTextUnits = options.maxTextCodeUnits ?? 8 * 1024 * 1024, maxCellFragments = options.maxCellFragments ?? 5000;

@@ -1,5 +1,6 @@
-import { captureWorkbookModel, readWorkbookRules } from "@doffi/core";
-import type { WorkbookCalculationResult, WorkbookModel, WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse, WorkbookScalarContext, WorkbookSnapshot } from "@doffi/core";
+import { captureWorkbookModel, readWorkbookRules } from "@doffi/core/internal";
+import type { WorkbookCalculationResult, WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse, WorkbookScalarContext } from "@doffi/core";
+import type { LegacyWorkbookModel, LegacyWorkbookSnapshot } from "@doffi/core/internal";
 
 export interface WorkbookRuleDiagnostic {
   readonly code: "rule-current-value-unavailable" | "conditional-rule-unavailable" | "conditional-formula-error" | "validation-unavailable" | "validation-invalid";
@@ -19,7 +20,7 @@ export function workbookRuleDiagnostics(response: WorkbookRuleReadResponse): rea
 }
 
 export interface WorkbookRuleSource {
-  readonly snapshot: WorkbookSnapshot;
+  readonly snapshot: LegacyWorkbookSnapshot;
   /** Request current values for every projected coordinate, including cells
    * without a rule. Source cells and imported caches remain immutable. */
   readonly currentValues?: boolean;
@@ -28,7 +29,7 @@ export interface WorkbookRuleSource {
 
 /** The host adapter supplies event-loop checkpoints. Core owns neither timers
  * nor the host's Worker lifetime, and reads remain bound to one revision. */
-export function modelRuleSource(model: WorkbookModel, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext): WorkbookRuleSource {
+export function modelRuleSource(model: LegacyWorkbookModel, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext): WorkbookRuleSource {
   model = captureWorkbookModel(model);
   return Object.freeze({ snapshot: model.snapshot(), ...(calculation !== undefined || cachedValues !== undefined ? { currentValues: true } : {}), async read(request: WorkbookRuleReadRequest, signal: AbortSignal) {
     // Retiring each task's ports prevents a repeatedly refilled queue from

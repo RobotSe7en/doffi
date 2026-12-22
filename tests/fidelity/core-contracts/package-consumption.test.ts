@@ -1,3 +1,4 @@
+import { checkDeclarations } from "../../../scripts/check-boundaries.mjs";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +31,7 @@ function runPnpm(args: string[], cwd: string): string {
 }
 function install(directory: string, extra: Record<string, string> = {}): void {
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-v3-consumer", private: true, type: "module", ...(rootManifest.packageManager ? { packageManager: rootManifest.packageManager } : {}), dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ name: "external-consumer", private: true, type: "module", ...(rootManifest.packageManager ? { packageManager: rootManifest.packageManager } : {}), dependencies: { ...dependencies, vite: rootManifest.devDependencies.vite, typescript: rootManifest.devDependencies.typescript, ...extra }, pnpm: { overrides: dependencies } }));
   runPnpm(["install", "--prefer-offline", "--ignore-scripts", "--ignore-workspace", "--no-frozen-lockfile", "--store-dir", store], directory);
 }
 function files(directory: string): string[] {
@@ -62,7 +63,7 @@ function buildHost(directory: string, source: string): void {
 }
 
 beforeAll(() => {
-  temporary = mkdtempSync(join(tmpdir(), "doffi-v3-consumer-"));
+  temporary = mkdtempSync(join(tmpdir(), "doffi-consumer-"));
   consumer = join(temporary, "plain host"); reactConsumer = join(temporary, "react host");
   archives.push(...packPackages(join(temporary, "archives")));
   expect(archives).toHaveLength(5);
@@ -93,10 +94,10 @@ test("all five tarballs carry canonical licenses and exclude retired files and p
       expect(readFileSync(join(consumer, "node_modules/@doffi", name, notice), "utf8")).toBe(readFileSync(join(repository, notice), "utf8"));
     }
     expect(entries.some(path => /(?:^|\/)(?:\.cache|fonts\/local)(?:\/|$)/.test(path))).toBe(false);
-    for (const prefix of retired[name]!) expect(entries.filter(path => path.startsWith(prefix))).toEqual([]);
+    for (const prefix of [...retired[name]!, "dist/word-v3/", "dist/workbook-v3/", "dist/presentation-v3/", "dist/xlsx-v3/", "dist/pptx-v3/", "dist/v3/"]) expect(entries.filter(path => path.startsWith(prefix))).toEqual([]);
     for (const entry of entries) {
       const emitted = /^dist\/(.+)\.(?:js|d\.ts)(?:\.map)?$/.exec(entry);
-      const generated = name === "core" ? ["worker/kernel-worker", "workbook-v3/workbook-worker"] : name === "render" ? ["browser-script", "kernel-worker", "workbook-worker"] : [];
+      const generated = name === "core" ? ["worker/kernel-worker", "workbook/columnar/workbook-worker"] : name === "render" ? ["browser-script", "kernel-worker", "workbook-worker"] : [];
       if (!emitted || generated.includes(emitted[1]!)) continue;
       const base = join(repository, "packages", name, "src", emitted[1]!);
       expect(existsSync(base + ".ts") || existsSync(base + ".tsx"), "Retired output in tarball: " + name + "/" + entry).toBe(true);
@@ -107,7 +108,11 @@ test("all five tarballs carry canonical licenses and exclude retired files and p
   }
 });
 
-test("packed Node consumer uses public v3 codecs, sessions, schemas, workers and CLI", () => {
+test("packed public declarations are closed over public contracts", () => {
+  expect(checkDeclarations(modules.map(name => join(consumer, "node_modules/@doffi", name)))).toEqual([]);
+}, 60_000);
+
+test("packed Node consumer uses public codecs, sessions, schemas, workers and CLI", () => {
   writeFileSync(join(consumer, "node.mjs"), `
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -118,7 +123,18 @@ for (const name of ${JSON.stringify(modules.map(name => "@doffi/" + name))}) {
   assert.equal(Object.prototype.toString.call(await import(name)), "[object Module]");
   await assert.rejects(import(name + "/dist/index.js"), {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
 }
-for (const key of ["createDocumentSession", "createWorkbook", "serializeOwnedManifest"]) assert.equal(key in core, false);
+for (const [kind, create] of [["document", core.createWordDocument], ["presentation", core.createPresentation]]) {
+  const store = node.emptyChunkPackage(kind, "fresh");
+  const manifest = await create(store, {documentId:"fresh"});
+  assert.deepEqual(core.decodeChunkManifest(await store.readManifest()), manifest);
+  assert.ok(Object.keys(manifest.chunkIndex).length);
+  for (const id of Object.keys(manifest.chunkIndex)) assert.ok((await store.readChunk(id)).snapshot.length);
+}
+const editor = await import("@doffi/editor");
+assert.deepEqual(Object.keys(editor).sort(), ["WordEditorController", "WorkbookEditorController", "PresentationEditorController", "mountWordEditor", "mountWorkbookEditor", "mountPresentationEditor"].sort());
+for (const key of ["WordSelection","WordCommands","WordFields","WordReview","WordAnnotations","WordFind","FloatingWorkbookEditor"]) assert.equal(key in editor, false);
+assert.equal("renderWorkbookPrint" in await import("@doffi/render"), false);
+for (const key of ["openDocument","captureContentModel","createWordChunkPlan","createPresentationChunkPlan","createDocumentSession", "createWorkbook", "serializeOwnedManifest"]) assert.equal(key in core, false);
 for (const key of ["importDocx", "importDocxWithReport", "exportDocx", "importPptx", "exportPptx", "importXlsx", "exportXlsx"]) assert.equal(key in office, false);
 assert.equal("createDocumentConverter" in node, false);
 assert.deepEqual([...core.CONTRACT_NAMES].sort(), ["asset-descriptor","document-manifest","document-metadata","anchor","annotation","annotations","document-error"].sort());
@@ -165,9 +181,9 @@ test("independent Vite 8 JavaScript host builds core/render/editor without React
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
   buildHost(consumer, `
 import { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore } from "@doffi/core";
-import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage } from "@doffi/render";
-import { mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor } from "@doffi/editor";
-window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationV3Stage, mountWordV3Editor, mountWorkbookV3Editor, mountPresentationV3Editor };
+import { mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationStage } from "@doffi/render";
+import { mountWordEditor, mountWorkbookEditor, mountPresentationEditor } from "@doffi/editor";
+window.consumerApi = { createWordKernelSession, createWorkbookKernelSession, createPresentationKernelSession, InMemoryChunkStore, mountVirtualizedWordCanvas, CanvasWorkbookSurface, PresentationStage, mountWordEditor, mountWorkbookEditor, mountPresentationEditor };
 `);
   expect(existsSync(join(consumer, "node_modules/react"))).toBe(false);
 });
@@ -288,14 +304,23 @@ createElement(PresentationWorkbench, {session:presentation, fonts, missingFonts:
 createElement(OfficeIcon, {name:"paste"});
 parseOfficeFontSize("document", "小五");
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountWordV3Workbench } from "@doffi/editor";
+import { mountWordWorkbench } from "@doffi/editor";
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountWorkbookV3Workbench } from "@doffi/editor";
+import { mountWorkbookWorkbench } from "@doffi/editor";
 // @ts-expect-error Plain JS workbenches were retired.
-import { mountPresentationV3Workbench } from "@doffi/editor";
+import { mountPresentationWorkbench } from "@doffi/editor";
 // @ts-expect-error DOM control factories were retired.
 import { createWorkbenchComboBox } from "@doffi/editor";
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
+import type { WorkbookCell, WorkbookSheetDescriptor, WorkbookSheetRange, WorkbookFilterState, WorkbookPackageStore } from "@doffi/core";
+// @ts-expect-error HTML models are internal.
+import type { WorkbookModel } from "@doffi/core";
+// @ts-expect-error HTML models are internal.
+import type { ContentDocumentModel } from "@doffi/core";
+// @ts-expect-error Equivalence switches are not part of the import contract.
+const threshold: import("@doffi/office").DocxChunkImportOptions = {documentId:"test",streamThresholdBytes:1};
+// @ts-expect-error Equivalence switches are not part of the export contract.
+const assemble: import("@doffi/office").DocxChunkExportOptions = {forceAssemble:true};
 // @ts-expect-error Retired monolithic import result is not public.
 import type { DocxImportResult } from "@doffi/office";
 // @ts-expect-error Retired V1 session is not public.

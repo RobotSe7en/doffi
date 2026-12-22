@@ -1,7 +1,7 @@
 import { expect,it } from "vitest";
 import { strFromU8,unzipSync } from "fflate";
 import { createWordKernelSession,InMemoryChunkStore } from "@doffi/core";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { exportChunkedPackageToDocx,importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 
 it("MAC-COVER-PROPERTIES exports editable cover title/creator metadata through two strict reopens and an atomic cover Undo",async()=>{

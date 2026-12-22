@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createWorkbookScalarEvaluator } from "../../../packages/core/src/index.js";
+import { createWorkbookScalarEvaluator } from "../../../packages/core/src/internal.js";
 import type { WorkbookFilterCriterion } from "../../../packages/core/src/index.js";
 import { scalarWorkbook } from "../shared/workbook-scalar-fixture.js";
 const number = (value: number) => ({ type: "number" as const, value });

@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, measureViewContent, ownViewAttribute, ownViewStyle, viewNodeRole } from "./view-nodes.js";
 import { sharedMeasureContext } from "./measure-canvas.js";
@@ -43,7 +43,7 @@ const pureCjkOrPunct = /^[\u4e00-\u9fff\u3000-\u303f\uff01-\uff60\u2014\u2018-\u
 /** Keep the document-level typography cache aligned after a single-paragraph update. */
 export function syncWordTypographySnapshot(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
 ): void {
   const previous = composed.get(document);
   if (previous) composed.set(document, { ...previous, snapshot: model.snapshot() });
@@ -54,7 +54,7 @@ export function syncWordTypographySnapshot(
  * content retain their exact bytes. */
 export function composeWordTypography(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   scope?: HTMLElement,
   maxWork: number = limits.maxNodes * 32,

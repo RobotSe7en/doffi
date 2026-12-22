@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { InMemoryChunkStore } from "@doffi/core";
-import { createWordKernelSession } from "../../../packages/core/src/word-v3/word-session.js";
+import { createWordKernelSession } from "../../../packages/core/src/word/word-session.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { createMacosWordBrowser } from "./word-browser.js";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
@@ -25,26 +25,26 @@ async function inspectStores(stores: readonly InMemoryChunkStore[], fontAlias?: 
   const results = [];
   for (const store of stores) {
     const states = await harness.page.evaluate(async ({ data, fontAlias }) => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "macos-geometry", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const fonts = fontAlias ? w.wordV3Fonts.filter((font: any) => font.family === "Doffi Sans SC").map((font: any) => ({ ...font, family: fontAlias, aliases: [], fallbackOnly: false })) : w.wordV3Fonts;
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
+    const w = window as unknown as Record<string, any>, session = w.doffiWord.createWordKernelSession({ actorId: "macos-geometry", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const fonts = fontAlias ? w.wordFonts.filter((font: any) => font.family === "Doffi Sans SC").map((font: any) => ({ ...font, family: fontAlias, aliases: [], fallbackOnly: false })) : w.wordFonts;
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const descriptor = session.getStyles().word.chunks.find((item: any) => item.sectionIndex === 0), parent = document.createElement("div"); editor.canvas.element.shadowRoot.append(parent);
-    const measured = await w.wordV3.createWordChunkDom(document, parent, session.getChunk(descriptor.chunkId), session.getStyles(), descriptor, { limits: editor.canvas.measurePool.limits, fonts, storyViews: session.loadedChunkIds.filter((id: string) => id !== descriptor.chunkId).map((id: string) => session.getChunk(id)) });
+    const measured = await w.doffiWord.createWordChunkDom(document, parent, session.getChunk(descriptor.chunkId), session.getStyles(), descriptor, { limits: editor.canvas.measurePool.limits, fonts, storyViews: session.loadedChunkIds.filter((id: string) => id !== descriptor.chunkId).map((id: string) => session.getChunk(id)) });
     const nativeMargins = [...measured.flow.querySelectorAll("table")].map((node: Element) => ({ left: parseFloat(getComputedStyle(node).marginLeft), right: parseFloat(getComputedStyle(node).marginRight) })); measured.dispose(); parent.remove();
     const snapshot = () => {
-      const stage = editor.canvas.stage as HTMLElement, body = stage.querySelector<HTMLElement>(".word-v3-body")!, origin = body.getBoundingClientRect(), reference = [...stage.querySelectorAll<HTMLElement>("p")].find(node => node.textContent === "REFERENCE");
+      const stage = editor.canvas.stage as HTMLElement, body = stage.querySelector<HTMLElement>(".doffi-word-body")!, origin = body.getBoundingClientRect(), reference = [...stage.querySelectorAll<HTMLElement>("p")].find(node => node.textContent === "REFERENCE");
       const left = (node: Element): number => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect().left; }, referenceX = reference ? left(reference) : origin.left;
       const tables = [...stage.querySelectorAll<HTMLTableElement>("table")].map(node => ({ offset: (node.getBoundingClientRect().left - origin.left) * .75, margin: parseFloat(getComputedStyle(node).marginLeft) * .75, padding: [...node.querySelectorAll<HTMLElement>("td")].map(cell => ({ left: parseFloat(getComputedStyle(cell).paddingLeft) * .75, top: parseFloat(getComputedStyle(cell).paddingTop) * .75, bottom: parseFloat(getComputedStyle(cell).paddingBottom) * .75 })) }));
       const rows = [...stage.querySelectorAll<HTMLTableRowElement>('tr:not([data-word-row-placeholder])')].map(row => row.getBoundingClientRect().height * .75);
       const points = Object.fromEntries([...stage.querySelectorAll<HTMLElement>("td p")].filter(node => node.textContent?.startsWith("R")).map(node => [node.textContent!, (left(node) - referenceX) * .75]));
-      const objects = [...stage.querySelectorAll<HTMLElement>("[data-sdk-word-object]")].filter(node => getComputedStyle(node).visibility === "visible" && node.getBoundingClientRect().width > 0).map(node => { const rect = node.getBoundingClientRect(), paper = node.closest(".word-v3-page")!.getBoundingClientRect(), text = node.querySelector<HTMLElement>(".sdk-word-drawing-text"), scale = node.querySelector<HTMLElement>(".sdk-word-run-width-text"); return { x: (rect.x - paper.x) * .75, y: (rect.y - paper.y) * .75, width: rect.width * .75, height: rect.height * .75, text: node.textContent, scale: scale ? new DOMMatrix(getComputedStyle(scale).transform).a : undefined, padding: text ? { left: parseFloat(getComputedStyle(text).paddingLeft) * .75, top: parseFloat(getComputedStyle(text).paddingTop) * .75, right: parseFloat(getComputedStyle(text).paddingRight) * .75 } : undefined }; });
+      const objects = [...stage.querySelectorAll<HTMLElement>("[data-sdk-word-object]")].filter(node => getComputedStyle(node).visibility === "visible" && node.getBoundingClientRect().width > 0).map(node => { const rect = node.getBoundingClientRect(), paper = node.closest(".doffi-word-page")!.getBoundingClientRect(), text = node.querySelector<HTMLElement>(".sdk-word-drawing-text"), scale = node.querySelector<HTMLElement>(".sdk-word-run-width-text"); return { x: (rect.x - paper.x) * .75, y: (rect.y - paper.y) * .75, width: rect.width * .75, height: rect.height * .75, text: node.textContent, scale: scale ? new DOMMatrix(getComputedStyle(scale).transform).a : undefined, padding: text ? { left: parseFloat(getComputedStyle(text).paddingLeft) * .75, top: parseFloat(getComputedStyle(text).paddingTop) * .75, right: parseFloat(getComputedStyle(text).paddingRight) * .75 } : undefined }; });
       const floatObject = [...stage.querySelectorAll<HTMLElement>("[data-sdk-word-object]")].find(node => getComputedStyle(node).visibility === "visible" && node.getBoundingClientRect().width > 0), objectBox = floatObject?.getBoundingClientRect(), wrappingRects: DOMRect[] = [];
-      if (objectBox) for (const para of stage.querySelectorAll(".word-v3-body p")) { const walker = document.createTreeWalker(para, 4); for (let node = walker.nextNode(); node; node = walker.nextNode()) { if (node.parentElement?.closest("[data-sdk-word-object]")) continue; const range = document.createRange(); range.selectNodeContents(node); wrappingRects.push(...range.getClientRects()); } }
+      if (objectBox) for (const para of stage.querySelectorAll(".doffi-word-body p")) { const walker = document.createTreeWalker(para, 4); for (let node = walker.nextNode(); node; node = walker.nextNode()) { if (node.parentElement?.closest("[data-sdk-word-object]")) continue; const range = document.createRange(); range.selectNodeContents(node); wrappingRects.push(...range.getClientRects()); } }
       const beside = objectBox ? wrappingRects.filter(rect => rect.top < objectBox.bottom - 1 && rect.bottom > objectBox.top + 1 && rect.width > .1) : [];
       const wrap = objectBox ? { left: beside.some(rect => rect.right <= objectBox.left + 1), right: beside.some(rect => rect.left >= objectBox.right - 1), overlap: beside.some(rect => rect.right > objectBox.left + 1 && rect.left < objectBox.right - 1) } : undefined;
       let cellTextTop: number | undefined;
       const cell = stage.querySelector("td");
-      if (cell) { const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT); for (let text = walker.nextNode(); text; text = walker.nextNode()) { if (!text.textContent?.trim() || text.parentElement?.closest("[data-sdk-word-object]")) continue; const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, 1); const rect = range.getBoundingClientRect(); if (rect.width > 0) { cellTextTop = (rect.top - cell.closest(".word-v3-page")!.getBoundingClientRect().top) * .75; break; } } }
+      if (cell) { const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT); for (let text = walker.nextNode(); text; text = walker.nextNode()) { if (!text.textContent?.trim() || text.parentElement?.closest("[data-sdk-word-object]")) continue; const range = document.createRange(); range.setStart(text, 0); range.setEnd(text, 1); const rect = range.getBoundingClientRect(); if (rect.width > 0) { cellTextTop = (rect.top - cell.closest(".doffi-word-page")!.getBoundingClientRect().top) * .75; break; } } }
       const nativeLayoutInCell = session.getDrawings()[0]?.layout.layoutInCell;
       const textBox = floatObject?.querySelector(".sdk-word-drawing-text p"), lineTops: number[] = [];
       if (textBox) { const walker = document.createTreeWalker(textBox, 4); for (let node = walker.nextNode(); node; node = walker.nextNode()) { if (node.textContent !== "Single" && node.textContent !== "Second") continue; const range = document.createRange(); range.selectNodeContents(node); lineTops.push(range.getBoundingClientRect().top); } }
@@ -53,13 +53,13 @@ async function inspectStores(stores: readonly InMemoryChunkStore[], fontAlias?: 
       return { tables, rows, points, objects, lineHeights, nativeMargins, wrap, textBoxPitch, cellTextTop, nativeLayoutInCell, errors: [...errors] };
     };
     const states = [snapshot()]; editor.setMode("edit"); await editor.idle(); states.push(snapshot());
-    const canonical = () => session.loadedChunkIds.map((id: string) => [id, w.wordV3.wordChunkHtml(session.getChunk(id))]);
+    const canonical = () => session.loadedChunkIds.map((id: string) => [id, w.doffiWord.wordChunkHtml(session.getChunk(id))]);
     const liveStage = editor.canvas.stage as HTMLElement;
-    const paragraph = [...liveStage.querySelectorAll<HTMLElement>(".word-v3-body [data-word-source-node]")].map(span => ({span, node: session.getChunk((span.closest("[data-word-chunk-id]") as HTMLElement)!.dataset.wordChunkId).nodes.get(span.dataset.wordSourceNode)})).find(({span,node}) => node?.text?.length > 2 && !node.attributes["data-word-native-object"] && getComputedStyle(span).visibility === "visible" && span.getClientRects().length > 0 && span.getBoundingClientRect().width > 0 && !!span.textContent && /[^\ufffc]/.test(node.text.slice(Number(span.dataset.wordFrom),Number(span.dataset.wordTo))));
+    const paragraph = [...liveStage.querySelectorAll<HTMLElement>(".doffi-word-body [data-word-source-node]")].map(span => ({span, node: session.getChunk((span.closest("[data-word-chunk-id]") as HTMLElement)!.dataset.wordChunkId).nodes.get(span.dataset.wordSourceNode)})).find(({span,node}) => node?.text?.length > 2 && !node.attributes["data-word-native-object"] && getComputedStyle(span).visibility === "visible" && span.getClientRects().length > 0 && span.getBoundingClientRect().width > 0 && !!span.textContent && /[^\ufffc]/.test(node.text.slice(Number(span.dataset.wordFrom),Number(span.dataset.wordTo))));
     const tableProperties = () => session.loadedChunkIds.flatMap((id: string) => [...session.getChunk(id).nodes.values()].filter((node: any) => node.kind === "table").map((node: any) => [node.nodeId, node.properties]));
     const current = { editor, session, snapshot, canonical, tableProperties, beforeSource: JSON.stringify(canonical()), beforeTables: JSON.stringify(tableProperties()), beforeGeometry: JSON.stringify(snapshot(), (key,value)=>key==="errors"?undefined:value), paragraph: paragraph?.node, errors };
     w.macosGeometry = current;
-    if (paragraph) { const chunkId = (paragraph.span.closest("[data-word-chunk-id]") as HTMLElement)!.dataset.wordChunkId, offset = Math.min(w.wordV3.wordParagraphContentEnd(paragraph.node), Number(paragraph.span.dataset.wordTo)); Object.assign(current,{chunkId,offset,beforeText:paragraph.node.text}); editor.selection.set({chunkId,nodeId:paragraph.node.nodeId,offset}); editor.canvas.stage.focus({preventScroll:true}); editor.input.restore(); }
+    if (paragraph) { const chunkId = (paragraph.span.closest("[data-word-chunk-id]") as HTMLElement)!.dataset.wordChunkId, offset = Math.min(w.doffiWord.wordParagraphContentEnd(paragraph.node), Number(paragraph.span.dataset.wordTo)); Object.assign(current,{chunkId,offset,beforeText:paragraph.node.text}); editor.selection.set({chunkId,nodeId:paragraph.node.nodeId,offset}); editor.canvas.stage.focus({preventScroll:true}); editor.input.restore(); }
     return states;
     }, { data: await wordStoreData(store), fontAlias });
     try {
@@ -83,7 +83,7 @@ async function inspectStores(stores: readonly InMemoryChunkStore[], fontAlias?: 
   return results;
 }
 const indentCases = [{}, { mode: 12 }, { mode: 14, styled: true }, { mode: 15, styled: true }, { mode: 14, styled: true, cellOverride: true }, { mode: 14, rtl: true, cellOverride: true }, { mode: 14, nested: true }, { mode: 14, styled: true, ignoredIndent: true }];
-describe("macOS native Word geometry migrated to current v3", () => {
+describe("macOS native Word geometry migrated to current", () => {
   it.each(indentCases)("MAC-WORD-03 native compatibility/inheritance/leading-cell table origin %j", async options => {
     const results = await inspect(tableIndentFixture(options));
     const expected = options.mode === 15 ? 12 : 12 - (options.cellOverride ? 5 : 7);
@@ -159,11 +159,11 @@ describe("macOS native Word geometry migrated to current v3", () => {
 it.each([14, 15] as const)("MAC-WORD-06 deleting the first row re-resolves native row width exceptions and undo restores source and geometry in mode %s", async mode => {
   const store = await sourceStore(rowExceptionScopeFixture(mode, "width", false, false));
   const result = await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-exception-edit", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, session = w.doffiWord.createWordKernelSession({ actorId: "row-exception-edit", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     try {
       await editor.ready; await editor.canvas.measureAll(); await editor.idle();
-      const chunkId = editor.canvas.layout.chunkIds[0], table = session.getChunk(chunkId).blocks.find((node: any) => node.tagName === "table"), source = () => session.getChunk(chunkId).blocks.map((node: any) => w.wordV3.wordNodeHtml(node)).join(""), width = () => editor.canvas.stage.querySelector("table").getBoundingClientRect().width;
+      const chunkId = editor.canvas.layout.chunkIds[0], table = session.getChunk(chunkId).blocks.find((node: any) => node.tagName === "table"), source = () => session.getChunk(chunkId).blocks.map((node: any) => w.doffiWord.wordNodeHtml(node)).join(""), width = () => editor.canvas.stage.querySelector("table").getBoundingClientRect().width;
       const before = { source: source(), width: width() };
       await editor.run(() => session.deleteTableRow(table.nodeId, 0)); await editor.canvas.measureAll(); await editor.idle(); const deleted = width();
       await editor.commands.undo(); await editor.canvas.measureAll(); await editor.idle();
@@ -176,10 +176,10 @@ it.each([14, 15] as const)("MAC-WORD-06 deleting the first row re-resolves nativ
 it.each([14, 15] as const)("MAC-WORD-05 native keyboard row resizing changes the outer height by one point with exact source undo in mode %s", async mode => {
   const store = await sourceStore(rowHeightFixture(mode));
   await harness.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "row-keyboard", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, session = w.doffiWord.createWordKernelSession({ actorId: "row-keyboard", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     await editor.ready; await editor.canvas.measureAll(); await editor.idle();
-    const canonical = () => session.loadedChunkIds.map((id: string) => w.wordV3.wordChunkHtml(session.getChunk(id))).join("");
+    const canonical = () => session.loadedChunkIds.map((id: string) => w.doffiWord.wordChunkHtml(session.getChunk(id))).join("");
     w.macosRowEditor = { session, editor, errors, canonical, before: canonical() };
   }, await wordStoreData(store));
   try {
@@ -195,7 +195,7 @@ it.each([14, 15] as const)("MAC-WORD-05 native keyboard row resizing changes the
       expect(result.height).toBeCloseTo(before + 1, 1); expect(result.source).toBe(result.before); expect(result.errors).toEqual([]);
     }
     const rapid = await harness.page.evaluate(async () => {
-      const w=window as unknown as Record<string,any>,current=w.macosRowEditor,stage=current.editor.canvas.stage as HTMLElement,first=stage.querySelector("tr")!,before=first.getBoundingClientRect().height*.75,handle=current.editor.canvas.element.shadowRoot.querySelector('[data-word-v3-resize-row="'+CSS.escape(first.getAttribute("data-node-id")!)+'"]');
+      const w=window as unknown as Record<string,any>,current=w.macosRowEditor,stage=current.editor.canvas.stage as HTMLElement,first=stage.querySelector("tr")!,before=first.getBoundingClientRect().height*.75,handle=current.editor.canvas.element.shadowRoot.querySelector('[data-doffi-word-resize-row="'+CSS.escape(first.getAttribute("data-node-id")!)+'"]');
       handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));handle.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true,cancelable:true}));await current.editor.idle();
       const after=stage.querySelector("tr")!.getBoundingClientRect().height*.75;await current.editor.commands.undo();await current.editor.commands.undo();await current.editor.idle();return{before,after,source:current.canonical(),original:current.before};
     });

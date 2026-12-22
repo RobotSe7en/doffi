@@ -1,6 +1,6 @@
 import { beginWorkbookValidation, workbookRuleIssue as issue, compareWorkbookRule as compare } from "./validation.js";
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, WorkbookModel } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookModel } from "../runtime.js";
 import type { WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookRange } from "../contracts/workbook.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
@@ -83,7 +83,7 @@ function proportion(value: number, from: number, to: number): number {
 /** Evaluate only requested source coordinates and the dependencies needed by
  * their rules. No rule operation modifies imported values or their caches.
  * Request identity and all batch budgets are captured before the first yield. */
-export async function readWorkbookRules(model: WorkbookModel, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}): Promise<WorkbookRuleReadResponse> {
+export async function readWorkbookRules(model: LegacyWorkbookModel, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}): Promise<WorkbookRuleReadResponse> {
   model = currentWorkbookModel(model);
   if (!input || typeof input !== "object" || !options || typeof options !== "object" || options.yield !== undefined && typeof options.yield !== "function"
     || options.signal !== undefined && (!options.signal || typeof options.signal.aborted !== "boolean")) throw new DocumentError("InvalidOperation", "Invalid workbook rule query options.");

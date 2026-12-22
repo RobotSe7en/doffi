@@ -1,5 +1,6 @@
 import { DocumentError, WorkbookValueSchema } from "@doffi/core";
-import type { WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { isRecord, keys } from "./read-transport.js";
 import { checkWindowIdentity } from "./window-source.js";
 
@@ -11,7 +12,7 @@ function invalid(): never { throw new DocumentError("InvalidDocument", "The work
 /** Budget and capture a host response before it can affect a candidate view.
  * Required coordinates, rule order and stopping are checked against the same
  * immutable source, including responses received through a Worker port. */
-export function checkedWorkbookRules(value: unknown, request: WorkbookRuleReadRequest, snapshot: WorkbookSnapshot): WorkbookRuleReadResponse {
+export function checkedWorkbookRules(value: unknown, request: WorkbookRuleReadRequest, snapshot: LegacyWorkbookSnapshot): WorkbookRuleReadResponse {
   if (!isRecord(value) || !keys(value, ["documentId", "revision", "sheetId", "cells", "steps", "readCells", "evaluatedCells"])
     || typeof value.documentId !== "string" || !Number.isSafeInteger(value.revision) || value.sheetId !== request.sheetId || !Array.isArray(value.cells)) invalid();
   checkWindowIdentity(value as unknown as { documentId: string; revision: number }, snapshot);

@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { CONTRACT_NAMES, DocumentError, createWordDocument, getContractJsonSchema, openDocument, parseContract } from "../../../packages/core/src/index.js";
+import { CONTRACT_NAMES, DocumentError, getContractJsonSchema, parseContract } from "../../../packages/core/src/index.js";
+import { createWordDocumentSource, openDocument } from "../../../packages/core/src/internal.js";
 import type { ContractName } from "../../../packages/core/src/index.js";
 it("exports only the seven live format and error schemas", () => {
   expect(CONTRACT_NAMES).toEqual(["asset-descriptor", "document-manifest", "document-metadata", "anchor", "annotation", "annotations", "document-error"]);
@@ -9,7 +10,7 @@ it("exports only the seven live format and error schemas", () => {
   expect(() => getContractJsonSchema("document-transaction" as ContractName)).toThrowError(expect.objectContaining({ code: "UnsupportedFeature" }));
 });
 it("validates external format metadata and rejects malformed or unsupported envelopes", () => {
-  const { manifest, metadata } = openDocument(createWordDocument({ documentId: "schema-regression" }), { kind: "document" }).snapshot();
+  const { manifest, metadata } = openDocument(createWordDocumentSource({ documentId: "schema-regression" }), { kind: "document" }).snapshot();
   expect(parseContract("document-manifest", manifest).documentId).toBe("schema-regression");
   expect(parseContract("document-metadata", metadata)).toEqual(metadata);
   expect(() => parseContract("document-manifest", { ...manifest, formatVersion: 99 })).toThrowError(expect.objectContaining({ code: "UnsupportedVersion" }));

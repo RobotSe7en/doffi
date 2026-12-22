@@ -1,5 +1,6 @@
 import { withNativeLimits } from "./native-limits.js";
-import { assembleWordPackage, createDocumentKernel, createWordChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeStyleTokens, encodeThemeCss, openContentModelFromCas, projectWordChunk, readChunkPackage, readIndexedChunk, readWordStyles, setWordStyles, wordChunkAssetReferences, DocumentError } from "@doffi/core";
+import { createDocumentKernel, decodeChunkManifest, encodeChunkManifest, encodeStyleTokens, encodeThemeCss, projectWordChunk, readChunkPackage, readIndexedChunk, readWordStyles, setWordStyles, wordChunkAssetReferences, DocumentError } from "@doffi/core";
+import { assembleWordPackage, createWordChunkPlan, openContentModelFromCas } from "@doffi/core/internal";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, WordChunkModelOptions, WordChunkView, WordPackageStore } from "@doffi/core";
 import { ImportControl, type OfficeImportControl } from "./import-control.js";
 import { inflatePart, readDocumentZipAsync, type DeferredZipPart } from "./document-zip.js";
@@ -7,14 +8,12 @@ import { openOpcFiles, type OpcPackage } from "./ooxml/package.js";
 import { RestartWordImport } from "./docx-native-import.js";
 import { WordImportScratch } from "./docx-stream.js";
 import { documentMain, importDocxStream, importDocxModel } from "./docx-import.js";
-import type { DocxImportOptions, DocxImportReport } from "./docx-import.js";
+import type { DocxImportOptions, DocxImportReport } from "./native-contracts.js";
 import { streamWordExport } from "./docx-stream-export.js";
 import { RestartWordExport } from "./docx-stream-properties.js";
 import { exportDocx } from "./docx-export.js";
-import type { DocxExportOptions, DocxExportResult } from "./docx-export.js";
+import type { DocxExportOptions, DocxExportResult } from "./native-contracts.js";
 export interface DocxChunkImportOptions extends DocxImportOptions, OfficeImportControl, Omit<WordChunkModelOptions, "assets"> {
-  /** @internal Override the uncompressed XML threshold in equivalence tests. */
-  readonly streamThresholdBytes?: number;
 }
 export interface DocxChunkImportResult {
   readonly manifest: ChunkManifest;
@@ -22,8 +21,6 @@ export interface DocxChunkImportResult {
   readonly chunkIds: readonly string[];
 }
 export interface DocxChunkExportOptions extends DocxExportOptions, OfficeImportControl {
-  /** @internal Whole-package reference implementation for equivalence tests. */
-  readonly forceAssemble?: boolean;
 }
 function writable(store: ChunkStore & AssetStreamProvider): WordPackageStore {
   const value = store as Partial<WordPackageStore>;
@@ -51,7 +48,7 @@ async function stageTree(bytes: Uint8Array, opc: OpcPackage, options: DocxChunkI
 }
 
 async function prepare(bytes: Uint8Array, options: DocxChunkImportOptions, control: ImportControl) {
-  const threshold = options.streamThresholdBytes ?? 4 * 1024 * 1024;
+  const threshold = (options as DocxChunkImportOptions & { streamThresholdBytes?: number }).streamThresholdBytes ?? 4 * 1024 * 1024;
   if (!Number.isSafeInteger(threshold) || threshold < 0)
     throw new DocumentError("InvalidOperation", "Invalid DOCX streaming threshold.");
   const deferred = new Map<string, DeferredZipPart>();
@@ -121,7 +118,7 @@ export async function exportChunkedPackageToDocx(store: ChunkStore & AssetStream
   const target = writable(store), { manifest } = await readChunkPackage(target);
   if (manifest.kind !== "document") throw new DocumentError("UnsupportedFormat", "Expected a Word package.");
   const storedStyles = await target.readStyles(), sourceStyles = readWordStyles(storedStyles.tokens, storedStyles.themeCss);
-  if (!options.forceAssemble) {
+  if (!(options as DocxChunkExportOptions & { forceAssemble?: boolean }).forceAssemble) {
     try { return await streamWordExport(target, manifest, sourceStyles, options, control); }
     catch (error) {
       if (error instanceof DocumentError) throw error;

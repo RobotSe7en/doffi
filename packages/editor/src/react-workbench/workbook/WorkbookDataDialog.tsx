@@ -1,8 +1,8 @@
 import { useId, useState } from "react";
 import type { ReactElement } from "react";
-import { DocumentError, workbookV3SheetMetadata } from "@doffi/core";
+import { DocumentError, workbookSheetMetadata } from "@doffi/core";
 import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookRange, WorkbookTable } from "@doffi/core";
-import { WorkbookV3CellAddress } from "../../workbook-v3/state.js";
+import { WorkbookCellAddress } from "../../editors/workbook/state.js";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
 import { parseRange, rangeText } from "./workbook-ranges.js";
@@ -26,7 +26,7 @@ function rule(operator: Operator, input: string, blank: boolean): WorkbookFilter
     default: return { kind: "custom", and: false, tests: [{ operator, value: input }] };
   }
 }
-function columnName(column: number): string { return WorkbookV3CellAddress(0, column).slice(0, -1); }
+function columnName(column: number): string { return WorkbookCellAddress(0, column).slice(0, -1); }
 function defaultRange(table: WorkbookTable): WorkbookRange {
   return { from: table.range.from, to: { ...table.range.to, row: table.range.to.row - Number(table.totals) } };
 }
@@ -34,7 +34,7 @@ export function WorkbookDataDialog({ controller: c }: WorkbookPanelProps): React
   const columnsId = useId();
   const [snapshot] = useState(() => {
     const selected = c.editor.selectionRanges()[0]!, sheet = c.state.sheets.find(item => item.sheetId === selected.sheetId)!;
-    const metadata = workbookV3SheetMetadata(sheet);
+    const metadata = workbookSheetMetadata(sheet);
     const cell = c.state.selection.to;
     const tables = metadata.tables ?? [];
     const current = tables.find(t => cell.row >= t.range.from.row && cell.row <= t.range.to.row &&

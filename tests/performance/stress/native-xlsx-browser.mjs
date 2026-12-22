@@ -34,7 +34,7 @@ page.on("pageerror",e=>failures.push(e.message));
 page.on("worker",worker=>workerUrls.push(worker.url()));
 const field = name=>page.getByRole("textbox",{name,exact:true});
 async function ready() {
-  await page.waitForFunction(()=>document.activeElement?.matches("[data-workbook-v3]") && document.querySelector('[aria-label="公式栏"]')?.disabled === false);
+  await page.waitForFunction(()=>document.activeElement?.matches("[data-doffi-workbook]") && document.querySelector('[aria-label="公式栏"]')?.disabled === false);
 }
 async function select(address) {
   await field("名称框").fill(address);
@@ -76,7 +76,7 @@ try {
   await select("T5000");
   assert.equal(await field("公式栏").inputValue(),"=A5000+1");
   const metrics=await page.evaluate(()=>{
-    const times=window.ticks.slice().sort((a,b)=>a-b), root=document.querySelector("[data-workbook-v3-editor]");
+    const times=window.ticks.slice().sort((a,b)=>a-b), root=document.querySelector("[data-doffi-workbook-editor]");
     return {frames:times.length,p95:times[Math.floor(times.length*.95)],longest:times[times.length-1],nodes:root.querySelectorAll("*").length,canvases:root.querySelectorAll("canvas").length,cells:root.querySelectorAll('[role="gridcell"],td').length};
   });
   console.log(JSON.stringify({browser:browser.version(),openMs,saveMs,reopenMs,workerUrls,rssSumPeak:peak,samples,metrics,failures}));

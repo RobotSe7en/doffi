@@ -1,15 +1,16 @@
 import { withNativeLimits } from "./native-limits.js";
-import { attachPptxMediaInParts, detachPptxMediaFromOpc, mediaOwner } from "./pptx-v3/media-codec.js";
+import { attachPptxMediaInParts, detachPptxMediaFromOpc, mediaOwner } from "./pptx/parts/media-codec.js";
 import { encodeUtf8, decodeUtf8 } from "./ooxml/codecs.js";
-import { replayPptxNativeResidualsInParts } from "./pptx-v3/native-residual.js";
-import { assemblePresentationPackage, createDocumentKernel, createPresentationChunkPlan, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, openContentModelFromCas, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
+import { replayPptxNativeResidualsInParts } from "./pptx/parts/native-residual.js";
+import { createDocumentKernel, decodeChunkManifest, encodeChunkManifest, encodeChunkSnapshot, presentationStore, projectSlideChunk, readChunkPackage, readIndexedChunk, readPresentationStyles, slideChunkAssetReferences, DocumentError } from "@doffi/core";
+import { assemblePresentationPackage, createPresentationChunkPlan, openContentModelFromCas } from "@doffi/core/internal";
 import type { AssetStreamProvider, ChunkManifest, ChunkStore, PresentationCasReference, PresentationNativeResidual, SlideChunkView } from "@doffi/core";
 import { openOpc } from "./ooxml/package.js";
 import { writeOpcZip } from "./document-zip.js";
 import { importPptxFromOpc, validatePptxOptions } from "./pptx-import.js";
-import type { PptxImportOptions } from "./pptx-import.js";
+import type { PptxImportOptions } from "./native-contracts.js";
 import { exportPptxParts } from "./pptx-export.js";
-import type { PptxExportOptions, PptxExportResult } from "./pptx-export.js";
+import type { PptxExportOptions, PptxExportResult } from "./pptx-export/types.js";
 export interface PptxChunkImportResult {
     readonly manifest: ChunkManifest;
     readonly chunkIds: readonly string[];

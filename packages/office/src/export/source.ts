@@ -1,7 +1,9 @@
 import { parse } from "parse5";
 import type { DefaultTreeAdapterTypes as Tree } from "parse5";
-import { DocumentError, walkContentDocumentTree } from "@doffi/core";
-import type { ContentDocumentModel, ContentTreeVisitor, DocumentReadLimits } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { walkContentDocumentTree } from "@doffi/core/internal";
+import type { DocumentReadLimits } from "@doffi/core";
+import type { ContentDocumentModel, ContentTreeVisitor } from "@doffi/core/internal";
 
 export interface SourceElement {
   readonly tag: string;

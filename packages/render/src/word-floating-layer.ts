@@ -1,5 +1,6 @@
 import { DocumentError, wordDrawingTransforms } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, WordDrawing } from "@doffi/core";
+import type { DeepReadonly, WordDrawing } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { LayoutDiagnostic, RenderedPage, RenderLimits } from "./contracts.js";
 import type { PreviewSource } from "./source-index.js";
 import { cloneViewTree } from "./view-clone.js";
@@ -19,7 +20,7 @@ import { wordDrawingDimensions as wordDrawingSize } from "@doffi/core";
  * source stays at its insertion point, alongside a reversible layout anchor. */
 export function wordFloatingLayer(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   source: PreviewSource,
   limits: Readonly<RenderLimits>,
   resize: (

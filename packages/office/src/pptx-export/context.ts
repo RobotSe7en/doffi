@@ -1,5 +1,6 @@
 import { createOpaqueId, DocumentError } from "@doffi/core";
-import type { DeepReadonly, ContentDocumentModel, DocumentPackage, DocumentReadLimits, ContentDocumentSnapshot, PresentationMetadata, PresentationObject } from "@doffi/core";
+import type { DeepReadonly, DocumentPackage, DocumentReadLimits, PresentationMetadata, PresentationObject } from "@doffi/core";
+import type { ContentDocumentModel, ContentDocumentSnapshot } from "@doffi/core/internal";
 import { OutputOpc } from "../export/opc.js";
 import { children, sourceAssets, sourceTreeFromModel } from "../export/source.js";
 import type { SourceElement, SourceTree } from "../export/source.js";

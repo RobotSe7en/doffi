@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
 import { createWordKernelSession, InMemoryChunkStore } from "@doffi/core";
-import { dailyWord } from "../shared/word-v3-parity-fixture.js";
+import { dailyWord } from "../shared/word-parity-fixture.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 
 it("MAC-NATIVE-WORD exports current Kernel ruby, art borders, bibliography, template and page/story settings and reopens twice",async()=>{

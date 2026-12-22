@@ -15,8 +15,8 @@ async function open(bytes: Uint8Array, blocksPerChunk = 64, measureAll = true, p
   await harness.page.evaluate(async ({data, measureAll, paintDirectoryPrefix}) => {
     const w = window as unknown as Record<string, any>;
     await w.macosParity?.editor.dispose(); await w.macosParity?.session.dispose();
-    const session = w.wordV3.createWordKernelSession({ actorId: "macos-parity", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+    const session = w.doffiWord.createWordKernelSession({ actorId: "macos-parity", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await session.open();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) });
     if (paintDirectoryPrefix) {
       // Paint the first paragraph and INDEX while TOA is still being measured.
       const canvas = editor.canvas, options = canvas.measurePool.options, original = options.onProgress;
@@ -34,22 +34,22 @@ async function reopened(bytes: Uint8Array): Promise<Uint8Array> {
   await importDocxToChunkedPackage(bytes, store, { documentId: "macos-reopen" });
   return (await exportChunkedPackageToDocx(store)).bytes;
 }
-describe("macOS Office 1:1 Word source assertions through the current v3 pipeline", () => {
+describe("macOS Office 1:1 Word source assertions through the current pipeline", () => {
   it("MAC-WORD-01 keeps page color, native line numbers, drop cap, ruby, enclosed, effects, diagonal border and SUM in preview/edit/print", async () => {
     for (const bytes of [macosWordShowcase(), await reopened(macosWordShowcase())]) {
       await open(bytes);
       const results = await harness.page.evaluate(async () => {
         const w = window as unknown as Record<string, any>, { editor, session, errors } = w.macosParity;
         const inspect = (scope: HTMLElement) => {
-          const paper = scope.matches(".word-v3-page") ? scope : scope.querySelector<HTMLElement>(".word-v3-page")!, cs = (node: Element) => getComputedStyle(node);
+          const paper = scope.matches(".doffi-word-page") ? scope : scope.querySelector<HTMLElement>(".doffi-word-page")!, cs = (node: Element) => getComputedStyle(node);
           const cap = scope.querySelector<HTMLElement>(".sdk-word-drop-cap,[data-sdk-word-drop-cap]"), para = scope.querySelector<HTMLElement>('p:not([data-sdk-word-drop-cap])')!;
           const effect = [...scope.querySelectorAll<HTMLElement>(".sdk-word-run-decoration")].find(node => node.textContent?.includes("发光效果"));
-          const body = scope.querySelector<HTMLElement>(".word-v3-body")!;
+          const body = scope.querySelector<HTMLElement>(".doffi-word-body")!;
           return { paperBg: cs(paper).backgroundColor, lineNumbers: [...scope.querySelectorAll(".sdk-line-number")].map(node => node.textContent), capFloat: cap ? cs(cap).float : "", capSize: cap ? parseFloat(cs(cap).fontSize) : 0, bodySize: parseFloat(cs(para).fontSize), rubyText: scope.querySelector(".sdk-word-ruby-rt")?.textContent, enclosed: !!scope.querySelector(".sdk-word-enclosed"), diagonal: !!scope.querySelector(".sdk-word-diagonal-border"), reflection: effect ? cs(effect).display : "", brackets: [...scope.querySelectorAll(".sdk-word-ea-bracket")].map(node => node.textContent), sum: [...scope.querySelectorAll<HTMLElement>("td,th")].at(-1)?.innerText.trim(), bodyTop: parseFloat(body.style.top), errors: [...errors] };
         };
         const before = JSON.stringify(session.getStyles()), states = [inspect(editor.canvas.stage)];
         editor.setMode("edit"); await editor.idle(); states.push(inspect(editor.canvas.stage));
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); states.push(inspect(print.pages[0])); print.dispose();
+        const print = await w.doffiWord.renderWordPrint(session, { fonts: w.wordFonts }); states.push(inspect(print.pages[0])); print.dispose();
         return { states, sameSource: before === JSON.stringify(session.getStyles()), undo: session.canUndo };
       });
       for (const state of results.states) {
@@ -72,7 +72,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
         const values = [inspect(editor.canvas.stage)]; editor.setMode("edit"); await editor.idle(); values.push(inspect(editor.canvas.stage));
         editor.setMode("readonly"); await editor.idle(); await editor.setLayoutMode("draft"); await editor.canvas.measureAll(); await editor.idle(); values.push(inspect(editor.canvas.stage));
         editor.setMode("edit"); await editor.idle(); values.push(inspect(editor.canvas.stage)); await editor.setLayoutMode("pages"); await editor.canvas.measureAll(); await editor.idle();
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); values.push(inspect(print.pages[0])); print.dispose(); return values;
+        const print = await w.doffiWord.renderWordPrint(session, { fonts: w.wordFonts }); values.push(inspect(print.pages[0])); print.dispose(); return values;
       });
       for (const result of results) { expect(result.strike).toContain("linear-gradient"); expect(result.underlineColor).toBe("rgb(204, 0, 0)"); expect(result.hidden).toBe("none"); expect(result.hiddenWidth).toBe(0); expect(result.raisedTop).toBeLessThan(result.baseTop - 2); expect(result.emphasis).toContain("dot"); expect(result.border).toBe("solid"); expect(result.underline).toContain("underline"); expect(result.spaceUnderline).toBe("none"); expect(result.features).toContain("liga"); expect(result.features).toContain("onum"); }
     }
@@ -84,7 +84,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
       const w = window as unknown as Record<string, any>, { editor, session } = w.macosParity;
       const rows = () => [...editor.canvas.stage.querySelectorAll(".sdk-field-line")].map((node: Element) => node.textContent);
       const preview = rows(); editor.setMode("edit"); await editor.idle();
-      const edit = rows(), print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts });
+      const edit = rows(), print = await w.doffiWord.renderWordPrint(session, { fonts: w.wordFonts });
       const printed = [...print.pages[0].querySelectorAll(".sdk-field-line")].map((node: Element) => node.textContent); print.dispose(); return { preview, edit, printed, pages: editor.canvas.layout.pageCount(), undo: session.canUndo };
     });
     expect(result.pages).toBe(2); expect(result.undo).toBe(false);
@@ -94,12 +94,12 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
     await open(macosWordDocx(Array.from({ length: 12 }, (_, index) => wordParagraph(wordField(' XE "Entry' + index + '" ', ''))).join("") + wordParagraph(wordField(' INDEX ', 'directory cache'))));
     const result = await harness.page.evaluate(() => {
       const w = window as unknown as Record<string, any>, { session } = w.macosParity, styles = session.getStyles(), descriptor = styles.word.chunks.find((chunk: any) => chunk.sectionIndex !== undefined), view = session.getChunk(descriptor.chunkId), scope = document.createElement("div");
-      for (const block of view.blocks) scope.append(w.wordV3.instantiateWordNode(document, block));
+      for (const block of view.blocks) scope.append(w.doffiWord.instantiateWordNode(document, block));
       const fields = [...styles.word.metadata.word.fields, ...view.records.filter((record: any) => record.field === "fields").map((record: any) => record.value)], field = fields.find((item: any) => /^\s*INDEX\b/.test(item.instruction)), target = scope.querySelector('[data-node-id="' + CSS.escape(field.resultNodeIds?.[0] ?? field.nodeId) + '"]');
       if (!target) throw new Error("Missing current INDEX field source.");
       const before = target.outerHTML;
       let code: string | undefined;
-      try { w.wordV3.composeWordV3ChunkFields(document, scope, view, styles, descriptor, scope.querySelectorAll("*").length); } catch (error) { code = (error as { code: string }).code; }
+      try { w.doffiWord.composeWordChunkFields(document, scope, view, styles, descriptor, scope.querySelectorAll("*").length); } catch (error) { code = (error as { code: string }).code; }
       return { code, rows: scope.querySelectorAll(".sdk-field-line").length, sameTarget: target.outerHTML === before, undo: session.canUndo };
     });
     expect(result).toMatchObject({ code: "ResourceLimitExceeded", rows: 0, sameTarget: true, undo: false });
@@ -122,7 +122,7 @@ describe("macOS Office 1:1 Word source assertions through the current v3 pipelin
           return { formula: resultText(/^\s*=\s*2026\b/), template: resultText(/^\s*TEMPLATE\b/i), artTiles: art.filter(n => n.querySelector("svg pattern")).length, corners: !!top && !!left && parseFloat(left.style.top) >= parseFloat(top.style.top) + parseFloat(top.style.height) - .1, gradient: effect ? getComputedStyle(effect).backgroundImage : "", filter: effect ? getComputedStyle(effect).filter : "", indexColumns: [...scope.querySelectorAll<HTMLElement>(".sdk-field-display")].map(n => getComputedStyle(n).columnCount), leader: !!scope.querySelector(".sdk-toa-entry .sdk-toa-leader"), autofitColumns: scope.querySelectorAll("table > colgroup > col").length, pictureBullet: !!scope.querySelector<HTMLImageElement>("img.sdk-picture-bullet")?.src, text };
         };
         const states = [inspect(editor.canvas.stage)]; editor.setMode("edit"); await editor.idle(); states.push(inspect(editor.canvas.stage));
-        const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts }); states.push(inspect(print.pages[0])); print.dispose();
+        const print = await w.doffiWord.renderWordPrint(session, { fonts: w.wordFonts }); states.push(inspect(print.pages[0])); print.dispose();
         return { states, errors };
       });
       for (const state of result.states) {
@@ -145,7 +145,7 @@ it("selects wrapped lines, paragraphs and the document from the paper margin in 
     await editor.idle();
     const stage = editor.canvas.stage;
     return { native: stage.getRootNode().getSelection()?.toString(), logical: await editor.selection.text(),
-      cursor: getComputedStyle(stage.querySelector(".word-v3-page")).cursor, undo: session.canUndo, errors };
+      cursor: getComputedStyle(stage.querySelector(".doffi-word-page")).cursor, undo: session.canUndo, errors };
   });
   for (const mode of ["readonly", "edit"]) for (const zoom of [1, 1.25]) {
     const pt = await page.evaluate(async ({ mode, zoom }) => {
@@ -167,7 +167,7 @@ it("selects wrapped lines, paragraphs and the document from the paper margin in 
           offset += ch.length;
         }
       }
-      return { x: stage.querySelector(".word-v3-page")!.getBoundingClientRect().left + 12 * zoom, textX: root.getBoundingClientRect().left + 20, y, later: center(3), expected };
+      return { x: stage.querySelector(".doffi-word-page")!.getBoundingClientRect().left + 12 * zoom, textX: root.getBoundingClientRect().left + 20, y, later: center(3), expected };
     }, { mode, zoom });
     expect(pt.expected.length).toBeGreaterThan(5);
     await page.mouse.move(pt.x, pt.y);
@@ -202,7 +202,7 @@ async function measureStates(inspector: string): Promise<any[]> {
     const preview = inspect(editor.canvas.stage);
     editor.setMode("edit"); await editor.idle();
     const editing = inspect(editor.canvas.stage);
-    const print = await wordV3.renderWordV3Print(session, { fonts: wordV3Fonts });
+    const print = await doffiWord.renderWordPrint(session, { fonts: wordFonts });
     const printed = inspect(print.pages[0]); print.dispose();
     return { states: [preview, editing, printed], errors };
   })()`);
@@ -211,7 +211,7 @@ async function measureStates(inspector: string): Promise<any[]> {
 }
 
 const tables = `function inspect(scope){
-    const cs=[...scope.querySelectorAll('table')].map(t=>{const b=t.getBoundingClientRect(),a=t.closest('.word-v3-body').getBoundingClientRect();
+    const cs=[...scope.querySelectorAll('table')].map(t=>{const b=t.getBoundingClientRect(),a=t.closest('.doffi-word-body').getBoundingClientRect();
      const line=[];const w=document.createTreeWalker(t,NodeFilter.SHOW_TEXT);for(let n=w.nextNode();n;n=w.nextNode()){for(let i=0;i<n.length;i++){if(!'甲庚辛'.includes(n.data[i]))continue;const r=document.createRange();r.setStart(n,i);r.setEnd(n,i+1);line.push([n.data[i],r.getBoundingClientRect().top]);}};
      return {center:(b.left+b.right-a.left-a.right)/2,width:b.width*.75,cols:[...t.rows[0].cells].map(c=>c.getBoundingClientRect().width*.75),line:line.slice(0,3)};});
      return cs;
@@ -313,7 +313,7 @@ it("repeats the 48-row table header at the same height across both columns", asy
  parts['word/document.xml']=strToU8(strFromU8(parts['word/document.xml']!).replace('w:w="11906" w:h="16838"','w:w="6000" w:h="4800"').replaceAll('"1440"','"480"'));
 
   await open(zipSync(parts));
-  for (const rows of await measureStates(`scope=>[...scope.querySelectorAll('tr')].filter(row=>row.textContent.includes('HEADER')).map(node=>{const rect=node.getBoundingClientRect(),p=node.closest('.word-v3-page')?.getBoundingClientRect();return {cls:node.className,x:rect.left-(p?.left??0),y:rect.top-(p?.top??0)};})`)) {
+  for (const rows of await measureStates(`scope=>[...scope.querySelectorAll('tr')].filter(row=>row.textContent.includes('HEADER')).map(node=>{const rect=node.getBoundingClientRect(),p=node.closest('.doffi-word-page')?.getBoundingClientRect();return {cls:node.className,x:rect.left-(p?.left??0),y:rect.top-(p?.top??0)};})`)) {
     expect(rows.length).toBeGreaterThan(1);
     expect(rows[1].y).toBeCloseTo(rows[0].y, 1);
     expect(rows[1].x - rows[0].x).toBeCloseTo(184, 1);
@@ -322,7 +322,7 @@ it("repeats the 48-row table header at the same height across both columns", asy
 
 it("evaluates body formulas, word and character counts and file name from source instead of stale fields", async () => {
   await open(macosWordDocx(wordParagraph(wordRun('A word count test 你好！'))+wordParagraph(wordField(' = 2026 \\* CHINESENUM3 ','0')+wordRun(' | ')+wordField(' SYMBOL 0x2605 \\u ','?')+wordRun(' | ')+wordField(' NUMWORDS ','words')+wordRun(' | ')+wordField(' NUMCHARS ','chars')+wordRun(' | ')+wordField(' QUOTE 2026 \\* CHINESENUM3 ','0')+wordRun(' | ')+wordField(' FILENAME ','name cache'))), 1);
-  for (const text of await measureStates(`scope => scope.querySelectorAll(".word-v3-body p")[1].innerText`))
+  for (const text of await measureStates(`scope => scope.querySelectorAll(".doffi-word-body p")[1].innerText`))
     expect(text).toBe("二千〇二十六 | ★ | 6 | 22 | 二千〇二十六 | 文档.docx");
 });
 
@@ -342,7 +342,7 @@ it("wraps outside both adjacent 72pt shapes at x=0 and x=84pt", async () => {
     const boxes = [...scope.querySelectorAll("[data-sdk-word-object]")].filter(n => getComputedStyle(n).visibility === "visible")
       .map(n => n.getBoundingClientRect()).filter(r => r.width).sort((a,b) => a.left - b.left);
     const rects = [];
-    for (const p of scope.querySelectorAll(".word-v3-body p")) {
+    for (const p of scope.querySelectorAll(".doffi-word-body p")) {
       const walker = document.createTreeWalker(p, 4);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
         if (n.parentElement.closest("[data-sdk-word-object]")) continue;
@@ -381,7 +381,7 @@ it("settles a cold directory prefix before reporting the page while leaving late
     wordParagraph(wordRun("P" + index) + (index === 15 ? wordField('XE "Beta"', "") : ""), "<w:pageBreakBefore/>")).join("")), 1, false);
   const result = await harness.page.evaluate(() => {
     const { editor, errors } = (window as any).macosParity;
-    return { text: editor.canvas.stage.querySelector(".word-v3-page").textContent,
+    return { text: editor.canvas.stage.querySelector(".doffi-word-page").textContent,
       measured: editor.canvas.measurePool.measuredChunkIds, errors };
   });
   expect(result.errors).toEqual([]);
@@ -412,7 +412,7 @@ it("invalidates only the edited chunk after a theme change on a measured documen
 it("resolves the same Unicode counts as the panel across cold chunks on screen and in print", async () => {
   await open(macosWordDocx(wordParagraph(wordRun("a-b - -")) + wordParagraph(wordRun("𠮷𠮷 A好 don’t")) +
     wordParagraph(wordField("NUMWORDS", "stale") + wordRun(" ") + wordField("NUMCHARS", "stale"))), 1);
-  for (const text of await measureStates(`scope => scope.querySelectorAll(".word-v3-body p")[2].innerText`))
+  for (const text of await measureStates(`scope => scope.querySelectorAll(".doffi-word-body p")[2].innerText`))
     expect(text.trim()).toBe("6 14");
 });
 
@@ -424,7 +424,7 @@ it("locates imported and unsaved XE markers on the final fragment of a multipage
     const paragraph = session.getChunk("s0.c1").blocks[0];
     await session.insertField(paragraph.nodeId, paragraph.text.length, 'XE "Gamma"');
     await editor.idle();
-    const print = await (window as any).wordV3.renderWordV3Print(session, { fonts: (window as any).wordV3Fonts });
+    const print = await (window as any).doffiWord.renderWordPrint(session, { fonts: (window as any).wordFonts });
     const page = print.pages.findIndex((item: HTMLElement) => item.textContent?.includes("PHYSICALEND")) + 1;
     const text = print.pages[0].textContent;
     print.dispose();
@@ -447,7 +447,7 @@ it.each(["NUMWORDS", "INDEX"])("resolves %s inserted into a pinned page while th
     const cold = !session.getChunk("s0.c35");
     await session.insertField(session.getChunk("s0.c0").blocks[0].nodeId, 0, instruction, "stale");
     await editor.idle();
-    const text = editor.canvas.stage.querySelector(".word-v3-page").innerText;
+    const text = editor.canvas.stage.querySelector(".doffi-word-page").innerText;
     editor.canvas.unpin(pin);
     return { cold, errors, text };
   }, instruction);

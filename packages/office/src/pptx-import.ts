@@ -1,6 +1,9 @@
-import { parseSlideTransition, projectSlideTransition, DocumentError, openDocument, openContentModelFromTree } from "@doffi/core";
-import type { ContentDocumentModel, ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
-import type { DocumentZipOptions } from "./document-zip.js";
+import type { PptxImportOptions } from "./native-contracts.js";
+export type { PptxImportOptions } from "./native-contracts.js";
+import { parseSlideTransition, projectSlideTransition, DocumentError } from "@doffi/core";
+import { openDocument, openContentModelFromTree } from "@doffi/core/internal";
+import type { ContentDocumentManifest, DocumentPackage, PresentationDocumentMetadata } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import { openOpc } from "./ooxml/package.js";
 import type { OpcPackage } from "./ooxml/package.js";
 import { A, attr, check, checkAttributes, child, elements, fail, P, R, text, unsupported } from "./ooxml/xml.js";
@@ -13,7 +16,6 @@ import { importTheme } from "./pptx/styles.js";
 import { importTextStyle } from "./pptx/text.js";
 import { Comments } from "./pptx/comments.js";
 
-export interface PptxImportOptions extends DocumentZipOptions { readonly documentId: string; readonly mode?: "strict" | "compatible" }
 
 function activeTiming(source: XmlNode): XmlNode | undefined {
   const timing = child(source, "timing", P);

@@ -1,11 +1,11 @@
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { DocumentError } from "@doffi/core";
 import type { RenderLimits } from "./contracts.js";
 import { markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 /** A native object's raster cache is a view of its preserved XML, never an edit target. */
 export function composeWordNative(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   urls: ReadonlyMap<string, string>,
   limits: Readonly<RenderLimits>,
 ): void {

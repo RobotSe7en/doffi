@@ -1,11 +1,11 @@
 import { WordNavigationTabs, WordPageList } from "./WordNavigation.js";
-import {expandWordV3FindSpecials} from "../../word-v3/find-pattern.js";
+import {expandWordFindSpecials} from "../../editors/word/find-pattern.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WordNodeView } from "@doffi/core";
-import { wordStatistics, type WordStatistics } from "../../word-v3/statistics.js";
-import type { WordV3FindResult } from "../../word-v3/find.js";
+import { wordStatistics, type WordStatistics } from "../../editors/word/statistics.js";
+import type { WordFindResult } from "../../editors/word/find.js";
 import { OfficeMenu } from "../OfficeMenu.js";
 import { OfficeIcon } from "../icons.js";
 import { wordParityCatalogControl } from "./WordParity.js";
@@ -191,7 +191,7 @@ function SupportingPanels({
     [targetKind,setTargetKind] = useState("page"),
     [destination,setDestination] = useState("1"),
     [working, setWorking] = useState(false),
-    [result, setResult] = useState<WordV3FindResult | null>(null),
+    [result, setResult] = useState<WordFindResult | null>(null),
     [active, setActive] = useState(0),
     [message, setMessage] = useState("输入文字后开始查找"),
     input = useRef<HTMLInputElement | null>(null),
@@ -279,7 +279,7 @@ function SupportingPanels({
   };
   const replace = async (all: boolean): Promise<void> => {
     if (working || !r.editor.editable || !query) return;
-    const match = result?.matches[active], value = specialChars ? expandWordV3FindSpecials(replacement) : replacement;
+    const match = result?.matches[active], value = specialChars ? expandWordFindSpecials(replacement) : replacement;
     if (!all && !match) return;
     const at = ++generation.current,
       c = new AbortController();

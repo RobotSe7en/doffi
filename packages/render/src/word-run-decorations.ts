@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { hideFromViewSelection, markViewNode, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
 
@@ -86,7 +86,7 @@ function openTypeFeatures(computed: CSSStyleDeclaration): string {
  * diagonal table cell borders. */
 export function composeWordRunDecorations(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
 ): boolean {
   const snapshot = model.snapshot();

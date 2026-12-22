@@ -1,5 +1,6 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { SourceStyleNode } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 
 const decorationKeys = [
   "text-decoration",
@@ -54,7 +55,7 @@ const modelStylesCache = new WeakMap<
   SourceStyleResolver
 >();
 /** Reuse compiled source stylesheets across compositors sharing the same model styles. */
-export function createModelSourceStyleResolver(model: ContentDocumentModel): SourceStyleResolver {
+export function createModelSourceStyleResolver(model: LayoutSource): SourceStyleResolver {
   const styles = model.snapshot().styles;
   let resolver = modelStylesCache.get(styles);
   if (!resolver) {
@@ -68,7 +69,7 @@ export function createModelSourceStyleResolver(model: ContentDocumentModel): Sou
 }
 /** Memoize source node ancestry so SourceStyleResolver hits its WeakMap cache. */
 export function createModelNodeProjector(
-  model: ContentDocumentModel,
+  model: LayoutSource,
 ): (id: string) => SourceStyleNode {
   const projected = new Map<string, SourceStyleNode>();
   const project = (id: string): SourceStyleNode => {

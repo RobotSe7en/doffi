@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookSnapshot } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
 import { addArrows, property } from "../drawing/appearance.js";
@@ -29,7 +29,7 @@ export interface WorkbookNoteBoxLayout {
 /** Native, visible classic notes use their selected source box. The regular
  * comment panel remains responsible for hidden notes and modern threads.
  * Every pane owns fresh text and exact UTF-16 projections; no VML reaches DOM. */
-export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot,
+export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: LegacyWorkbookSnapshot,
   frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, signal: AbortSignal,
   limits: { readonly maxNodes: number; readonly maxSourceNodes: number; readonly maxCodeUnits: number; readonly maxExtentPt: number; readonly maxObjects: number }): Promise<WorkbookNoteBoxLayout | undefined> {

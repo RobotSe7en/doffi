@@ -66,7 +66,7 @@ async function run() {
   const start = performance.now();
   try {
     const store = new InMemoryWorkbookChunkStore();
-    const imported = await importXlsxInWorker(create("import"),input,store,{documentId:"workbook-v3"});
+    const imported = await importXlsxInWorker(create("import"),input,store,{documentId:"workbook"});
     times.import = performance.now()-start;
     console.log({import:times.import, measurements:workers, cells:imported.cells});
     assert.equal(imported.cells, rows*20);
@@ -100,7 +100,7 @@ async function run() {
     const outputBytes = saved.bytes.length;
     t = performance.now();
     const next = new InMemoryWorkbookChunkStore();
-    const reopened = await importXlsxInWorker(create("reopen"),saved.bytes,next,{documentId:"workbook-v3"});
+    const reopened = await importXlsxInWorker(create("reopen"),saved.bytes,next,{documentId:"workbook"});
     assert.equal(reopened.cells,rows*20);
     assert.equal(reopened.formulas,5_000);
     const verified = await open(next,"verify");
@@ -242,7 +242,7 @@ async function exerciseComplex({store, open, create, times, inputBytes, host}) {
   const saved=await measure("export",()=>exportXlsxInWorker(create("save"),store));
   const outputBytes=saved.bytes.length;
   const next=new InMemoryWorkbookChunkStore();
-  const reopened=await measure("reopen",()=>importXlsxInWorker(create("reopen"),saved.bytes,next,{documentId:"workbook-v3"}));
+  const reopened=await measure("reopen",()=>importXlsxInWorker(create("reopen"),saved.bytes,next,{documentId:"workbook"}));
   assert.equal(reopened.cells,rows*20);assert.equal(reopened.formulas,5000);
   const verified=await open(next,"verify");
   try {

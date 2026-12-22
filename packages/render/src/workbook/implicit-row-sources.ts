@@ -1,4 +1,5 @@
-import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookSheet, WorkbookSnapshot } from "@doffi/core";
+import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookSheet } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { AxisDimensions } from "./dimensions.js";
 import { checkWindowCancellation } from "./window-source.js";
 
@@ -6,7 +7,7 @@ import { checkWindowCancellation } from "./window-source.js";
  * general source selectors keep the whole declared region: selector ancestry
  * can change which font declaration wins. Tables also have regional/named
  * style layers, so their declared rectangles are resolved by the cell reader. */
-export function implicitWorkbookFontRegions(snapshot: WorkbookSnapshot, sheet: DeepReadonly<WorkbookSheet>, simpleClasses: boolean): readonly DeepReadonly<WorkbookRange>[] {
+export function implicitWorkbookFontRegions(snapshot: LegacyWorkbookSnapshot, sheet: DeepReadonly<WorkbookSheet>, simpleClasses: boolean): readonly DeepReadonly<WorkbookRange>[] {
   const fontClasses = new Set<string>();
   if (simpleClasses) for (const style of snapshot.styles) for (const match of style.css.matchAll(/\.([a-zA-Z_][-\w]*)\s*\{([^{}]*)\}/g)) {
     if (/(?:^|;)\s*(?:font(?:-[\w-]+)?|line-height|letter-spacing|word-spacing|--office-(?:font|minor|major)-[\w-]+)\s*:/i.test(match[2]!)) fontClasses.add(match[1]!);

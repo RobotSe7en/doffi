@@ -12,12 +12,8 @@ import { bindingKey, CUSTOM_XML, isolatedStoreItemId } from "./docx-native-custo
 import { acceptNativeBlockInsertion, insertNativeBlock } from "./docx-native-revisions.js";
 import { sortWordSettings } from "./ooxml/word-settings-order.js";
 import { DocumentError, WordNativeFragmentCollectionSchema } from "@doffi/core";
-import type {
-  ContentDocumentModel,
-  DocumentReadLimits,
-  DeepReadonly,
-  WordMetadata,
-} from "@doffi/core";
+import type { DocumentReadLimits, DeepReadonly, WordMetadata } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import { decodeUtf8, encodeUtf8 } from "./ooxml/codecs.js";
 import { relationshipPartPath } from "./ooxml/opc-paths.js";
 import {

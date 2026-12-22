@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactElement } from "react";
 import { DocumentError, wordNativeText, type WordMetadata, type WordTocOptions } from "@doffi/core";
-import { wordV3PageLabel, wordV3NodePage, tokenizeWordFieldArgs } from "@doffi/render";
+import { wordPageLabel, wordNodePage, tokenizeWordFieldArgs } from "@doffi/render";
 import type { WorkbenchCommandSpec } from "../command-registry.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 import { WordDialogFrame } from "./WordParagraphDialogs.js";
@@ -277,10 +277,10 @@ function Bookmarks({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): 
           const p = wordParityPoint(r),
             target = targets[existing];
           if (!target) throw new DocumentError("InvalidOperation", "请选择书签。");
-          const label = wordV3PageLabel(
+          const label = wordPageLabel(
             session,
             e.canvas.layout,
-            wordV3NodePage(e.canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId),
+            wordNodePage(e.canvas.layout, target.chunkId, target.startNodeId, target.blockNodeId),
           );
           await session.insertCrossReference(p, p.offset, existing, action === "REF" ? "REF" : "PAGEREF", label);
         }
@@ -331,7 +331,7 @@ function Directory({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): 
         if (id === "toc-level")
           return session.setParagraphProperties(p, { outlineLevel: levels === "0" ? null : Number(levels) - 1 });
         const page = (chunkId: string, nodeId: string) =>
-          show ? wordV3PageLabel(session, e.canvas.layout, wordV3NodePage(e.canvas.layout, chunkId, nodeId)) : "";
+          show ? wordPageLabel(session, e.canvas.layout, wordNodePage(e.canvas.layout, chunkId, nodeId)) : "";
         const lines = figures
           ? []
           : session

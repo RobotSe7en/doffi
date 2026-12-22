@@ -1,11 +1,12 @@
 import { DocumentError, WorkbookRangeSchema } from "@doffi/core";
-import type { WorkbookChangeImpact, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookChangeImpact } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 
 export interface WorkbookRowInterval { readonly from: number; readonly to: number }
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 /** These are trusted-provider invalidations, not grants of access. A stale
  * hint or an incompatible snapshot takes the complete measurement path. */
-export function workbookRowInvalidation(previous: WorkbookSnapshot, next: WorkbookSnapshot, input: WorkbookChangeImpact | undefined, maxRanges: number): ReadonlyMap<string, readonly WorkbookRowInterval[]> | undefined {
+export function workbookRowInvalidation(previous: LegacyWorkbookSnapshot, next: LegacyWorkbookSnapshot, input: WorkbookChangeImpact | undefined, maxRanges: number): ReadonlyMap<string, readonly WorkbookRowInterval[]> | undefined {
   if (input === undefined) return;
   if (!record(input) || Object.keys(input).some(key => !["documentId", "fromRevision", "revision", "sourceRanges", "calculatedRanges"].includes(key))
     || !Array.isArray(input.sourceRanges) || !Array.isArray(input.calculatedRanges)) throw new DocumentError("InvalidDocument", "Workbook row invalidation has an invalid envelope.");

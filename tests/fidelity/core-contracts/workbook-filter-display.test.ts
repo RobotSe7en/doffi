@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest';
-import { createWorkbookCalculator, DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS, openDocument, readWorkbookRowVisibility } from '../../../packages/core/src/index.js';
+import { DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS } from "../../../packages/core/src/index.js";
+import { createWorkbookCalculator, openDocument, readWorkbookRowVisibility } from "../../../packages/core/src/internal.js";
 import type { WorkbookValue } from '../../../packages/core/src/index.js';
 import { scalarWorkbook } from '../shared/workbook-scalar-fixture.js';
 

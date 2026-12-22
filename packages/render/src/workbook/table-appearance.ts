@@ -1,6 +1,8 @@
-import { createWorkbookTableFormatResolver, DocumentError } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { createWorkbookTableFormatResolver } from "@doffi/core/internal";
 import type { WorkbookCellFormat } from "@doffi/core";
-import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookSheet, WorkbookSnapshot, WorkbookStyleApplication, WorkbookTable } from "@doffi/core";
+import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookSheet, WorkbookStyleApplication, WorkbookTable } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { AxisDimensions } from "./dimensions.js";
 import { WorkbookMergeIndex } from "./projection.js";
 import { WorkbookTableRegions, workbookTableRegionBorders } from "./table-regions.js";
@@ -77,11 +79,11 @@ export class WorkbookTableAppearance {
   private readonly styles: WorkbookStyleLayers;
   private readonly visibleRows: AxisDimensions;
   private readonly visibleColumns: AxisDimensions;
-  private readonly definitions: ReadonlyMap<string, DeepReadonly<NonNullable<WorkbookSnapshot["metadata"]["workbook"]["cellStyles"]>["definitions"][number]>>;
+  private readonly definitions: ReadonlyMap<string, DeepReadonly<NonNullable<LegacyWorkbookSnapshot["metadata"]["workbook"]["cellStyles"]>["definitions"][number]>>;
   private readonly namedStyles: ReadonlyMap<string, string>;
   private units = 0;
   private readonly format: (at: WorkbookCoordinate, source: WorkbookCellFormat) => WorkbookCellFormat;
-  constructor(private readonly snapshot: WorkbookSnapshot, private readonly sheet: DeepReadonly<WorkbookSheet>, document: Document,
+  constructor(private readonly snapshot: LegacyWorkbookSnapshot, private readonly sheet: DeepReadonly<WorkbookSheet>, document: Document,
     account: (amount: number) => void, private readonly maxCodeUnits: number = 8 * 1024 * 1024) {
     const tables = sheet.tables ?? [];
     this.tables = new WorkbookMergeIndex(tables.map(table => table.range)); this.byRange = new Map(tables.map(table => [table.range, table]));

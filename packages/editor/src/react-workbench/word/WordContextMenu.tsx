@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import type { WorkbenchContextMenuItem } from "../contracts.js";
 import { OfficeMenu } from "../OfficeMenu.js";
-import { wordV3DomPoint } from "../../word-v3/selection.js";
+import { wordDomPoint } from "../../editors/word/selection.js";
 import { firstWordWorkbenchParagraph } from "./WordPanels.js";
 import type { WordWorkbenchRuntime } from "./WordWorkbench.js";
 export interface WordContextMenuProps {
@@ -49,7 +49,7 @@ export function WordContextMenu({
           else if (target.closest("td,th")) {
             const cell = target.closest("td,th"),
               focus = e.selection.range?.focus;
-            let point = wordV3DomPoint(e.canvas.stage, target, 0);
+            let point = wordDomPoint(e.canvas.stage, target, 0);
             if (!point) {
               const id = cell?.getAttribute("data-node-id");
               for (const chunkId of e.session.loadedChunkIds) {

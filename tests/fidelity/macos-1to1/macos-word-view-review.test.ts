@@ -16,8 +16,8 @@ async function source() {
 
 it("MAC-WORD-VIEW keeps an active native IME buffer during a draft viewport resize and commits it before rebuilding", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-ime", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.doffiWord.createWordKernelSession({ actorId: "view-ime", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordFonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     try {
       await e.ready; await e.setLayoutMode("draft"); await e.canvas.measureAll(); await e.idle();
       const chunkId = e.canvas.layout.chunkIds[0], paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), before = paragraph.text, initialWidth = e.canvas.layout.view.draftWidthPx;
@@ -41,8 +41,8 @@ it("MAC-WORD-VIEW keeps an active native IME buffer during a draft viewport resi
 
 it("MAC-WORD-VIEW retains a source page-geometry update arriving while its preceding rebuild is measuring", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-geometry", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false });
+    const w = window as unknown as Record<string, any>, s = w.doffiWord.createWordKernelSession({ actorId: "view-geometry", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const canvas = w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false });
     try {
       await canvas.ready; await canvas.measureAll();
       const chunkId = canvas.layout.chunkIds[0], section = s.getStyles().word.metadata.sections[0], setup = section.pageSetup ?? s.getStyles().word.metadata.pageSetup;
@@ -54,7 +54,7 @@ it("MAC-WORD-VIEW retains a source page-geometry update arriving while its prece
       await s.setWordSection(section.sectionId, { pageSetup: { ...setup, width: 400 } });
       const second = canvas.invalidateChunks([chunkId]); release(); await Promise.all([first, second]);
       canvas.createMeasurePool = create; await canvas.invalidateChunks([chunkId]); await canvas.syncViewport();
-      return { source: s.getStyles().word.metadata.sections[0].pageSetup.width, measured: canvas.layout.setupForChunk(chunkId).width, dom: canvas.stage.querySelector(".word-v3-page").getBoundingClientRect().width };
+      return { source: s.getStyles().word.metadata.sections[0].pageSetup.width, measured: canvas.layout.setupForChunk(chunkId).width, dom: canvas.stage.querySelector(".doffi-word-page").getBoundingClientRect().width };
     } finally { canvas.dispose(); await s.dispose(); }
   }, await source());
   expect(result.source).toBe(400); expect(result.measured).toBe(result.source); expect(Math.abs(result.dom - result.source * 4 / 3)).toBeLessThan(1 / 64);
@@ -66,8 +66,8 @@ it("MAC-WORD-VIEW does not add physical keep-lines gaps between continuous draft
   const exact = '<w:spacing w:line="480" w:lineRule="exact"/>';
   await importDocxToChunkedPackage(macosWordDocx(wordParagraph(lines(30), exact) + wordParagraph(lines(5), exact + "<w:keepLines/>")), store, { documentId: "mac-draft-keep" });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-keep", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false });
+    const w = window as unknown as Record<string, any>, s = w.doffiWord.createWordKernelSession({ actorId: "view-keep", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const canvas = w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false });
     try {
       await canvas.ready; await canvas.setLayoutMode("draft"); await canvas.measureAll(); await canvas.syncViewport();
       const metrics = canvas.layout.getChunk(canvas.layout.chunkIds[0]).blocks, first = metrics[0], second = metrics[1];
@@ -79,8 +79,8 @@ it("MAC-WORD-VIEW does not add physical keep-lines gaps between continuous draft
 
 it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation and current paint failures stay observable", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-paint", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.doffiWord.createWordKernelSession({ actorId: "view-paint", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     try {
       await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
       const chunkId = canvas.layout.chunkIds[0], paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), pool = canvas.measurePool, painter = canvas.painter, page = painter.page;
@@ -97,7 +97,7 @@ it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation 
       const cancelled = await publicResult;
       painter.page = page; await canvas.measureAll(); await canvas.syncViewport();
       const updated = canvas.stage.textContent.includes("new source ");
-      painter.page = async () => { throw new w.wordV3.DocumentError("OperationCancelled", "current paint failure"); };
+      painter.page = async () => { throw new w.doffiWord.DocumentError("OperationCancelled", "current paint failure"); };
       for (const mounted of canvas.mounted.values()) mounted.signature = "force current failure";
       const currentFailure = await canvas.syncViewport().then(() => "swallowed", (error: Error) => error.message);
       painter.page = page;
@@ -110,8 +110,8 @@ it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation 
 
 it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-flight source refresh without cancelling the edit", async () => {
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string,any>, s=w.wordV3.createWordKernelSession({actorId:"mode-queue",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const w = window as unknown as Record<string,any>, s=w.doffiWord.createWordKernelSession({actorId:"mode-queue",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordFonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
       const id=e.canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),pool=e.canvas.measurePool,request=pool.request;
@@ -128,8 +128,8 @@ it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-fl
 
 it("MAC-WORD-VIEW preserves an IME buffer that starts while a layout rebuild is waiting for an older paint", async () => {
   const result=await browser.page.evaluate(async data=>{
-    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"ime-during-paint",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const w=window as unknown as Record<string,any>,s=w.doffiWord.createWordKernelSession({actorId:"ime-during-paint",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordFonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try{
       await e.ready;await e.setLayoutMode("draft");await e.canvas.measureAll();await e.idle();
       const canvas=e.canvas,id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),painter=canvas.painter,paint=painter.page;
@@ -151,14 +151,14 @@ it("MAC-WORD-VIEW preserves an IME buffer that starts while a layout rebuild is 
 
 it("MAC-WORD-VIEW rejects an over-budget auxiliary-story refresh before replacing pinned body or old story DOM",async()=>{
   const result=await browser.page.evaluate(async data=>{
-    const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"story-budget",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const canvas=w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"),s,{fonts:w.wordV3Fonts,background:false});
+    const w=window as unknown as Record<string,any>,s=w.doffiWord.createWordKernelSession({actorId:"story-budget",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});await s.open();
+    const canvas=w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"),s,{fonts:w.wordFonts,background:false});
     try{
       await canvas.ready;await canvas.measureAll();await canvas.syncViewport();
-      const id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),page=canvas.stage.querySelector(".word-v3-page"),body=page.querySelector(".word-v3-body"),pin=canvas.pinBlock(id,paragraph.nodeId,0),root=canvas.element.shadowRoot;
+      const id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),page=canvas.stage.querySelector(".doffi-word-page"),body=page.querySelector(".doffi-word-body"),pin=canvas.pinBlock(id,paragraph.nodeId,0),root=canvas.element.shadowRoot;
       const filler=document.createElement("div"),count=7998-root.querySelectorAll("*").length-1;for(let i=0;i<count;i++)filler.append(document.createElement("i"));root.append(filler);
       const before=root.querySelectorAll("*").length;await s.insertWordStory(s.getStyles().word.metadata.sections[0].sectionId,"header","default","new header");
-      const rejected=await canvas.syncViewport().then(()=>"accepted",(error:{code:string})=>error.code),after=root.querySelectorAll("*").length,unchanged=page.querySelector(".word-v3-body")===body&&page.querySelectorAll(".sdk-page-story").length===0;
+      const rejected=await canvas.syncViewport().then(()=>"accepted",(error:{code:string})=>error.code),after=root.querySelectorAll("*").length,unchanged=page.querySelector(".doffi-word-body")===body&&page.querySelectorAll(".sdk-page-story").length===0;
       filler.remove();await canvas.syncViewport();
       const mounted=[...canvas.mounted.values()] as any[],accounted=mounted.reduce((sum,entry)=>sum+entry.nodeCount,0)===canvas.mountedNodeCount&&mounted.every(entry=>entry.nodeCount===entry.page.element.querySelectorAll("*").length+1);
       canvas.unpin(pin);return{before,after,rejected,unchanged,accounted,header:page.textContent.includes("new header"),nodes:root.querySelectorAll("*").length};
@@ -174,8 +174,8 @@ it("MAC-WORD-VIEW reflows visible and measured offscreen hidden text on both mar
   const body = Array.from({ length: 16 }, (_, index) => (index === 0 ? hidden("FIRST") : index === 9 ? hidden("OFFSCREEN") : spacer("Ordinary group " + index)) + spacer("Space after group " + index)).join("");
   await importDocxToChunkedPackage(macosWordDocx(body), store, { documentId: "mac-hidden-view", blocksPerChunk: 2 });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), s = w.wordV3.createWordKernelSession({ actorId: "hidden-view", store, clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, store = await w.wordStore(data), s = w.doffiWord.createWordKernelSession({ actorId: "hidden-view", store, clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     let phase = "initial viewport";
     try {
       await canvas.ready; await canvas.syncViewport();
@@ -184,7 +184,7 @@ it("MAC-WORD-VIEW reflows visible and measured offscreen hidden text on both mar
       phase = "history seed"; await s.insertText({ chunkId: firstId, nodeId: firstNode }, 0, "history proof "); await s.undo(); await canvas.invalidateChunks([firstId]);
       phase = "visit then leave hidden paragraph"; await canvas.jumpToNode(lateNode, lateId); await canvas.jumpToNode(firstNode, firstId); for (let index = 0; index < 4; index++) { await new Promise(yes => requestAnimationFrame(yes)); await canvas.syncViewport(); } await canvas.measurePool.request(lateId, "background");
       const height = (chunkId: string, nodeId: string): number => canvas.layout.getChunk(chunkId).blocks.find((block: any) => block.blockId === nodeId).heightPx;
-      const ids = [...s.loadedChunkIds], source = () => JSON.stringify({ styles: s.getStyles(), chunks: ids.map(id => [id, s.getChunk(id).blocks.map((node: any) => w.wordV3.wordNodeHtml(node))]) }), before = source(), firstBefore = height(firstId, firstNode), lateBefore = height(lateId, lateNode);
+      const ids = [...s.loadedChunkIds], source = () => JSON.stringify({ styles: s.getStyles(), chunks: ids.map(id => [id, s.getChunk(id).blocks.map((node: any) => w.doffiWord.wordNodeHtml(node))]) }), before = source(), firstBefore = height(firstId, firstNode), lateBefore = height(lateId, lateNode);
       const offscreen = !canvas.stage.querySelector('[data-word-source-node="' + CSS.escape(lateNode) + '"]'), cold = !s.getChunk(canvas.layout.chunkIds[15]), discovered = [...canvas.measurePool.hiddenTextChunkIds].sort(), reads: string[] = [], writes: string[] = [], read = store.readChunk.bind(store), delta = store.writeChunkDelta.bind(store), styles = store.writeStyles.bind(store);
       store.readChunk = (id: string) => { reads.push(id); return read(id); }; store.writeChunkDelta = (...args: unknown[]) => { writes.push("delta"); return delta(...args); }; store.writeStyles = (...args: unknown[]) => { writes.push("styles"); return styles(...args); };
       const history = [s.canUndo, s.canRedo];
@@ -196,7 +196,7 @@ it("MAC-WORD-VIEW reflows visible and measured offscreen hidden text on both mar
       phase = "return offscreen"; await canvas.jumpToNode(lateNode, lateId);
       const lateClosed = height(lateId, lateNode), paragraph = canvas.stage.querySelector('[data-word-source-node="' + CSS.escape(lateNode) + '"]').closest("p"), hiddenNode = paragraph.querySelector('[data-sdk-word-hidden="true"]'), returnedHeight = paragraph.getBoundingClientRect().height, closed = getComputedStyle(hiddenNode).display;
       phase = "print while shown"; await canvas.setShowFormattingMarks(true);
-      const print = await w.wordV3.renderWordV3Print(s, { fonts: w.wordV3Fonts }), printHidden = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[data-sdk-word-hidden="true"]')]).map((node: HTMLElement) => ({ display: getComputedStyle(node).display, width: node.getBoundingClientRect().width })); print.dispose();
+      const print = await w.doffiWord.renderWordPrint(s, { fonts: w.wordFonts }), printHidden = print.pages.flatMap((page: HTMLElement) => [...page.querySelectorAll<HTMLElement>('[data-sdk-word-hidden="true"]')]).map((node: HTMLElement) => ({ display: getComputedStyle(node).display, width: node.getBoundingClientRect().width })); print.dispose();
       const redo = await s.redo(), restoredRedo = s.getChunk(firstId).nodes.get(firstNode).text.startsWith("history proof "); await s.undo();
       return { offscreen, cold, discovered, expected: [firstId, lateId].sort(), offscreenInvalidatedOpen, offscreenInvalidatedClose, firstBefore, firstOpen, firstClosed, lateBefore, lateOpen, lateClosed, returnedHeight, shown, closed, toggleReads, toggleWrites, sameLoaded, sameSource, sameHistory, printHidden, redo, restoredRedo, historySource: source() === before, errors };
     } catch (error) { throw new Error(phase + ": " + (error as Error).message); }
@@ -211,11 +211,11 @@ it("MAC-WORD-VIEW invalidates a live hidden-text unit before its derived hidden 
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-hidden-active", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(macosWordDocx(wordParagraph(wordRun("Visible ") + wordRun("Secret words ".repeat(60), "<w:vanish/>") + wordRun(" end"))), store, { documentId: "mac-hidden-active" });
   const result = await browser.page.evaluate(async data => {
-    const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "hidden-active", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], canvas = w.wordV3.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordV3Fonts, background: false, onError: (error: Error) => errors.push(error.message) });
+    const w = window as unknown as Record<string, any>, s = w.doffiWord.createWordKernelSession({ actorId: "hidden-active", store: await w.wordStore(data), clientOptions: { inlineFallback: true } }); await s.open();
+    const errors: string[] = [], canvas = w.doffiWord.mountVirtualizedWordCanvas(document.getElementById("host"), s, { fonts: w.wordFonts, background: false, onError: (error: Error) => errors.push(error.message) });
     try {
       await canvas.ready; await canvas.measureAll(); await canvas.syncViewport();
-      const id = canvas.layout.chunkIds[0], pool = canvas.measurePool, node = s.getChunk(id).blocks[0], before = w.wordV3.wordNodeHtml(node), height = (): number => canvas.layout.getChunk(id).blocks[0].heightPx, closed = height(), scheduler = pool.scheduler, originalYield = scheduler.yield, budget = pool.sliceBudgetMs;
+      const id = canvas.layout.chunkIds[0], pool = canvas.measurePool, node = s.getChunk(id).blocks[0], before = w.doffiWord.wordNodeHtml(node), height = (): number => canvas.layout.getChunk(id).blocks[0].heightPx, closed = height(), scheduler = pool.scheduler, originalYield = scheduler.yield, budget = pool.sliceBudgetMs;
       let begin!: () => void, release!: () => void, intercepted = false;
       const entered = new Promise<void>(yes => { begin = yes; }), barrier = new Promise<void>(yes => { release = yes; });
       scheduler.yield = async function () { if (!intercepted && pool.element.querySelector('[data-sdk-word-hidden="true"]')) { intercepted = true; begin(); await barrier; } return originalYield.call(this); }; pool.sliceBudgetMs = .000001;
@@ -225,7 +225,7 @@ it("MAC-WORD-VIEW invalidates a live hidden-text unit before its derived hidden 
       scheduler.yield = originalYield; pool.sliceBudgetMs = budget;
       for (let index = 0; index < 4; index++) { await new Promise(yes => requestAnimationFrame(yes)); await canvas.syncViewport(); }
       const shown = height(), marked = getComputedStyle(canvas.stage.querySelector('[data-sdk-word-hidden="true"]')).display; await canvas.setShowFormattingMarks(false);
-      return { activeDiscovered, unpublished, cancelled, closed, shown, closedAgain: height(), marked, source: w.wordV3.wordNodeHtml(s.getChunk(id).nodes.get(node.nodeId)) === before, history: [s.canUndo, s.canRedo], errors };
+      return { activeDiscovered, unpublished, cancelled, closed, shown, closedAgain: height(), marked, source: w.doffiWord.wordNodeHtml(s.getChunk(id).nodes.get(node.nodeId)) === before, history: [s.canUndo, s.canRedo], errors };
     } finally { canvas.dispose(); await s.dispose(); }
   }, await wordStoreData(store));
   expect(result.activeDiscovered).toBe(true); expect(result.unpublished).toBe(true); expect(result.cancelled).toBe("OperationCancelled"); expect(result.shown).toBeGreaterThan(result.closed + 100); expect(result.closedAgain).toBeCloseTo(result.closed, 4); expect(result.marked).toBe("inline"); expect(result.source).toBe(true); expect(result.history).toEqual([false, false]); expect(result.errors).toEqual([]);
@@ -246,12 +246,12 @@ it.each(["readonly", "edit"])("measures repeating stories with run typography an
   await importDocxToChunkedPackage(docx, store, { documentId: "stories" });
   const result = await browser.page.evaluate(async ({ data, mode }) => {
     const w = window as unknown as Record<string, any>;
-    const s = w.wordV3.createWordKernelSession({ actorId: "reader", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const s = w.doffiWord.createWordKernelSession({ actorId: "reader", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordFonts, background: false } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
-      return Array.from(e.canvas.stage.querySelectorAll(".word-v3-page") as NodeListOf<HTMLElement>, page => {
+      return Array.from(e.canvas.stage.querySelectorAll(".doffi-word-page") as NodeListOf<HTMLElement>, page => {
         const top = page.querySelector<HTMLElement>(".sdk-page-story[data-office-story=header] p")!;
         const bottom = page.querySelector<HTMLElement>(".sdk-page-story[data-office-story=footer] p")!;
         return [top.textContent, getComputedStyle(top).textAlign, top.style.minHeight, bottom.textContent, getComputedStyle(bottom).textAlign];
@@ -271,12 +271,12 @@ it.each(["readonly","edit"])("aligns only hanging CJK sentence endings to the me
   const store = new InMemoryChunkStore({ formatVersion:2,documentId:"hang",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{} });
   await importDocxToChunkedPackage(macosWordDocx(body),store,{documentId:"hang"});
   const result = await browser.page.evaluate(async ({data,mode})=>{
-    const w=window as any,s=w.wordV3.createWordKernelSession({actorId:"reader",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
+    const w=window as any,s=w.doffiWord.createWordKernelSession({actorId:"reader",store:await w.wordStore(data),clientOptions:{inlineFallback:true}});
     await s.open();
-    const e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordV3Fonts,background:false}});
+    const e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordFonts,background:false}});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
-      return Array.from(e.canvas.stage.querySelectorAll(".word-v3-body p") as NodeListOf<HTMLElement>,p=>{
+      return Array.from(e.canvas.stage.querySelectorAll(".doffi-word-body p") as NodeListOf<HTMLElement>,p=>{
         const hanging=p.querySelector<HTMLElement>(".sdk-word-punctuation");
         return {aligned:getComputedStyle(p).textAlignLast==="justify", mark:hanging?.style.inlineSize==="0px",
           gap:hanging?Math.abs(hanging.getBoundingClientRect().left-p.getBoundingClientRect().right):null};
@@ -314,13 +314,13 @@ it.each(["readonly", "edit"])("uses authored directory metrics, adjacent list st
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "metrics", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importDocxToChunkedPackage(macosWordDocx(entries + list + table, { additions: { "word/numbering.xml": numbering } }), store, { documentId: "metrics" });
   const result = await browser.page.evaluate(async ({ data, mode }) => {
-    const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "metrics", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
+    const w = window as any, s = w.doffiWord.createWordKernelSession({ actorId: "metrics", store: await w.wordStore(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false, macPointScale: true } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordFonts, background: false, macPointScale: true } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
       const root = e.canvas.stage as HTMLElement;
-      const paragraphs = [...root.querySelectorAll<HTMLElement>(".word-v3-body p")].filter(p => !p.closest("td,th"));
+      const paragraphs = [...root.querySelectorAll<HTMLElement>(".doffi-word-body p")].filter(p => !p.closest("td,th"));
       const tops = paragraphs.filter(p => p.hasAttribute("data-word-numbering")).map(p => p.getBoundingClientRect().top);
       const leaders = paragraphs.slice(0, 3).map(p => {
         const tab = p.querySelector<HTMLElement>("[data-word-tab]")!;

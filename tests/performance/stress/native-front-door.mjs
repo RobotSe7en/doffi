@@ -17,7 +17,7 @@ import {
   importPptxToChunkedPackage,
 } from "@doffi/office";
 import { resolveLocalBrowserOptions } from "../../../scripts/playwright.mjs";
-import { presentationV3Fixture } from "../../fidelity/shared/presentation-v3-harness.mjs";
+import { presentationFixture } from "../../fidelity/shared/presentation-harness.mjs";
 
 const kind = process.argv[2];
 assert.ok(["word", "presentation"].includes(kind));
@@ -34,7 +34,7 @@ if (isWord) {
   assert.ok(file, "Provide the original DOFFI_STRESS_DOCX in place.");
   report.inputBytes = (await stat(file)).size;
 } else {
-  const { store } = await presentationV3Fixture(500, true);
+  const { store } = await presentationFixture(500, true);
   const { bytes } = await exportChunkedPackageToPptx(store);
   file = {
     name: "native-500.pptx",
@@ -115,11 +115,11 @@ async function checkpoint(label) {
   });
 }
 async function wordEdit() {
-  await page.locator("[data-word-v3-canvas]").evaluate((host) => {
+  await page.locator("[data-doffi-word-canvas]").evaluate((host) => {
     const root = host.shadowRoot,
       stage = root.querySelector('[role="textbox"]');
     const walker = document.createTreeWalker(
-      stage.querySelector(".word-v3-body"),
+      stage.querySelector(".doffi-word-body"),
       NodeFilter.SHOW_TEXT,
     );
     let node;
@@ -145,20 +145,20 @@ async function wordEdit() {
   await page.waitForFunction(
     (value) =>
       document
-        .querySelector("[data-word-v3-canvas]")
+        .querySelector("[data-doffi-word-canvas]")
         ?.shadowRoot?.textContent.includes(value),
     token,
   );
 }
 async function slideEdit() {
   await page
-    .locator('.presentation-v3-stage [data-presentation-object="text"]')
+    .locator('.doffi-presentation-stage [data-presentation-object="text"]')
     .first()
     .dblclick();
   await page.locator('[data-presentation-editing="true"]').fill(token);
   await page.keyboard.press("Escape");
   await page
-    .locator(".presentation-v3-stage")
+    .locator(".doffi-presentation-stage")
     .getByText(token, { exact: true })
     .first()
     .waitFor();
@@ -266,12 +266,12 @@ try {
       return false;
     return word
       ? document
-          .querySelector("[data-word-v3-canvas]")
+          .querySelector("[data-doffi-word-canvas]")
           ?.shadowRoot?.querySelector(
-            '[role="textbox"][contenteditable="true"] .word-v3-body [data-word-source-node]',
+            '[role="textbox"][contenteditable="true"] .doffi-word-body [data-word-source-node]',
           )
       : document
-          .querySelector(".presentation-v3-stage")
+          .querySelector(".doffi-presentation-stage")
           ?.shadowRoot?.querySelector('[data-presentation-object="text"]');
   }, isWord);
   assert.deepEqual(await page.getByRole("alert").allTextContents(), []);

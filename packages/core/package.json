@@ -14,6 +14,10 @@
   ],
   "types": "./dist/index.d.ts",
   "exports": {
+    "./internal": {
+      "types": "./dist/internal.d.ts",
+      "import": "./dist/internal.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
@@ -26,7 +30,7 @@
     "./schemas/annotations.json": "./dist/schemas/annotations.json",
     "./schemas/document-error.json": "./dist/schemas/document-error.json",
     "./worker": "./dist/worker/kernel-worker.js",
-    "./workbook-worker": "./dist/workbook-v3/workbook-worker.js"
+    "./workbook-worker": "./dist/workbook/columnar/workbook-worker.js"
   },
   "sideEffects": false,
   "scripts": {

@@ -1,17 +1,17 @@
 import { checkTiming } from "../shared/timing-budget.js";
 import { expect, it } from "vitest";
 import { wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
-import { createWordV3EditorBrowser, syntheticWordV3EditorStore } from "../stress/word-editor-benchmark.mjs";
+import { createWordEditorBrowser, syntheticWordEditorStore } from "../stress/word-editor-benchmark.mjs";
 
 it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across two concurrent agents on a %i-page document", async pages => {
   const iterations = pages === 3000 ? 120 : 48;
-  const data = await wordStoreData(await syntheticWordV3EditorStore(pages)), h = await createWordV3EditorBrowser();
+  const data = await wordStoreData(await syntheticWordEditorStore(pages)), h = await createWordEditorBrowser();
   try {
     const measurement = await h.page.evaluate(async ({source, iterations}) => {
-      const w = window as any, relay = new w.wordV3.InMemorySyncRelay(), errors: string[] = [];
+      const w = window as any, relay = new w.doffiWord.InMemorySyncRelay(), errors: string[] = [];
       const create = async (actorId: string, mode?: string) => {
-        const store = await w.wordV3Store(source);
-        const session = w.wordV3.createWordKernelSession({ actorId, store, clientOptions: { inlineFallback: true },
+        const store = await w.wordStore(source);
+        const session = w.doffiWord.createWordKernelSession({ actorId, store, clientOptions: { inlineFallback: true },
           transport: relay.createTransport(), allowDirectCommit: true,
           ...(mode ? { actorKind: "agent", agentRunId: actorId, collaborationMode: mode } : {}) });
         await session.open();
@@ -20,8 +20,8 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
       const human = await create("person"), first = await create("one", "suggestion_overlay"), second = await create("two", "direct_commit");
       const sessions = [human, first, second];
       const settle = async () => { for (let pass = 0; pass < 3; pass++) await Promise.all(sessions.map(s => s.idle())); };
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: human, mode: "edit",
-        canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: human, mode: "edit",
+        canvas: { background: false, fonts: w.wordFonts }, onError: (error: Error) => errors.push(error.message) });
       await editor.ready;
       await editor.canvas.jumpToNode("p0", "s0.c0"); await editor.idle(); await settle();
       const stage = editor.canvas.stage as HTMLElement, root = stage.getRootNode() as ShadowRoot;
@@ -29,7 +29,7 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
       human.store.readChunk = (id: string) => { reads.push(id); return read(id); };
       const point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 };
       stage.focus(); editor.selection.set(point); editor.input.restore();
-      const start = performance.now(), digests = w.__wordV3DigestCalls ?? 0;
+      const start = performance.now(), digests = w.__wordDigestCalls ?? 0;
       stage.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: "甲" }));
       await editor.idle();
       const inputMs = performance.now() - start;
@@ -79,7 +79,7 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
       const final = await Promise.all(sessions.map(async s => [(await s.readParagraph("p0")).text, (await s.readParagraph("p999")).text]));
       const result = { final, peakHeapBytes, rounds: { input: stats(input), review: stats(reviews), revert: stats(reverts) },
         texts, errors, cold, composing, focused, stable, inputMs, reviewMs, reads, resident: human.loadedChunkIds.length,
-        assetDigest: (w.__wordV3DigestCalls ?? 0) - digests, focusAfter: root.activeElement === stage,
+        assetDigest: (w.__wordDigestCalls ?? 0) - digests, focusAfter: root.activeElement === stage,
         selectionAfter, finalSelection: editor.selection.range?.focus, heapBytes: (performance as any).memory?.usedJSHeapSize };
       await editor.dispose();
       for (const session of sessions) await session.dispose();

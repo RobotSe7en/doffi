@@ -1,5 +1,5 @@
 import { wordNodeChunk } from "@doffi/core";
-import { desktopWordStatistics } from "../../word-v3/statistics.js";
+import { desktopWordStatistics } from "../../editors/word/statistics.js";
 import { WordChartDialog } from "./WordChartDialog.js";
 import { WordEquationDialog } from "./WordEquationDialog.js";
 import { DrawingAlignMenu, DrawingRotateMenu, InsertTextBoxDialog, ConnectorDialog, wordDrawingActions } from "./WordDrawingActions.js";
@@ -17,11 +17,11 @@ import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
 import type { WordChunkView } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
-import { WordV3DrawingInteraction } from "../../word-v3/drawing-interaction.js";
-import { mountWordV3Editor } from "../../word-v3/editor.js";
-import type { WordV3Editor } from "../../word-v3/editor.js";
-import { wordV3TableCells, wordV3TableContext } from "../../word-v3/state.js";
-import type { WordV3EditorState } from "../../word-v3/state.js";
+import { WordDrawingInteraction } from "../../editors/word/drawing-interaction.js";
+import { mountWordEditor } from "../../editors/word/editor.js";
+import type { WordEditorController } from "../../editors/word/editor.js";
+import { wordTableCells, wordTableContext } from "../../editors/word/state.js";
+import type { WordEditorState } from "../../editors/word/state.js";
 import { createWorkbenchCommandRegistry } from "../command-registry.js";
 import type {
   WorkbenchCommandRegistry,
@@ -29,7 +29,7 @@ import type {
 } from "../command-registry.js";
 import type {
   WordWorkbenchProps,
-  WordV3WorkbenchInstance,
+  WordWorkbenchInstance,
   WorkbenchCommandState,
   WorkbenchHostActions,
   WorkbenchMode,
@@ -39,7 +39,7 @@ import type {
 import { createWorkbenchId } from "../contracts.js";
 import { OfficeChrome } from "../OfficeChrome.js";
 import { ensureWorkbenchStyle, useWorkbenchStyle } from "../style-inject.js";
-import { printWordV3Session } from "../word-print.js";
+import { printWordSession } from "../word-print.js";
 import { officeSizePresets } from "../font-presets.js";
 import {
   RibbonGroup,
@@ -58,14 +58,14 @@ import { WordListPane } from "./WordListPane.js";
 import { wordWorkbenchStyles } from "./word-styles.js";
 export type {
   WordWorkbenchProps,
-  WordV3WorkbenchInstance,
+  WordWorkbenchInstance,
 } from "../contracts.js";
-export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
-  readonly editor: WordV3Editor;
+export class WordWorkbenchRuntime implements WordWorkbenchInstance {
+  readonly editor: WordEditorController;
   readonly ready: Promise<void>;
-  readonly drawing: WordV3DrawingInteraction;
+  readonly drawing: WordDrawingInteraction;
   readonly registry: WorkbenchCommandRegistry;
-  state: WordV3EditorState;
+  state: WordEditorState;
   loaded = false;
   disposed = false;
   syncing = false;
@@ -122,7 +122,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.activeTab = options.activeTab ?? "home";
     this.imageInput = imageInput;
     this.fileInput = fileInput;
-    this.editor = mountWordV3Editor(hostElement, {
+    this.editor = mountWordEditor(hostElement, {
       ...options,
       canvas: {
         ...options.canvas,
@@ -153,7 +153,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       },
     });
     this.editor.collaboration.canReview = () => this.editor.editable && !this.editor.input.composing && !this.config.busy && !this.host().collaboration;
-    this.drawing = new WordV3DrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
+    this.drawing = new WordDrawingInteraction(this.editor, ids => { this.selectedDrawingIds = ids;
       const tab = drawingTab(this);
       if (tab) this.activeTab = tab;
       else if (["drawing-format","picture-format","chart-design"].includes(this.activeTab)) this.activeTab = "home";
@@ -273,7 +273,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         this.loaded = true;
         if (this.editor.mode === "edit" && !this.editor.selection.range) {
           const node = this.editor.canvas.stage.querySelector<HTMLElement>(
-              ".word-v3-body [data-word-source-node]",
+              ".doffi-word-body [data-word-source-node]",
             ),
             chunk = node?.closest<HTMLElement>("[data-word-chunk-id]");
           if (node?.dataset.wordSourceNode && chunk?.dataset.wordChunkId) {
@@ -762,7 +762,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
           const print = this.host().onPrint;
           return print
             ? print()
-            : printWordV3Session(editor.session, {
+            : printWordSession(editor.session, {
                 mode: "preview",
                 prepare: () => editor.idle(),
                 document: this.hostElement.ownerDocument,
@@ -776,7 +776,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
         label: "系统打印",
         immediate: true,
         run: () => {
-          return printWordV3Session(editor.session, {
+          return printWordSession(editor.session, {
             mode: "system",
             prepare: () => editor.idle(),
             document: this.hostElement.ownerDocument,
@@ -1080,7 +1080,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
   }
   canMerge(): boolean {
     const range = this.editor.selection.range,
-      a = wordV3TableContext(this.editor.session, range?.anchor),
+      a = wordTableContext(this.editor.session, range?.anchor),
       b = this.state.inTable;
     if (
       !a ||
@@ -1096,7 +1096,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       c = Math.min(a.col, b.col),
       endR = Math.max(a.row + a.rowSpan, b.row + b.rowSpan),
       endC = Math.max(a.col + a.colSpan, b.col + b.colSpan),
-      cells = wordV3TableCells(table).cells.filter(
+      cells = wordTableCells(table).cells.filter(
         (cell) =>
           cell.row < endR &&
           cell.row + cell.rowSpan > r &&
@@ -1131,7 +1131,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
       .getChunk(before.chunkId)
       ?.nodes.get(before.tableId);
     if (!table) return;
-    const grid = wordV3TableCells(table),
+    const grid = wordTableCells(table),
       nearest =
         grid.cells.find(
           (cell) =>

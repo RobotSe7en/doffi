@@ -1,8 +1,8 @@
-import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
+import { workbookCommentThreads, type WorkbookCommentThread, type WorkbookSheetDescriptor, type WorkbookSharedData } from "@doffi/core";
 import { autoSum } from "./WorkbookFormulaDialog.js";
 import { parseRange } from "./workbook-ranges.js";
 import {
-  workbookV3SheetMetadata,
+  workbookSheetMetadata,
   DocumentError,
   workbookFillSeedCount,
   workbookSeriesUnit,
@@ -10,19 +10,19 @@ import {
 import type {
   WorkbookKernelSession,
   WorkbookPasteOptions,
-  WorkbookV3FillOptions,
+  WorkbookFillOptions,
   KernelValue,
 } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
 import type { FontResolution } from "@doffi/render";
-import { mountWorkbookV3Editor } from "../../workbook-v3/editor.js";
-import type { WorkbookV3Editor } from "../../workbook-v3/editor.js";
+import { mountWorkbookEditor } from "../../editors/workbook/editor.js";
+import type { WorkbookEditorController } from "../../editors/workbook/editor.js";
 import type {
-  WorkbookV3EditorState,
-  WorkbookV3ActiveCellSnapshot,
-  WorkbookV3FindMatch,
-} from "../../workbook-v3/index.js";
-import type { WorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
+  WorkbookEditorState,
+  WorkbookActiveCellSnapshot,
+  WorkbookFindMatch,
+} from "../../editors/workbook/index.js";
+import type { WorkbookSelectionFormat } from "../../editors/workbook/format-state.js";
 import { createWorkbenchCommandRegistry } from "../command-registry.js";
 import type {
   WorkbenchCommandRegistry,
@@ -31,7 +31,7 @@ import type {
 } from "../command-registry.js";
 import type {
   WorkbookWorkbenchProps,
-  WorkbookV3WorkbenchInstance,
+  WorkbookWorkbenchInstance,
   WorkbenchMode,
   WorkbenchContextMenuItem,
 } from "../contracts.js";
@@ -41,8 +41,8 @@ export interface WorkbookRunOptions {
   readonly commitInput?: boolean;
 }
 export interface WorkbookFormatSnapshot {
-  readonly state: WorkbookV3SelectionFormat;
-  readonly ranges: ReturnType<WorkbookV3Editor["selectionRanges"]>;
+  readonly state: WorkbookSelectionFormat;
+  readonly ranges: ReturnType<WorkbookEditorController["selectionRanges"]>;
   readonly revision: number;
   readonly tab: string;
 }
@@ -50,9 +50,9 @@ export interface WorkbookAxisSnapshot {
   readonly axis: "row" | "column";
   readonly value: string;
   readonly sheetId: string;
-  readonly selection: WorkbookV3EditorState["selection"];
+  readonly selection: WorkbookEditorState["selection"];
 }
-export const workbookSelectionKey = (state: WorkbookV3EditorState): string =>
+export const workbookSelectionKey = (state: WorkbookEditorState): string =>
   state.activeSheetId +
   ":" +
   state.address +
@@ -60,11 +60,11 @@ export const workbookSelectionKey = (state: WorkbookV3EditorState): string =>
   state.selection.to.row +
   ":" +
   state.selection.to.column;
-export class WorkbookController implements WorkbookV3WorkbenchInstance {
-  readonly editor: WorkbookV3Editor;
+export class WorkbookController implements WorkbookWorkbenchInstance {
+  readonly editor: WorkbookEditorController;
   readonly ready: Promise<void>;
   readonly registry: WorkbenchCommandRegistry;
-  state: WorkbookV3EditorState;
+  state: WorkbookEditorState;
   mode: WorkbenchMode;
   targetMode: WorkbenchMode;
   initialized = false;
@@ -81,7 +81,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   filterValue = "";
   sheetName = "";
   agentRuns: readonly string[] = [];
-  fillFormat: WorkbookV3FillOptions["format"];
+  fillFormat: WorkbookFillOptions["format"];
   error: string | null = null;
   missingFonts: Set<string> = new Set<string>();
   fontMessages: readonly string[] = [];
@@ -90,8 +90,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   styleDialog: { readonly name?: string } | null = null;
   sheetDialog = false;
   commentPanel: {id?:string;creating?:"classic"|"modern"}|null=null;
-  private commentCache?:{source:WorkbookV3Sheet["commentThreads"];axes:WorkbookV3SharedData["axisEdits"];sheetId:string;list:readonly WorkbookV3CommentThread[]};
-  comments(): readonly WorkbookV3CommentThread[] {
+  private commentCache?:{source:WorkbookSheetDescriptor["commentThreads"];axes:WorkbookSharedData["axisEdits"];sheetId:string;list:readonly WorkbookCommentThread[]};
+  comments(): readonly WorkbookCommentThread[] {
     const data=this.session.getStyles().workbook, sheetId=this.state.activeSheetId;
     const sheet=data.sheets.find(item=>item.sheetId===sheetId), old=this.commentCache;
     if (old && old.sheetId===sheetId && old.axes===data.axisEdits && old.source===sheet?.commentThreads) return old.list;
@@ -99,7 +99,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     this.commentCache={source:sheet?.commentThreads,axes:data.axisEdits,sheetId,list};
     return list;
   }
-  commentAt(row:number=this.state.selection.to.row,column:number=this.state.selection.to.column): WorkbookV3CommentThread|undefined {
+  commentAt(row:number=this.state.selection.to.row,column:number=this.state.selection.to.column): WorkbookCommentThread|undefined {
     return this.comments().find(t=>t.range && row>=t.range.from.row && row<=t.range.to.row && column>=t.range.from.column && column<=t.range.to.column);
   }
   private async stepComment(direction:number): Promise<void> {
@@ -137,10 +137,10 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     | {
         readonly value: string;
         readonly sheetId: string;
-        readonly selection: WorkbookV3EditorState["selection"];
+        readonly selection: WorkbookEditorState["selection"];
       }
     | undefined;
-  cell: WorkbookV3ActiveCellSnapshot | undefined;
+  cell: WorkbookActiveCellSnapshot | undefined;
   findOpen = false;
   query = "";
   caseSensitive = false;
@@ -151,7 +151,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   replaced: number | undefined;
   private replacing = false;
   private searchWork: Promise<void> | undefined;
-  matches: readonly WorkbookV3FindMatch[] = [];
+  matches: readonly WorkbookFindMatch[] = [];
   matchIndex = -1;
   searching = false;
   private searchGeneration = 0;
@@ -193,7 +193,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       composing: false,
     };
     this.sheetName = first.name;
-    this.editor = mountWorkbookV3Editor(host, session, {
+    this.editor = mountWorkbookEditor(host, session, {
       ...options,
       mode: this.mode,
       chrome: { footer: false, review: false },
@@ -591,8 +591,8 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     const editor = this.editor,
       session = this.session,
       document = this.host.ownerDocument,
-      state = (): WorkbookV3EditorState => this.state,
-      format = (): WorkbookV3SelectionFormat | undefined => this.state.format,
+      state = (): WorkbookEditorState => this.state,
+      format = (): WorkbookSelectionFormat | undefined => this.state.format,
       structural = (): boolean => !state().editing,
       structureReason = (): string =>
         state().editing ? "请先完成或取消单元格编辑" : "当前选区不可用",
@@ -832,7 +832,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
     whole("filter-settings", "条件筛选…", async () => {
       const sheet = state().sheets.find(item => item.sheetId === state().activeSheetId)!;
       const record = await session.readFilterState(sheet.sheetId);
-      this.worksheetFilter = record ? record.state.autoFilter : workbookV3SheetMetadata(sheet).autoFilter ?? null;
+      this.worksheetFilter = record ? record.state.autoFilter : workbookSheetMetadata(sheet).autoFilter ?? null;
       this.dataDialog = "filter";
       this.notify();
     });

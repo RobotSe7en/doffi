@@ -1,4 +1,4 @@
-import type { WorkbookModel } from "../runtime.js";
+import type { LegacyWorkbookModel } from "../runtime.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
 import type { WorkbookScalarContext, WorkbookScalarUnavailable } from "./scalar.js";
 import { copyWorkbookScalarContext, createWorkbookScalarEvaluator } from "./scalar.js";
@@ -29,7 +29,7 @@ export interface WorkbookRowVisibilityResult {
 /** Manual dimensions and current filtering are separate sources. Consumers
  * share SUBTOTAL's first-party predicate and the exact completed batch context;
  * imported hidden rows or cached filter statistics cannot impersonate it. */
-export async function readWorkbookRowVisibility(input: WorkbookModel, supplied: WorkbookRowVisibilityRequest, settings: WorkbookRowVisibilityOptions = {}): Promise<WorkbookRowVisibilityResult> {
+export async function readWorkbookRowVisibility(input: LegacyWorkbookModel, supplied: WorkbookRowVisibilityRequest, settings: WorkbookRowVisibilityOptions = {}): Promise<WorkbookRowVisibilityResult> {
   if (!supplied || typeof supplied !== "object" || Array.isArray(supplied) || !settings || typeof settings !== "object" || Array.isArray(settings)) throw new DocumentError("InvalidOperation", "Invalid row visibility input.");
   const request = { ...supplied }, options = { ...settings };
   const model = currentWorkbookModel(input), snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === request?.sheetId);
@@ -88,7 +88,7 @@ export async function readWorkbookRowVisibility(input: WorkbookModel, supplied: 
 
 /** Read the bounded union of active sheet/table filter ranges for one output.
  * The returned rows are additional to any explicitly hidden source rows. */
-export async function collectWorkbookFilteredRows(input: WorkbookModel, sheetId: string, options: WorkbookRowVisibilityOptions = {}): Promise<{
+export async function collectWorkbookFilteredRows(input: LegacyWorkbookModel, sheetId: string, options: WorkbookRowVisibilityOptions = {}): Promise<{
   readonly rows?: ReadonlySet<number>; readonly unresolved: boolean;
 }> {
   const model = currentWorkbookModel(input), { metadata, manifest } = model.snapshot();

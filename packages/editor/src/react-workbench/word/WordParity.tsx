@@ -6,7 +6,7 @@ import { WordBreaksMenu, PageSettingsDialog } from "./WordPageSetup.js";
 import { DrawingPropertiesDialog, SelectionPane, changeDrawingOrder } from "./WordDrawingPanel.js";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
-import { saveWordV3DefaultTemplate, resetWordV3DefaultTemplate } from "../../word-v3/default-template.js";
+import { saveWordDefaultTemplate, resetWordDefaultTemplate } from "../../editors/word/default-template.js";
 import { TablePropertiesDialog, TableFormulaDialog, wordTableSpecs } from "./WordAdvancedTable.js";
 import { DocumentError, wordCssMarks } from "@doffi/core";
 import { OutlineArranger } from "./WordOutlineArranger.js";
@@ -141,7 +141,7 @@ export function saveDefaultTemplate(r: WordWorkbenchRuntime): void {
   // A local preference contains layout/theme only, never document text or resources.
   const view = r.hostElement.ownerDocument.defaultView;
   if (!view) throw new DocumentError("InvalidOperation", "无法访问本地默认模板存储。");
-  saveWordV3DefaultTemplate(view.localStorage, { ...(styles.word.metadata.word?.theme ? {theme:styles.word.metadata.word.theme} : {}), pageSetup: wordParitySection(r).pageSetup ?? styles.word.metadata.pageSetup });
+  saveWordDefaultTemplate(view.localStorage, { ...(styles.word.metadata.word?.theme ? {theme:styles.word.metadata.word.theme} : {}), pageSetup: wordParitySection(r).pageSetup ?? styles.word.metadata.pageSetup });
 }
 export function WordParityDialogs({ runtime: r }: { readonly runtime: WordWorkbenchRuntime }): ReactElement {
   switch (r.dialog) {
@@ -253,7 +253,7 @@ function TypographyDialog({ runtime:r,kind }: {readonly runtime:WordWorkbenchRun
 function TemplateDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
   const existing=r.editor.session.getStyles().word.metadata.word?.template;
   const [name,setName]=useState(existing?.name??""),[target,setTarget]=useState(existing?.target??""),[linkStyles,setLinkStyles]=useState(existing?.linkStyles??false),[status,setStatus]=useState(""),[error,setError]=useState("");
-  const preference=(reset:boolean):void=>{try{if(reset){const view=r.hostElement.ownerDocument.defaultView;if(!view)throw new DocumentError("InvalidOperation","无法访问本地默认模板存储。");resetWordV3DefaultTemplate(view.localStorage);}else saveDefaultTemplate(r);setError("");setStatus(reset?"已恢复标准默认模板 (Normal.dotm)。":"默认模板已保存，新建 Word 文档时将自动应用。");}catch(failure){setStatus("");setError(failure instanceof Error?failure.message:String(failure));}};
+  const preference=(reset:boolean):void=>{try{if(reset){const view=r.hostElement.ownerDocument.defaultView;if(!view)throw new DocumentError("InvalidOperation","无法访问本地默认模板存储。");resetWordDefaultTemplate(view.localStorage);}else saveDefaultTemplate(r);setError("");setStatus(reset?"已恢复标准默认模板 (Normal.dotm)。":"默认模板已保存，新建 Word 文档时将自动应用。");}catch(failure){setStatus("");setError(failure instanceof Error?failure.message:String(failure));}};
   return <WordDialogFrame runtime={r} slot="template-settings" title="文档模板和加载项" onSubmit={()=>r.editor.session.setWordOptions({template:name||target?{...(name?{name}:{}),...(target?{target}:{}),linkStyles}:null})}><WordField label="模板名称" value={name} onChange={setName}/><WordField label="模板地址" value={target} onChange={setTarget}/><WordFlag label="自动更新文档样式" checked={linkStyles} onChange={setLinkStyles}/><button type="button" onClick={()=>preference(false)}>将当前主题与页面设为默认模板</button><button type="button" onClick={()=>preference(true)}>恢复出厂默认模板</button>{status&&<p role="status">{status}</p>}{error&&<p role="alert">{error}</p>}</WordDialogFrame>;
 }
 function PropertiesDialog({runtime:r}:{readonly runtime:WordWorkbenchRuntime}):ReactElement {
@@ -268,7 +268,7 @@ export function WordParityViews({runtime:r}:{readonly runtime:WordWorkbenchRunti
   const host=useRef<HTMLDivElement|null>(null), e=r.editor;
   useEffect(()=>{e.canvas.element.style.setProperty("--doffi-word-thread-offset",r.commentsVisible&&r.state.counts.annotations>0?"240px":"0px");return()=>{e.canvas.element.style.removeProperty("--doffi-word-thread-offset");};},[e,r,r.commentsVisible,r.state.counts.annotations]);
   useEffect(()=>{const element=r.element;if(!element)return;element.toggleAttribute("data-word-focus",r.focusMode);return()=>element.removeAttribute("data-word-focus");},[r,r.focusMode]);
-  useEffect(()=>{if(!r.gridlines)return;const stage=e.canvas.stage,style=stage.ownerDocument.createElement("style");style.textContent='.word-v3-page[data-sdk-gridlines="true"] .word-v3-body{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--word-view-grid-pitch) - 1px),#7799bb44 calc(var(--word-view-grid-pitch) - 1px),#7799bb44 var(--word-view-grid-pitch))}';stage.getRootNode().appendChild(style);const paint=():void=>{for(const page of stage.querySelectorAll<HTMLElement>("[data-word-page-index]")){const index=Number(page.dataset.wordPageIndex);if(!Number.isSafeInteger(index)||index<0||index>=e.canvas.layout.pageCount())continue;page.dataset.sdkGridlines="true";const band=e.canvas.layout.page(index),section=e.session.getStyles().word.metadata.sections[band.sectionIndex];page.style.setProperty("--word-view-grid-pitch",String((section?.grid?.linePitch??18)*4/3)+"px");}};paint();const observer=new MutationObserver(paint);observer.observe(stage,{childList:true});return()=>{observer.disconnect();style.remove();for(const page of stage.querySelectorAll<HTMLElement>("[data-sdk-gridlines]")){delete page.dataset.sdkGridlines;page.style.removeProperty("--word-view-grid-pitch");}};},[r,e,r.gridlines]);
+  useEffect(()=>{if(!r.gridlines)return;const stage=e.canvas.stage,style=stage.ownerDocument.createElement("style");style.textContent='.doffi-word-page[data-sdk-gridlines="true"] .doffi-word-body{background-image:repeating-linear-gradient(to bottom,transparent 0,transparent calc(var(--word-view-grid-pitch) - 1px),#7799bb44 calc(var(--word-view-grid-pitch) - 1px),#7799bb44 var(--word-view-grid-pitch))}';stage.getRootNode().appendChild(style);const paint=():void=>{for(const page of stage.querySelectorAll<HTMLElement>("[data-word-page-index]")){const index=Number(page.dataset.wordPageIndex);if(!Number.isSafeInteger(index)||index<0||index>=e.canvas.layout.pageCount())continue;page.dataset.sdkGridlines="true";const band=e.canvas.layout.page(index),section=e.session.getStyles().word.metadata.sections[band.sectionIndex];page.style.setProperty("--word-view-grid-pitch",String((section?.grid?.linePitch??18)*4/3)+"px");}};paint();const observer=new MutationObserver(paint);observer.observe(stage,{childList:true});return()=>{observer.disconnect();style.remove();for(const page of stage.querySelectorAll<HTMLElement>("[data-sdk-gridlines]")){delete page.dataset.sdkGridlines;page.style.removeProperty("--word-view-grid-pitch");}};},[r,e,r.gridlines]);
   useEffect(()=>{
     if(!r.drawTableActive)return;
     const stage=e.canvas.stage,document=stage.ownerDocument;

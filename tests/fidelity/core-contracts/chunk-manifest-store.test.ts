@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
-import { InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook-v3/storage.js";
+import { InMemoryWorkbookChunkStore } from "../../../packages/core/src/workbook/columnar/storage.js";
 import { ChunkManifestSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import type { ChunkManifest } from "../../../packages/core/src/chunk-package/schema.js";
 import { decodeChunkManifest, encodeChunkManifest } from "../../../packages/core/src/chunk-package/codec.js";

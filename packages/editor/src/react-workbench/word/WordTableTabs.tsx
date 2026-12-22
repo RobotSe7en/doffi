@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { RibbonGroup, RibbonStack, RibbonTool } from "../RibbonPrimitives.js";
-import { wordV3TableCells } from "../../word-v3/state.js";
+import { wordTableCells } from "../../editors/word/state.js";
 import { OfficeColorMenu } from "../OfficeColorMenu.js";
 import { OfficeRibbonCatalog } from "../OfficeRibbonCatalog.js";
 import type { RibbonCatalogSection } from "../ribbon-catalog.js";
@@ -116,7 +116,7 @@ export function WordTableDesign({runtime}:{readonly runtime:WordWorkbenchRuntime
               aria-label={label}
               title={label}
               disabled={!runtime?.editor.editable || !current}
-              onClick={()=>{if(!runtime||!current||!table)return;const cells=wordV3TableCells(table).cells;void runtime.run(()=>runtime.editor.session.formatNodes(cells.map(cell=>({target:{chunkId:current.chunkId,nodeId:cell.node.nodeId},properties:{"background-color":cell.row===0?header!:cell.row%2?alternate!:"#ffffff",color:cell.row===0&&header!=="#fff"?"#ffffff":"#000000",border:"0.5pt solid "+(inner==="transparent"?"transparent":stroke)}})))).catch(error=>runtime.report(error));}}
+              onClick={()=>{if(!runtime||!current||!table)return;const cells=wordTableCells(table).cells;void runtime.run(()=>runtime.editor.session.formatNodes(cells.map(cell=>({target:{chunkId:current.chunkId,nodeId:cell.node.nodeId},properties:{"background-color":cell.row===0?header!:cell.row%2?alternate!:"#ffffff",color:cell.row===0&&header!=="#fff"?"#ffffff":"#000000",border:"0.5pt solid "+(inner==="transparent"?"transparent":stroke)}})))).catch(error=>runtime.report(error));}}
             >
               <svg
                 width="46"

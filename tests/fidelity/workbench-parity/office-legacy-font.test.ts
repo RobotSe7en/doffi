@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
-import { createWorkbenchV3Browser, workbenchRepository } from "../shared/workbench-v3-harness.js";
+import { createWorkbenchBrowser, workbenchRepository } from "../shared/workbench-harness.js";
 
 it("uses the exact local GB2312 face before a hosted modern alias on a Chinese source run", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { resolvePreviewFontsInScope } from "@doffi/render";
     window.probe = async () => {
       const bytes = await (await fetch("/fonts/serif-regular.woff2")).arrayBuffer();
@@ -23,7 +23,7 @@ it("uses the exact local GB2312 face before a hosted modern alias on a Chinese s
 });
 
 it("paints single-weight Song script in the run's ink without thickening normal or Latin text", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { decorate } from ${JSON.stringify(workbenchRepository + "/packages/render/src/decorate.ts")};
     window.probe = () => {
       const story = document.createElement("section");
@@ -59,7 +59,7 @@ it("paints single-weight Song script in the run's ink without thickening normal 
 });
 
 it("projects the resolved face and legacy tracking independently for each Word script", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { decorate } from ${JSON.stringify(workbenchRepository + "/packages/render/src/decorate.ts")};
     window.read = (balanced) => {
       const story = document.createElement("section");
@@ -104,7 +104,7 @@ it("projects the resolved face and legacy tracking independently for each Word s
 });
 
 it("prefers a loaded bold or variable face over synthesis and supports new host families", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { decorate } from ${JSON.stringify(workbenchRepository + "/packages/render/src/decorate.ts")};
     window.read = async () => {
       const bytes = await (await fetch("/fonts/serif-regular.woff2")).arrayBuffer();
@@ -133,7 +133,7 @@ it("prefers a loaded bold or variable face over synthesis and supports new host 
 });
 
 it("limits Mac substitutions to matching script roles and respects explicitly registered families", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { includeMacWordFaces, macWordBoldFace } from ${JSON.stringify(workbenchRepository + "/packages/render/src/word-mac-fonts.ts")};
     window.read = () => {
       const font = family => ({family, aliases:[], equivalentAliases:true});
@@ -173,7 +173,7 @@ it("limits Mac substitutions to matching script roles and respects explicitly re
 });
 
 it("keeps synthesized ink off the bold fallback inside one Word script span", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { separateWordFallback } from ${JSON.stringify(workbenchRepository + "/packages/render/src/word-mac-fonts.ts")};
     import { markViewNode, viewNodeRole } from ${JSON.stringify(workbenchRepository + "/packages/render/src/view-nodes.ts")};
     import { decorate } from ${JSON.stringify(workbenchRepository + "/packages/render/src/decorate.ts")};
@@ -198,7 +198,7 @@ it("keeps synthesized ink off the bold fallback inside one Word script span", as
 });
 
 it("confines Mac face changes to script views and never applies tracking twice", async () => {
-  const h = await createWorkbenchV3Browser({entry: `
+  const h = await createWorkbenchBrowser({entry: `
     import { wordBoldProjection } from ${JSON.stringify(workbenchRepository + "/packages/render/src/word-bold.ts")};
     import { viewStyleSource } from ${JSON.stringify(workbenchRepository + "/packages/render/src/view-nodes.ts")};
     window.read = platform => {

@@ -3,14 +3,15 @@ import { exportDocx } from "../../../packages/office/src/docx-export.js";
 import { tinyPng } from "../shared/tiny-png.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createWordKernelSession, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/index.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 function store(id: string): InMemoryChunkStore {
   return new InMemoryChunkStore({ formatVersion: 2, documentId: id, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
 }
 const fixtures = ["01-text-numbering.docx", "02-table-merges.docx", "03-images.docx", "04-styles-sections.docx", "05-long-page-break.docx", "06-links-tabs.docx", "07-fields.docx", "08-comments-revisions.docx", "09-chinese-fonts.docx"];
-describe("Word v3 native chunk boundary", () => {
+describe("Word native chunk boundary", () => {
   it.each(fixtures)("preserves native semantics through chunking: %s", async (name) => {
     const bytes = new Uint8Array(readFileSync(new URL("../../../examples/docx/" + name, import.meta.url))), id = "chunks-" + name, source = openDocument(importDocx(exportDocx(openDocument(importDocx(bytes, { documentId: id }), { kind: "document" })).bytes, { documentId: id }), { kind: "document" }), target = store(id);
     await importDocxToChunkedPackage(bytes, target, { documentId: id, blocksPerChunk: 2 });
@@ -179,7 +180,7 @@ it("exports only referenced CAS media, including after a locally inserted image 
   await session.dispose();
 });
 it("splits a run with unknown native properties without duplicate residual identities", async () => {
-  const bytes = mutateDocx("01-text-numbering.docx", { "word/document.xml": source => body(source.replace("<w:document ", '<w:document xmlns:x="urn:doffi:word-v3-native" '), '<w:p><w:r><w:rPr><x:custom x:flag="keep"/><x:second x:flag="keep2"/></w:rPr><w:t>ABCDEFG</w:t></w:r></w:p>') }), id = "native-split", target = store(id);
+  const bytes = mutateDocx("01-text-numbering.docx", { "word/document.xml": source => body(source.replace("<w:document ", '<w:document xmlns:x="urn:doffi:doffi-word-native" '), '<w:p><w:r><w:rPr><x:custom x:flag="keep"/><x:second x:flag="keep2"/></w:rPr><w:t>ABCDEFG</w:t></w:r></w:p>') }), id = "native-split", target = store(id);
   await importDocxToChunkedPackage(bytes, target, { documentId: id });
   const session = createWordKernelSession({ actorId: "human/opaque", store: target, clientOptions: { inlineFallback: true } }), views = await session.open(), p = [...views[0]!.nodes.values()].find(n => n.text === "ABCDEFG")!;
   await session.splitParagraph(p.nodeId, 3);
