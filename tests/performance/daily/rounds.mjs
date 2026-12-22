@@ -3,8 +3,7 @@ import { heap, workerHeap } from "../shared/browser.mjs";
 import { checkSample } from "../shared/timing.mjs";
 import { position, restore, resetSurface } from "./isolation.mjs";
 
-// A late peer must not replay the slide-creation and deletion log from P-18.
-const fresh = new Set(["W-02", "W-03", "W-04", "W-14", "P-03", "P-18"]);
+const fresh = new Set(["W-02", "W-03", "W-04", "W-14", "P-03"]);
 export async function runRounds({
   name,
   tier,
