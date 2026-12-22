@@ -1,0 +1,2405 @@
+{
+  "meta": {
+    "schemaVersion": 2,
+    "profile": "full",
+    "gitSha": "4c16d1da590a1677e8fcfa5d127a1a3c7d2f6001",
+    "dirty": false,
+    "recordedAt": "2026-12-22T03:43:40.007Z",
+    "os": "darwin",
+    "osRelease": "27.2.0",
+    "arch": "arm64",
+    "cpu": "Apple M5",
+    "nodeVersion": "v24.16.0",
+    "chromiumVersion": "156.0.8078.4",
+    "viewport": {
+      "width": 1440,
+      "height": 1120
+    },
+    "dpr": 1,
+    "cpuThrottle": 1,
+    "tier": "ultra",
+    "fixtureSeed": 1592594996,
+    "headed": false,
+    "runs": 3
+  },
+  "fixtures": {
+    "word": {
+      "size": 3000,
+      "external": false,
+      "sha256": "f165f020bb1b77ad016e2d5f962ffe7c2681cbafe0a38103e892960d4f3b8644"
+    }
+  },
+  "results": {
+    "W-01": {
+      "coldOpenMs": 1664.5999999046326,
+      "elapsedMs": 1693.7999999523163,
+      "drainMs": 1693.7999999523163,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "inputToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "chromeOverheadMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "eventTimingMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 52,
+        "p50": 16.699999999999932,
+        "p95": 100,
+        "p99": 483.4,
+        "max": 483.4
+      },
+      "jank": {
+        "minor": 4,
+        "visible": 4,
+        "severe": 3,
+        "droppedFraction": 0.07692307692307693
+      },
+      "longTasks": {
+        "count": 3,
+        "maxMs": 484,
+        "tbtMs": 684
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 805,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 306,
+        "coldBodyReads": 0,
+        "backgroundBodyReads": 0,
+        "coldBodyChunks": 0,
+        "chunksRead": 3,
+        "totalChunks": 304,
+        "heapStartBytes": 29515924,
+        "heapEndBytes": 234621864,
+        "heapDeltaBytes": 205105940,
+        "workerHeapBytes": 0
+      }
+    },
+    "W-02": {
+      "elapsedMs": 4646.700000047684,
+      "drainMs": 82.70000004768372,
+      "wheelCount": 120,
+      "firstFeedbackMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "inputToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "chromeOverheadMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "eventTimingMs": {
+        "count": 503,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 230,
+        "p50": 16.699999999982538,
+        "p95": 33.39999999999418,
+        "p99": 83.29999999998836,
+        "max": 100
+      },
+      "jank": {
+        "minor": 35,
+        "visible": 26,
+        "severe": 3,
+        "droppedFraction": 0.11304347826086956
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 6370,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 35,
+        "backgroundBodyReads": 35,
+        "coldBodyChunks": 149,
+        "chunksRead": 35,
+        "totalChunks": 304,
+        "heapStartBytes": 319820408,
+        "heapEndBytes": 156685380,
+        "heapDeltaBytes": -159691436,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-03": {
+      "elapsedMs": 2728.399999856949,
+      "drainMs": 188.40000009536743,
+      "wheelCount": 48,
+      "firstFeedbackMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "inputToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "chromeOverheadMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "eventTimingMs": {
+        "count": 387,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 100,
+        "p50": 16.69999999999709,
+        "p95": 100,
+        "p99": 100,
+        "max": 116.5
+      },
+      "jank": {
+        "minor": 23,
+        "visible": 21,
+        "severe": 10,
+        "droppedFraction": 0.21212121212121213
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 3902,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 30,
+        "backgroundBodyReads": 12,
+        "coldBodyChunks": 149,
+        "chunksRead": 30,
+        "totalChunks": 304,
+        "heapStartBytes": 116885780,
+        "heapEndBytes": 151362580,
+        "heapDeltaBytes": 29971240,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-04": {
+      "elapsedMs": 782.7999999523163,
+      "drainMs": 81,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 12,
+        "p50": 26.799999952316284,
+        "p95": 33.200000047683716,
+        "p99": 33.200000047683716,
+        "max": 33.200000047683716
+      },
+      "keyboardToPaintMs": {
+        "count": 6,
+        "p50": 40.10000014305115,
+        "p95": 41.700000047683716,
+        "p99": 41.700000047683716,
+        "max": 41.700000047683716
+      },
+      "engineMs": {
+        "count": 12,
+        "p50": 11.600000143051147,
+        "p95": 159,
+        "p99": 159,
+        "max": 159
+      },
+      "inputToPaintMs": {
+        "count": 12,
+        "p50": 40.89999985694885,
+        "p95": 191.20000004768372,
+        "p99": 191.20000004768372,
+        "max": 191.20000004768372
+      },
+      "chromeOverheadMs": {
+        "count": 12,
+        "p50": 27.299999952316284,
+        "p95": 34.60000014305115,
+        "p99": 34.60000014305115,
+        "max": 34.60000014305115
+      },
+      "eventTimingMs": {
+        "count": 32,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 46,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.70000000001164,
+        "max": 16.70000000001164
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 3506,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 7,
+        "backgroundBodyReads": 1,
+        "coldBodyChunks": 149,
+        "chunksRead": 7,
+        "totalChunks": 304,
+        "heapStartBytes": 94765752,
+        "heapEndBytes": 134295864,
+        "heapDeltaBytes": 20415772,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      },
+      "exactNavigation": {
+        "elapsedMs": 238.5,
+        "drainMs": 80,
+        "wheelCount": 0,
+        "firstFeedbackMs": {
+          "count": 12,
+          "p50": 30.800000190734863,
+          "p95": 55.5,
+          "p99": 55.5,
+          "max": 55.5
+        },
+        "keyboardToPaintMs": {
+          "count": 9,
+          "p50": 47.89999985694885,
+          "p95": 54.799999952316284,
+          "p99": 54.799999952316284,
+          "max": 54.799999952316284
+        },
+        "engineMs": {
+          "count": 12,
+          "p50": 16.600000143051147,
+          "p95": 21.600000143051147,
+          "p99": 21.600000143051147,
+          "max": 21.600000143051147
+        },
+        "inputToPaintMs": {
+          "count": 12,
+          "p50": 47.90000009536743,
+          "p95": 56.60000014305115,
+          "p99": 56.60000014305115,
+          "max": 56.60000014305115
+        },
+        "chromeOverheadMs": {
+          "count": 12,
+          "p50": 31.5,
+          "p95": 35,
+          "p99": 35,
+          "max": 35
+        },
+        "eventTimingMs": {
+          "count": 62,
+          "p50": 24,
+          "p95": 24,
+          "p99": 24,
+          "max": 24
+        },
+        "canvasPaintMs": {
+          "count": 0,
+          "p50": null,
+          "p95": null,
+          "p99": null,
+          "max": null
+        },
+        "raf": {
+          "count": 14,
+          "p50": 16.699999999982538,
+          "p95": 16.70000000001164,
+          "p99": 16.70000000001164,
+          "max": 16.70000000001164
+        },
+        "jank": {
+          "minor": 0,
+          "visible": 0,
+          "severe": 0,
+          "droppedFraction": 0
+        },
+        "longTasks": {
+          "count": 0,
+          "maxMs": 0,
+          "tbtMs": 0
+        },
+        "blankFrames": 0,
+        "resources": {
+          "peakDom": 2516,
+          "hotAssetDigestCalls": 0,
+          "importDigestCalls": 0,
+          "coldBodyReads": 0,
+          "backgroundBodyReads": 0,
+          "coldBodyChunks": 0,
+          "chunksRead": 0,
+          "totalChunks": 304
+        }
+      }
+    },
+    "W-14": {
+      "elapsedMs": 170.10000014305115,
+      "drainMs": 86.19999980926514,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 10,
+        "p50": 25.59999990463257,
+        "p95": 51.59999990463257,
+        "p99": 51.59999990463257,
+        "max": 51.59999990463257
+      },
+      "keyboardToPaintMs": {
+        "count": 8,
+        "p50": 74.5,
+        "p95": 82.5,
+        "p99": 82.5,
+        "max": 82.5
+      },
+      "engineMs": {
+        "count": 10,
+        "p50": 51.89999985694885,
+        "p95": 58.700000047683716,
+        "p99": 58.700000047683716,
+        "max": 58.700000047683716
+      },
+      "inputToPaintMs": {
+        "count": 10,
+        "p50": 75,
+        "p95": 83.59999990463257,
+        "p99": 83.59999990463257,
+        "max": 83.59999990463257
+      },
+      "chromeOverheadMs": {
+        "count": 10,
+        "p50": 17.90000009536743,
+        "p95": 31.09999990463257,
+        "p99": 31.09999990463257,
+        "max": 31.09999990463257
+      },
+      "eventTimingMs": {
+        "count": 42,
+        "p50": 48,
+        "p95": 56,
+        "p99": 56,
+        "max": 56
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 9,
+        "p50": 16.699999999982538,
+        "p95": 33.39999999999418,
+        "p99": 33.39999999999418,
+        "max": 33.39999999999418
+      },
+      "jank": {
+        "minor": 1,
+        "visible": 1,
+        "severe": 0,
+        "droppedFraction": 0.1
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 2574,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 1,
+        "backgroundBodyReads": 0,
+        "coldBodyChunks": 148,
+        "chunksRead": 1,
+        "totalChunks": 304,
+        "heapStartBytes": 77938960,
+        "heapEndBytes": 109266848,
+        "heapDeltaBytes": 22553700,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-05": {
+      "elapsedMs": 367.09999990463257,
+      "drainMs": 76,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 6,
+        "p50": 22.700000047683716,
+        "p95": 32.799999952316284,
+        "p99": 32.799999952316284,
+        "max": 32.799999952316284
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 6,
+        "p50": 13.700000047683716,
+        "p95": 16.5,
+        "p99": 16.5,
+        "max": 16.5
+      },
+      "inputToPaintMs": {
+        "count": 6,
+        "p50": 42.700000047683716,
+        "p95": 52.700000047683716,
+        "p99": 52.700000047683716,
+        "max": 52.700000047683716
+      },
+      "chromeOverheadMs": {
+        "count": 6,
+        "p50": 28.799999952316284,
+        "p95": 36.700000047683716,
+        "p99": 36.700000047683716,
+        "max": 36.700000047683716
+      },
+      "eventTimingMs": {
+        "count": 49,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 21,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 3027,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 2,
+        "backgroundBodyReads": 2,
+        "coldBodyChunks": 149,
+        "chunksRead": 2,
+        "totalChunks": 304,
+        "heapStartBytes": 124931124,
+        "heapEndBytes": 151259404,
+        "heapDeltaBytes": 31019448,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-06": {
+      "elapsedMs": 1166.3000001907349,
+      "drainMs": 78.90000009536743,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 5,
+        "p50": 28.799999952316284,
+        "p95": 33.39999985694885,
+        "p99": 33.39999985694885,
+        "max": 33.39999985694885
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 5,
+        "p50": 292.60000014305115,
+        "p95": 314.40000009536743,
+        "p99": 314.40000009536743,
+        "max": 314.40000009536743
+      },
+      "inputToPaintMs": {
+        "count": 5,
+        "p50": 308.5,
+        "p95": 333.10000014305115,
+        "p99": 333.10000014305115,
+        "max": 333.10000014305115
+      },
+      "chromeOverheadMs": {
+        "count": 5,
+        "p50": 18.700000047683716,
+        "p95": 33.90000009536743,
+        "p99": 33.90000009536743,
+        "max": 33.90000009536743
+      },
+      "eventTimingMs": {
+        "count": 34,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 69,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 6,
+      "resources": {
+        "peakDom": 3394,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 1,
+        "backgroundBodyReads": 1,
+        "coldBodyChunks": 146,
+        "chunksRead": 1,
+        "totalChunks": 304,
+        "heapStartBytes": 149446156,
+        "heapEndBytes": 111494336,
+        "heapDeltaBytes": -33586156,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-07": {
+      "elapsedMs": 617.7999999523163,
+      "drainMs": 82.09999990463257,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 10,
+        "p50": 28.700000047683716,
+        "p95": 35,
+        "p99": 35,
+        "max": 35
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 10,
+        "p50": 14.400000095367432,
+        "p95": 19.699999809265137,
+        "p99": 19.699999809265137,
+        "max": 19.699999809265137
+      },
+      "inputToPaintMs": {
+        "count": 10,
+        "p50": 43.39999985694885,
+        "p95": 51,
+        "p99": 51,
+        "max": 51
+      },
+      "chromeOverheadMs": {
+        "count": 10,
+        "p50": 29.299999952316284,
+        "p95": 32.89999985694885,
+        "p99": 32.89999985694885,
+        "max": 32.89999985694885
+      },
+      "eventTimingMs": {
+        "count": 59,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 36,
+        "p50": 16.699999999982538,
+        "p95": 16.800000000017462,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 2672,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 1,
+        "backgroundBodyReads": 1,
+        "coldBodyChunks": 146,
+        "chunksRead": 1,
+        "totalChunks": 304,
+        "heapStartBytes": 103015184,
+        "heapEndBytes": 114904288,
+        "heapDeltaBytes": 14825976,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-08": {
+      "elapsedMs": 2755.399999856949,
+      "drainMs": 73.79999995231628,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 62,
+        "p50": 31.200000047683716,
+        "p95": 38.40000009536743,
+        "p99": 41.90000009536743,
+        "max": 41.90000009536743
+      },
+      "keyboardToPaintMs": {
+        "count": 61,
+        "p50": 49.200000047683716,
+        "p95": 84.79999995231628,
+        "p99": 92.5,
+        "max": 92.5
+      },
+      "engineMs": {
+        "count": 62,
+        "p50": 35.10000014305115,
+        "p95": 57.799999952316284,
+        "p99": 77.20000004768372,
+        "max": 77.20000004768372
+      },
+      "inputToPaintMs": {
+        "count": 62,
+        "p50": 49.200000047683716,
+        "p95": 84.79999995231628,
+        "p99": 92.5,
+        "max": 92.5
+      },
+      "chromeOverheadMs": {
+        "count": 62,
+        "p50": 13.099999904632568,
+        "p95": 20.299999952316284,
+        "p99": 27.800000190734863,
+        "max": 27.800000190734863
+      },
+      "eventTimingMs": {
+        "count": 115,
+        "p50": 16,
+        "p95": 24,
+        "p99": 32,
+        "max": 32
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 165,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4058,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 6,
+        "backgroundBodyReads": 6,
+        "coldBodyChunks": 144,
+        "chunksRead": 6,
+        "totalChunks": 304,
+        "heapStartBytes": 132730632,
+        "heapEndBytes": 124410744,
+        "heapDeltaBytes": -10119224,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-09": {
+      "elapsedMs": 1637.7000000476837,
+      "drainMs": 81.80000019073486,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 22,
+        "p50": 33.5,
+        "p95": 37.09999990463257,
+        "p99": 39.200000047683716,
+        "max": 39.200000047683716
+      },
+      "keyboardToPaintMs": {
+        "count": 21,
+        "p50": 47.299999952316284,
+        "p95": 59.5,
+        "p99": 113.40000009536743,
+        "max": 113.40000009536743
+      },
+      "engineMs": {
+        "count": 22,
+        "p50": 27.200000047683716,
+        "p95": 41.799999952316284,
+        "p99": 99.40000009536743,
+        "max": 99.40000009536743
+      },
+      "inputToPaintMs": {
+        "count": 22,
+        "p50": 47.299999952316284,
+        "p95": 59.5,
+        "p99": 113.40000009536743,
+        "max": 113.40000009536743
+      },
+      "chromeOverheadMs": {
+        "count": 22,
+        "p50": 17,
+        "p95": 34.5,
+        "p99": 34.700000047683716,
+        "max": 34.700000047683716
+      },
+      "eventTimingMs": {
+        "count": 229,
+        "p50": 16,
+        "p95": 32,
+        "p99": 32,
+        "max": 32
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 97,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.79999999998836,
+        "max": 16.79999999998836
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 5559,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 7,
+        "backgroundBodyReads": 7,
+        "coldBodyChunks": 137,
+        "chunksRead": 7,
+        "totalChunks": 304,
+        "heapStartBytes": 222598880,
+        "heapEndBytes": 151136624,
+        "heapDeltaBytes": -71462256,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-10": {
+      "elapsedMs": 900.3000001907349,
+      "drainMs": 142.29999995231628,
+      "wheelCount": 5,
+      "firstFeedbackMs": {
+        "count": 9,
+        "p50": 34.69999980926514,
+        "p95": 109.40000009536743,
+        "p99": 109.40000009536743,
+        "max": 109.40000009536743
+      },
+      "keyboardToPaintMs": {
+        "count": 8,
+        "p50": 87.09999990463257,
+        "p95": 114,
+        "p99": 114,
+        "max": 114
+      },
+      "engineMs": {
+        "count": 9,
+        "p50": 67.59999990463257,
+        "p95": 95,
+        "p99": 95,
+        "max": 95
+      },
+      "inputToPaintMs": {
+        "count": 9,
+        "p50": 87.5,
+        "p95": 114,
+        "p99": 114,
+        "max": 114
+      },
+      "chromeOverheadMs": {
+        "count": 9,
+        "p50": 17,
+        "p95": 20.90000009536743,
+        "p99": 20.90000009536743,
+        "max": 20.90000009536743
+      },
+      "eventTimingMs": {
+        "count": 86,
+        "p50": 16,
+        "p95": 72,
+        "p99": 104,
+        "max": 104
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 44,
+        "p50": 16.699999999982538,
+        "p95": 33.39999999999418,
+        "p99": 83.19999999999709,
+        "max": 83.19999999999709
+      },
+      "jank": {
+        "minor": 3,
+        "visible": 3,
+        "severe": 2,
+        "droppedFraction": 0.058823529411764705
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4634,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 4,
+        "backgroundBodyReads": 2,
+        "coldBodyChunks": 129,
+        "chunksRead": 4,
+        "totalChunks": 304,
+        "heapStartBytes": 166259792,
+        "heapEndBytes": 111612204,
+        "heapDeltaBytes": -59927860,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-11": {
+      "elapsedMs": 882,
+      "drainMs": 859.5999999046326,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 33,
+        "p50": 27.09999990463257,
+        "p95": 36.69999980926514,
+        "p99": 38.89999985694885,
+        "max": 38.89999985694885
+      },
+      "keyboardToPaintMs": {
+        "count": 32,
+        "p50": 822.8999998569489,
+        "p95": 833.9000000953674,
+        "p99": 834.2000000476837,
+        "max": 834.2000000476837
+      },
+      "engineMs": {
+        "count": 33,
+        "p50": 804.7999999523163,
+        "p95": 815.2999999523163,
+        "p99": 815.9000000953674,
+        "max": 815.9000000953674
+      },
+      "inputToPaintMs": {
+        "count": 33,
+        "p50": 823.0999999046326,
+        "p95": 834.2000000476837,
+        "p99": 834.9000000953674,
+        "max": 834.9000000953674
+      },
+      "chromeOverheadMs": {
+        "count": 33,
+        "p50": 14.200000047683716,
+        "p95": 15.099999904632568,
+        "p99": 15.200000047683716,
+        "max": 15.200000047683716
+      },
+      "eventTimingMs": {
+        "count": 17,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 52,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.79999999998836,
+        "max": 16.79999999998836
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4023,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 1,
+        "backgroundBodyReads": 1,
+        "coldBodyChunks": 124,
+        "chunksRead": 1,
+        "totalChunks": 304,
+        "heapStartBytes": 146389424,
+        "heapEndBytes": 204323548,
+        "heapDeltaBytes": 66874844,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-12": {
+      "elapsedMs": 958.6000001430511,
+      "drainMs": 932.7000000476837,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 53,
+        "p50": 22.899999856948853,
+        "p95": 32.60000014305115,
+        "p99": 33.5,
+        "max": 33.5
+      },
+      "keyboardToPaintMs": {
+        "count": 52,
+        "p50": 911.6999998092651,
+        "p95": 922,
+        "p99": 923.0999999046326,
+        "max": 923.0999999046326
+      },
+      "engineMs": {
+        "count": 53,
+        "p50": 902.7000000476837,
+        "p95": 912.7000000476837,
+        "p99": 919.5999999046326,
+        "max": 919.5999999046326
+      },
+      "inputToPaintMs": {
+        "count": 53,
+        "p50": 911.8999998569489,
+        "p95": 922.8999998569489,
+        "p99": 929.5999999046326,
+        "max": 929.5999999046326
+      },
+      "chromeOverheadMs": {
+        "count": 53,
+        "p50": 9.199999809265137,
+        "p95": 9.899999856948853,
+        "p99": 10,
+        "max": 10
+      },
+      "eventTimingMs": {
+        "count": 68,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 56,
+        "p50": 16.699999999982538,
+        "p95": 16.800000000017462,
+        "p99": 33.19999999998254,
+        "max": 33.19999999998254
+      },
+      "jank": {
+        "minor": 1,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 2198,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 1,
+        "backgroundBodyReads": 0,
+        "coldBodyChunks": 123,
+        "chunksRead": 1,
+        "totalChunks": 304,
+        "heapStartBytes": 245963284,
+        "heapEndBytes": 186152932,
+        "heapDeltaBytes": -59810352,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-13": {
+      "elapsedMs": 1648.5999999046326,
+      "drainMs": 87.5,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 1,
+        "p50": 36.5,
+        "p95": 36.5,
+        "p99": 36.5,
+        "max": 36.5
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 1,
+        "p50": 22.90000009536743,
+        "p95": 22.90000009536743,
+        "p99": 22.90000009536743,
+        "max": 22.90000009536743
+      },
+      "inputToPaintMs": {
+        "count": 1,
+        "p50": 54,
+        "p95": 54,
+        "p99": 54,
+        "max": 54
+      },
+      "chromeOverheadMs": {
+        "count": 1,
+        "p50": 31.09999990463257,
+        "p95": 31.09999990463257,
+        "p99": 31.09999990463257,
+        "max": 31.09999990463257
+      },
+      "eventTimingMs": {
+        "count": 106,
+        "p50": 16,
+        "p95": 280,
+        "p99": 280,
+        "max": 280
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 72,
+        "p50": 16.699999999982538,
+        "p95": 16.79999999998836,
+        "p99": 266.59999999999127,
+        "max": 266.59999999999127
+      },
+      "jank": {
+        "minor": 2,
+        "visible": 2,
+        "severe": 2,
+        "droppedFraction": 0.027777777777777776
+      },
+      "longTasks": {
+        "count": 2,
+        "maxMs": 263,
+        "tbtMs": 381
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 3921,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 8,
+        "backgroundBodyReads": 8,
+        "coldBodyChunks": 121,
+        "chunksRead": 8,
+        "totalChunks": 304,
+        "heapStartBytes": 274199236,
+        "heapEndBytes": 301765648,
+        "heapDeltaBytes": 38784176,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-15": {
+      "elapsedMs": 2432.7999999523163,
+      "drainMs": 75.10000014305115,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 62,
+        "p50": 32.700000047683716,
+        "p95": 38,
+        "p99": 42.299999952316284,
+        "max": 42.299999952316284
+      },
+      "keyboardToPaintMs": {
+        "count": 61,
+        "p50": 45.09999990463257,
+        "p95": 56.39999985694885,
+        "p99": 72.10000014305115,
+        "max": 72.10000014305115
+      },
+      "engineMs": {
+        "count": 62,
+        "p50": 35.40000009536743,
+        "p95": 48.80000019073486,
+        "p99": 56.799999952316284,
+        "max": 56.799999952316284
+      },
+      "inputToPaintMs": {
+        "count": 62,
+        "p50": 45.09999990463257,
+        "p95": 56.39999985694885,
+        "p99": 72.10000014305115,
+        "max": 72.10000014305115
+      },
+      "chromeOverheadMs": {
+        "count": 62,
+        "p50": 7.400000095367432,
+        "p95": 16.5,
+        "p99": 20,
+        "max": 20
+      },
+      "eventTimingMs": {
+        "count": 71,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 144,
+        "p50": 16.699999999982538,
+        "p95": 16.79999999998836,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 3947,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 0,
+        "backgroundBodyReads": 0,
+        "coldBodyChunks": 112,
+        "chunksRead": 0,
+        "totalChunks": 304,
+        "heapStartBytes": 155590652,
+        "heapEndBytes": 126876720,
+        "heapDeltaBytes": -31041408,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-16": {
+      "elapsedMs": 935.2000000476837,
+      "drainMs": 443,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 15,
+        "p50": 29.700000047683716,
+        "p95": 46.90000009536743,
+        "p99": 46.90000009536743,
+        "max": 46.90000009536743
+      },
+      "keyboardToPaintMs": {
+        "count": 8,
+        "p50": 78.5,
+        "p95": 81.09999990463257,
+        "p99": 81.09999990463257,
+        "max": 81.09999990463257
+      },
+      "engineMs": {
+        "count": 15,
+        "p50": 17.5,
+        "p95": 390.80000019073486,
+        "p99": 390.80000019073486,
+        "max": 390.80000019073486
+      },
+      "inputToPaintMs": {
+        "count": 15,
+        "p50": 79,
+        "p95": 414.90000009536743,
+        "p99": 414.90000009536743,
+        "max": 414.90000009536743
+      },
+      "chromeOverheadMs": {
+        "count": 15,
+        "p50": 32.700000047683716,
+        "p95": 65.20000004768372,
+        "p99": 65.20000004768372,
+        "max": 65.20000004768372
+      },
+      "eventTimingMs": {
+        "count": 109,
+        "p50": 16,
+        "p95": 56,
+        "p99": 56,
+        "max": 56
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 52,
+        "p50": 16.699999999982538,
+        "p95": 33.30000000000291,
+        "p99": 50,
+        "max": 50
+      },
+      "jank": {
+        "minor": 3,
+        "visible": 3,
+        "severe": 0,
+        "droppedFraction": 0.05357142857142857
+      },
+      "longTasks": {
+        "count": 1,
+        "maxMs": 55,
+        "tbtMs": 5
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4952,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 2,
+        "backgroundBodyReads": 2,
+        "coldBodyChunks": 111,
+        "chunksRead": 2,
+        "totalChunks": 304,
+        "heapStartBytes": 179218096,
+        "heapEndBytes": 221974620,
+        "heapDeltaBytes": 43083520,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-17": {
+      "elapsedMs": 3684.7999999523163,
+      "drainMs": 72.69999980926514,
+      "wheelCount": 60,
+      "firstFeedbackMs": {
+        "count": 34,
+        "p50": 27.799999952316284,
+        "p95": 38,
+        "p99": 38.299999952316284,
+        "max": 38.299999952316284
+      },
+      "keyboardToPaintMs": {
+        "count": 31,
+        "p50": 50.09999990463257,
+        "p95": 84.29999995231628,
+        "p99": 84.40000009536743,
+        "max": 84.40000009536743
+      },
+      "engineMs": {
+        "count": 34,
+        "p50": 29.899999856948853,
+        "p95": 55.5,
+        "p99": 59.299999952316284,
+        "max": 59.299999952316284
+      },
+      "inputToPaintMs": {
+        "count": 34,
+        "p50": 49.200000047683716,
+        "p95": 84.29999995231628,
+        "p99": 84.40000009536743,
+        "max": 84.40000009536743
+      },
+      "chromeOverheadMs": {
+        "count": 34,
+        "p50": 21.299999952316284,
+        "p95": 29.700000047683716,
+        "p99": 31.700000047683716,
+        "max": 31.700000047683716
+      },
+      "eventTimingMs": {
+        "count": 373,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 197,
+        "p50": 16.699999999982538,
+        "p95": 33.30000000001746,
+        "p99": 83.29999999998836,
+        "max": 83.39999999999418
+      },
+      "jank": {
+        "minor": 18,
+        "visible": 13,
+        "severe": 2,
+        "droppedFraction": 0.06598984771573604
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4064,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 20,
+        "backgroundBodyReads": 20,
+        "coldBodyChunks": 108,
+        "chunksRead": 20,
+        "totalChunks": 304,
+        "heapStartBytes": 233612652,
+        "heapEndBytes": 194840088,
+        "heapDeltaBytes": -38772564,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-18": {
+      "elapsedMs": 1907.5,
+      "drainMs": 82,
+      "wheelCount": 20,
+      "firstFeedbackMs": {
+        "count": 31,
+        "p50": 29.40000009536743,
+        "p95": 35.39999985694885,
+        "p99": 37.5,
+        "max": 37.5
+      },
+      "keyboardToPaintMs": {
+        "count": 22,
+        "p50": 47.60000014305115,
+        "p95": 64.79999995231628,
+        "p99": 67.5,
+        "max": 67.5
+      },
+      "engineMs": {
+        "count": 31,
+        "p50": 22.200000047683716,
+        "p95": 52.69999980926514,
+        "p99": 53.19999980926514,
+        "max": 53.19999980926514
+      },
+      "inputToPaintMs": {
+        "count": 31,
+        "p50": 47.60000014305115,
+        "p95": 64.79999995231628,
+        "p99": 67.5,
+        "max": 67.5
+      },
+      "chromeOverheadMs": {
+        "count": 31,
+        "p50": 23.699999809265137,
+        "p95": 33.40000009536743,
+        "p99": 35.59999990463257,
+        "max": 35.59999990463257
+      },
+      "eventTimingMs": {
+        "count": 174,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 106,
+        "p50": 16.699999999982538,
+        "p95": 33.29999999998836,
+        "p99": 33.39999999999418,
+        "max": 33.39999999999418
+      },
+      "jank": {
+        "minor": 6,
+        "visible": 5,
+        "severe": 0,
+        "droppedFraction": 0.049019607843137254
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4848,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 10,
+        "backgroundBodyReads": 10,
+        "coldBodyChunks": 88,
+        "chunksRead": 10,
+        "totalChunks": 304,
+        "heapStartBytes": 174408564,
+        "heapEndBytes": 209640244,
+        "heapDeltaBytes": 8005280,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-19": {
+      "elapsedMs": 2286,
+      "drainMs": 82.30000019073486,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 30,
+        "p50": 27.299999952316284,
+        "p95": 33.5,
+        "p99": 37.90000009536743,
+        "max": 37.90000009536743
+      },
+      "keyboardToPaintMs": {
+        "count": 5,
+        "p50": 814.9000000953674,
+        "p95": 815.5999999046326,
+        "p99": 815.5999999046326,
+        "max": 815.5999999046326
+      },
+      "engineMs": {
+        "count": 30,
+        "p50": 16.399999856948853,
+        "p95": 801,
+        "p99": 801.7000000476837,
+        "max": 801.7000000476837
+      },
+      "inputToPaintMs": {
+        "count": 30,
+        "p50": 44.59999990463257,
+        "p95": 815.5999999046326,
+        "p99": 816.5,
+        "max": 816.5
+      },
+      "chromeOverheadMs": {
+        "count": 30,
+        "p50": 29.59999990463257,
+        "p95": 39,
+        "p99": 39.200000047683716,
+        "max": 39.200000047683716
+      },
+      "eventTimingMs": {
+        "count": 169,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 137,
+        "p50": 16.699999999982538,
+        "p95": 16.79999999998836,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4266,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 33,
+        "backgroundBodyReads": 7,
+        "coldBodyChunks": 77,
+        "chunksRead": 37,
+        "totalChunks": 304,
+        "heapStartBytes": 234691276,
+        "heapEndBytes": 206582856,
+        "heapDeltaBytes": -48449016,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-20": {
+      "elapsedMs": 3772.5,
+      "drainMs": 78.19999980926514,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 32,
+        "p50": 34.09999990463257,
+        "p95": 46.59999990463257,
+        "p99": 47.39999985694885,
+        "max": 47.39999985694885
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 32,
+        "p50": 35.799999952316284,
+        "p95": 169,
+        "p99": 183.90000009536743,
+        "max": 183.90000009536743
+      },
+      "inputToPaintMs": {
+        "count": 32,
+        "p50": 74,
+        "p95": 214.59999990463257,
+        "p99": 218,
+        "max": 218
+      },
+      "chromeOverheadMs": {
+        "count": 32,
+        "p50": 28.700000047683716,
+        "p95": 50.59999990463257,
+        "p99": 53.299999952316284,
+        "max": 53.299999952316284
+      },
+      "eventTimingMs": {
+        "count": 728,
+        "p50": 24,
+        "p95": 48,
+        "p99": 48,
+        "max": 48
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 212,
+        "p50": 16.699999999982538,
+        "p95": 16.800000000017462,
+        "p99": 33.40000000000873,
+        "max": 100.10000000000582
+      },
+      "jank": {
+        "minor": 8,
+        "visible": 6,
+        "severe": 1,
+        "droppedFraction": 0.028708133971291867
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 5601,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 7,
+        "backgroundBodyReads": 7,
+        "coldBodyChunks": 76,
+        "chunksRead": 7,
+        "totalChunks": 304,
+        "heapStartBytes": 196891052,
+        "heapEndBytes": 251908744,
+        "heapDeltaBytes": 55017692,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-21": {
+      "elapsedMs": 2850.2000000476837,
+      "drainMs": 182.90000009536743,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 24,
+        "p50": 30.200000047683716,
+        "p95": 46.200000047683716,
+        "p99": 49.299999952316284,
+        "max": 49.299999952316284
+      },
+      "keyboardToPaintMs": {
+        "count": 20,
+        "p50": 946.4000000953674,
+        "p95": 1564.7999999523163,
+        "p99": 1616.2999999523163,
+        "max": 1616.2999999523163
+      },
+      "engineMs": {
+        "count": 24,
+        "p50": 923.2000000476837,
+        "p95": 1532.6999998092651,
+        "p99": 1598.2999999523163,
+        "max": 1598.2999999523163
+      },
+      "inputToPaintMs": {
+        "count": 24,
+        "p50": 946.4000000953674,
+        "p95": 1564.7999999523163,
+        "p99": 1616.2999999523163,
+        "max": 1616.2999999523163
+      },
+      "chromeOverheadMs": {
+        "count": 24,
+        "p50": 16.100000143051147,
+        "p95": 23.5,
+        "p99": 35.799999952316284,
+        "max": 35.799999952316284
+      },
+      "eventTimingMs": {
+        "count": 74,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 169,
+        "p50": 16.699999999982538,
+        "p95": 16.79999999998836,
+        "p99": 16.800000000017462,
+        "max": 33.39999999999418
+      },
+      "jank": {
+        "minor": 1,
+        "visible": 1,
+        "severe": 0,
+        "droppedFraction": 0.006060606060606061
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 5413,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 0,
+        "backgroundBodyReads": 0,
+        "coldBodyChunks": 77,
+        "chunksRead": 0,
+        "totalChunks": 304,
+        "heapStartBytes": 271652908,
+        "heapEndBytes": 197243460,
+        "heapDeltaBytes": -83426168,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-22": {
+      "elapsedMs": 1251.5,
+      "drainMs": 183.70000004768372,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 2,
+        "p50": 34.799999952316284,
+        "p95": 38.200000047683716,
+        "p99": 38.200000047683716,
+        "max": 38.200000047683716
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 2,
+        "p50": 123.10000014305115,
+        "p95": 137.59999990463257,
+        "p99": 137.59999990463257,
+        "max": 137.59999990463257
+      },
+      "inputToPaintMs": {
+        "count": 2,
+        "p50": 138.30000019073486,
+        "p95": 153.70000004768372,
+        "p99": 153.70000004768372,
+        "max": 153.70000004768372
+      },
+      "chromeOverheadMs": {
+        "count": 2,
+        "p50": 13.200000047683716,
+        "p95": 16.100000143051147,
+        "p99": 16.100000143051147,
+        "max": 16.100000143051147
+      },
+      "eventTimingMs": {
+        "count": 31,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 74,
+        "p50": 16.699999999982538,
+        "p95": 16.70000000001164,
+        "p99": 16.800000000017462,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 5411,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 6,
+        "backgroundBodyReads": 6,
+        "coldBodyChunks": 80,
+        "chunksRead": 6,
+        "totalChunks": 304,
+        "heapStartBytes": 213291988,
+        "heapEndBytes": 238080624,
+        "heapDeltaBytes": 28948596,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-23": {
+      "elapsedMs": 1850.3999998569489,
+      "drainMs": 326.5,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 2,
+        "p50": 35,
+        "p95": 36.5,
+        "p99": 36.5,
+        "max": 36.5
+      },
+      "keyboardToPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "engineMs": {
+        "count": 2,
+        "p50": 270.5,
+        "p95": 310.7999999523163,
+        "p99": 310.7999999523163,
+        "max": 310.7999999523163
+      },
+      "inputToPaintMs": {
+        "count": 2,
+        "p50": 284,
+        "p95": 322.39999985694885,
+        "p99": 322.39999985694885,
+        "max": 322.39999985694885
+      },
+      "chromeOverheadMs": {
+        "count": 2,
+        "p50": 11.5,
+        "p95": 15.799999952316284,
+        "p99": 15.799999952316284,
+        "max": 15.799999952316284
+      },
+      "eventTimingMs": {
+        "count": 39,
+        "p50": 16,
+        "p95": 24,
+        "p99": 24,
+        "max": 24
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 110,
+        "p50": 16.699999999982538,
+        "p95": 16.79999999998836,
+        "p99": 16.80000000000291,
+        "max": 16.800000000017462
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 5155,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 8,
+        "backgroundBodyReads": 8,
+        "coldBodyChunks": 76,
+        "chunksRead": 8,
+        "totalChunks": 304,
+        "heapStartBytes": 249457812,
+        "heapEndBytes": 203246452,
+        "heapDeltaBytes": -22725528,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-24": {
+      "elapsedMs": 1683.7999999523163,
+      "drainMs": 83.40000009536743,
+      "wheelCount": 0,
+      "firstFeedbackMs": {
+        "count": 40,
+        "p50": 29.299999952316284,
+        "p95": 33.700000047683716,
+        "p99": 35,
+        "max": 35
+      },
+      "keyboardToPaintMs": {
+        "count": 31,
+        "p50": 979.4000000953674,
+        "p95": 991.3000001907349,
+        "p99": 991.8000001907349,
+        "max": 991.8000001907349
+      },
+      "engineMs": {
+        "count": 40,
+        "p50": 958.1000001430511,
+        "p95": 970.5,
+        "p99": 976.9000000953674,
+        "max": 976.9000000953674
+      },
+      "inputToPaintMs": {
+        "count": 40,
+        "p50": 978.4000000953674,
+        "p95": 991.3000001907349,
+        "p99": 997.8000001907349,
+        "max": 997.8000001907349
+      },
+      "chromeOverheadMs": {
+        "count": 40,
+        "p50": 16.399999856948853,
+        "p95": 26.600000143051147,
+        "p99": 36.799999952316284,
+        "max": 36.799999952316284
+      },
+      "eventTimingMs": {
+        "count": 264,
+        "p50": 32,
+        "p95": 48,
+        "p99": 48,
+        "max": 48
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 100,
+        "p50": 16.69999999999709,
+        "p95": 16.79999999998836,
+        "p99": 16.800000000017462,
+        "max": 16.800000000046566
+      },
+      "jank": {
+        "minor": 0,
+        "visible": 0,
+        "severe": 0,
+        "droppedFraction": 0
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4100,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 4,
+        "backgroundBodyReads": 4,
+        "coldBodyChunks": 79,
+        "chunksRead": 4,
+        "totalChunks": 304,
+        "heapStartBytes": 228919652,
+        "heapEndBytes": 272145204,
+        "heapDeltaBytes": 67720640,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-25": {
+      "elapsedMs": 4304,
+      "drainMs": 96.29999995231628,
+      "wheelCount": 60,
+      "firstFeedbackMs": {
+        "count": 42,
+        "p50": 28.90000009536743,
+        "p95": 35.200000047683716,
+        "p99": 43.09999990463257,
+        "max": 43.09999990463257
+      },
+      "keyboardToPaintMs": {
+        "count": 41,
+        "p50": 43.59999990463257,
+        "p95": 54.90000009536743,
+        "p99": 66.09999990463257,
+        "max": 66.09999990463257
+      },
+      "engineMs": {
+        "count": 42,
+        "p50": 23.5,
+        "p95": 36.5,
+        "p99": 53.799999952316284,
+        "max": 53.799999952316284
+      },
+      "inputToPaintMs": {
+        "count": 42,
+        "p50": 43.59999990463257,
+        "p95": 54.90000009536743,
+        "p99": 66.09999990463257,
+        "max": 66.09999990463257
+      },
+      "chromeOverheadMs": {
+        "count": 42,
+        "p50": 19.899999856948853,
+        "p95": 24.5,
+        "p99": 26.299999952316284,
+        "max": 26.299999952316284
+      },
+      "eventTimingMs": {
+        "count": 401,
+        "p50": 16,
+        "p95": 32,
+        "p99": 32,
+        "max": 32
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 235,
+        "p50": 16.69999999999709,
+        "p95": 33.29999999998836,
+        "p99": 33.40000000002328,
+        "max": 83.39999999999418
+      },
+      "jank": {
+        "minor": 17,
+        "visible": 11,
+        "severe": 1,
+        "droppedFraction": 0.04680851063829787
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4397,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 16,
+        "backgroundBodyReads": 16,
+        "coldBodyChunks": 77,
+        "chunksRead": 16,
+        "totalChunks": 304,
+        "heapStartBytes": 372448700,
+        "heapEndBytes": 353721584,
+        "heapDeltaBytes": -69341620,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    },
+    "W-26": {
+      "elapsedMs": 1322.9000000953674,
+      "drainMs": 84.59999990463257,
+      "wheelCount": 20,
+      "firstFeedbackMs": {
+        "count": 12,
+        "p50": 26.899999856948853,
+        "p95": 37.299999952316284,
+        "p99": 37.299999952316284,
+        "max": 37.299999952316284
+      },
+      "keyboardToPaintMs": {
+        "count": 11,
+        "p50": 47.10000014305115,
+        "p95": 84.79999995231628,
+        "p99": 84.79999995231628,
+        "max": 84.79999995231628
+      },
+      "engineMs": {
+        "count": 12,
+        "p50": 29.90000009536743,
+        "p95": 60.40000009536743,
+        "p99": 60.40000009536743,
+        "max": 60.40000009536743
+      },
+      "inputToPaintMs": {
+        "count": 12,
+        "p50": 46,
+        "p95": 84.79999995231628,
+        "p99": 84.79999995231628,
+        "max": 84.79999995231628
+      },
+      "chromeOverheadMs": {
+        "count": 12,
+        "p50": 15,
+        "p95": 24.399999856948853,
+        "p99": 24.399999856948853,
+        "max": 24.399999856948853
+      },
+      "eventTimingMs": {
+        "count": 65,
+        "p50": 16,
+        "p95": 16,
+        "p99": 16,
+        "max": 16
+      },
+      "canvasPaintMs": {
+        "count": 0,
+        "p50": null,
+        "p95": null,
+        "p99": null,
+        "max": null
+      },
+      "raf": {
+        "count": 68,
+        "p50": 16.699999999982538,
+        "p95": 33.399999999965075,
+        "p99": 50.10000000000582,
+        "max": 50.10000000000582
+      },
+      "jank": {
+        "minor": 8,
+        "visible": 7,
+        "severe": 1,
+        "droppedFraction": 0.10294117647058823
+      },
+      "longTasks": {
+        "count": 0,
+        "maxMs": 0,
+        "tbtMs": 0
+      },
+      "blankFrames": 0,
+      "resources": {
+        "peakDom": 4957,
+        "hotAssetDigestCalls": 0,
+        "importDigestCalls": 0,
+        "coldBodyReads": 7,
+        "backgroundBodyReads": 7,
+        "coldBodyChunks": 74,
+        "chunksRead": 7,
+        "totalChunks": 304,
+        "heapStartBytes": 307065660,
+        "heapEndBytes": 230054084,
+        "heapDeltaBytes": -70761968,
+        "workerHeapBytes": 0,
+        "workerHeapDeltaBytes": 0
+      }
+    }
+  }
+}
