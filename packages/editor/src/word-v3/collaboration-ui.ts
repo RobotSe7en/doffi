@@ -27,7 +27,13 @@ export class WordV3Collaboration {
   private point(hunk: SuggestionHunk): WordV3Point | undefined {
     const loaded = this.session.loadedChunk(hunk.chunkId), payload = hunk.operation.payload;
     let offset: number | undefined;
-    if (payload.kind === "text-insert") { const item = payload.right ?? payload.left, location = item ? loaded.index.locate(item) : undefined; offset = location ? location.offset + (payload.right || location.deleted ? 0 : 1) : 0; }
+    if (payload.kind === "text-insert") {
+      // Repeated suggestions at the same gap may name another pending
+      // insertion on the right. Its left neighbor still belongs to main.
+      const right = payload.right && loaded.index.locate(payload.right);
+      const left = !right && payload.left && loaded.index.locate(payload.left);
+      offset = right ? right.offset : left ? left.offset + (left.deleted ? 0 : 1) : 0;
+    }
     else if (payload.kind === "text-delete") { const first = payload.spans[0]; offset = first ? loaded.index.locate(first.start)?.offset : undefined; }
     else if ("nodeId" in payload) { const node = loaded.view.nodes.get(payload.nodeId); if (node) return { chunkId: hunk.chunkId, nodeId: node.nodeId, offset: 0 }; }
     if (offset === undefined) return undefined;

@@ -210,3 +210,56 @@ it("reuses an unchanged suffix during review with an inline picture and rejects 
     expect(result).toEqual({accepted:true,retained:[true,true,true,true],coalesced:true,reused:true,remeasured:true});
   } finally {await harness.close();}
 },20000);
+
+it("invalidates an unmounted overlay without repainting the viewport and shows it on jump", async () => {
+  const harness = await createWordV3EditorBrowser();
+  try {
+    const result = await harness.page.evaluate(async data => {
+      const w = window as any, relay = new w.wordV3.InMemorySyncRelay();
+      const connect = async (actorId: string) => {
+        const session = w.wordV3.createWordKernelSession({ actorId, store: await w.wordV3Store(data), clientOptions: { inlineFallback: true },
+          transport: relay.createTransport(), ...(actorId === "agent" ? { actorKind: "agent", agentRunId: "offscreen", collaborationMode: "suggestion_overlay" } : {}) });
+        await session.open();
+        return session;
+      };
+      const session = await connect("human"), agent = await connect("agent");
+      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),
+        { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
+      const { canvas } = editor, last = "s0.c3";
+      try {
+        await editor.ready; await canvas.measureAll();
+        await canvas.jumpToNode("p0"); await editor.idle();
+        const comment = await session.addAnnotation(await session.createTextAnchor("p0", 0, 2), "before");
+        await editor.idle();
+        const marker = () => editor.annotations.element.querySelector('[data-word-v3-annotation="' + comment + '"]');
+        const old = marker();
+        await session.insertText("p0", 3, "new"); await editor.idle();
+        await session.resolveAnnotation(comment, true); await editor.idle();
+        const retained = old && marker() === old && old.textContent === "✓";
+        await canvas.measurePool.request(last, "background"); await canvas.syncViewport(); await editor.idle();
+        await new Promise(requestAnimationFrame);
+        const unmounted = !canvas.stage.querySelector('[data-word-chunk-id="' + last + '"]');
+        let structures = 0, fields = 0, states = 0;
+        const paint = editor.paintStructure.bind(editor), refresh = canvas.refreshFieldsForPages.bind(canvas);
+        editor.paintStructure = (...args: any[]) => { structures++; return paint(...args); };
+        canvas.refreshFieldsForPages = (...args: any[]) => { fields++; return refresh(...args); };
+        const off = editor.subscribe(() => states++);
+        states = 0;
+        await agent.insertText("p79", 0, "remote");
+        await agent.insertText("p79", 0, "repeat");
+        await session.idle();
+        await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame);
+        off();
+        const counts = { structures, fields, states };
+        const invalidated = !canvas.measurePool.get(last);
+        await canvas.jumpToNode("p79", last); await editor.idle();
+        const visible = [...canvas.stage.querySelectorAll("[data-word-v3-hunk]")].map(el => el.firstChild.textContent).sort();
+        await agent.insertText("p79", 0, "again"); await editor.idle();
+        const updated = canvas.stage.querySelectorAll("[data-word-v3-hunk]").length;
+        return { retained, unmounted, counts, invalidated, visible, updated };
+      } finally { await agent.dispose(); await editor.dispose(); await session.dispose(); }
+    }, await wordStoreData(await syntheticWordV3EditorStore(80)));
+    expect(result).toEqual({ retained: true, unmounted: true, counts: { structures: 0, fields: 0, states: 0 },
+      invalidated: true, visible: ["remote", "repeat"], updated: 3 });
+  } finally { await harness.close(); }
+}, 20000);

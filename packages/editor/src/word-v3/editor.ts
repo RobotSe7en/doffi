@@ -58,6 +58,7 @@ export class WordV3Editor {
   private readonly observer: MutationObserver;
   private readonly unsubs: (() => void)[] = [];
   private readonly dirty = new Set<string>();
+  private overlayOnly = false;
   private operationQueue: Promise<unknown> = Promise.resolve();
   private refreshQueue: Promise<void> = Promise.resolve();
   private scheduled: number | undefined;
@@ -96,7 +97,16 @@ export class WordV3Editor {
     this.input = new WordV3Input(this);
     this.livePreview = new WordV3LivePreview(this);
     this.tableResize = new WordV3TableResize(this.canvas, this.session, this.pins, async ids => { ids.forEach(id => this.dirty.add(id)); await this.refresh(); }, error => this.error(error));
-    this.unsubs.push(this.session.subscribe(ids => { ids.forEach(id => this.dirty.add(id)); this.canvas.stage.contentEditable = this.editable ? "true" : "false"; this.canvas.stage.setAttribute("aria-readonly", String(!this.editable)); this.schedule(true); }));
+    const changed = (ids: readonly string[], overlayOnly = false): void => {
+      this.overlayOnly = overlayOnly && (!this.dirty.size || this.overlayOnly);
+      ids.forEach(id => this.dirty.add(id));
+      if (!overlayOnly) {
+        this.canvas.stage.contentEditable = this.editable ? "true" : "false";
+        this.canvas.stage.setAttribute("aria-readonly", String(!this.editable));
+      }
+      this.schedule(!overlayOnly);
+    };
+    this.unsubs.push(this.session.subscribe(changed, ids => changed(ids, true)));
     if (this.session.options.transport) this.unsubs.push(this.session.options.transport.onPresence(() => this.schedule(true)));
     this.observer = new host.ownerDocument.defaultView!.MutationObserver(records => {
       if (records.some(record => { const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement; return !target?.closest("[data-word-v3-selection],[data-word-v3-collaboration],[data-word-v3-resize]"); })) this.schedule(true);
@@ -339,13 +349,15 @@ export class WordV3Editor {
         this.canvas.element.ownerDocument.defaultView!.cancelAnimationFrame(this.scheduled);
         this.scheduled = undefined;
       }
-      const ids = [...this.dirty]; this.dirty.clear();
+      const ids = [...this.dirty], overlayOnly = this.overlayOnly;
+      this.dirty.clear(); this.overlayOnly = false;
       let decorated = false;
       if (ids.length) {
         const resume = this.input.suspendSelection();
         try {
           const previousContents = new Map([...this.canvas.stage.querySelectorAll<HTMLElement>(".word-v3-page")].map(page => [page, page.firstElementChild]));
-          const projectedIds = await this.canvas.invalidateChunks(ids);
+          const projectedIds = await this.canvas.invalidateChunks(ids, overlayOnly && !this.structureDirty);
+          if (!projectedIds.length && !this.structureDirty) return;
           this.mapReviewSelection();
           const focus = this.selection.range?.focus;
           const moved = !this.input.composing && this.pins.refreshFocus(focus);
