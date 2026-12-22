@@ -17,7 +17,7 @@ async function source() {
 it("MAC-WORD-VIEW keeps an active native IME buffer during a draft viewport resize and commits it before rebuilding", async () => {
   const result = await browser.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "view-ime", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
+    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "edit", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) });
     try {
       await e.ready; await e.setLayoutMode("draft"); await e.canvas.measureAll(); await e.idle();
       const chunkId = e.canvas.layout.chunkIds[0], paragraph = s.getChunk(chunkId).blocks.find((node: any) => node.textRange), before = paragraph.text, initialWidth = e.canvas.layout.view.draftWidthPx;
@@ -111,7 +111,7 @@ it("MAC-WORD-VIEW retries a superseded internal paint while public cancellation 
 it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-flight source refresh without cancelling the edit", async () => {
   const result = await browser.page.evaluate(async data => {
     const w = window as unknown as Record<string,any>, s=w.wordV3.createWordKernelSession({actorId:"mode-queue",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
       const id=e.canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),pool=e.canvas.measurePool,request=pool.request;
@@ -129,7 +129,7 @@ it("MAC-WORD-VIEW queues editor mode and formatting-mark changes behind an in-fl
 it("MAC-WORD-VIEW preserves an IME buffer that starts while a layout rebuild is waiting for an older paint", async () => {
   const result=await browser.page.evaluate(async data=>{
     const w=window as unknown as Record<string,any>,s=w.wordV3.createWordKernelSession({actorId:"ime-during-paint",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await s.open();
-    const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
+    const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{fonts:w.wordV3Fonts,background:false},onError:(error:Error)=>errors.push(error.message)});
     try{
       await e.ready;await e.setLayoutMode("draft");await e.canvas.measureAll();await e.idle();
       const canvas=e.canvas,id=canvas.layout.chunkIds[0],paragraph=s.getChunk(id).blocks.find((node:any)=>node.textRange),painter=canvas.painter,paint=painter.page;
@@ -248,7 +248,7 @@ it.each(["readonly", "edit"])("measures repeating stories with run typography an
     const w = window as unknown as Record<string, any>;
     const s = w.wordV3.createWordKernelSession({ actorId: "reader", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
       return Array.from(e.canvas.stage.querySelectorAll(".word-v3-page") as NodeListOf<HTMLElement>, page => {
@@ -273,7 +273,7 @@ it.each(["readonly","edit"])("aligns only hanging CJK sentence endings to the me
   const result = await browser.page.evaluate(async ({data,mode})=>{
     const w=window as any,s=w.wordV3.createWordKernelSession({actorId:"reader",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
     await s.open();
-    const e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordV3Fonts,background:false}});
+    const e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode,canvas:{fonts:w.wordV3Fonts,background:false}});
     try {
       await e.ready;await e.canvas.measureAll();await e.idle();
       return Array.from(e.canvas.stage.querySelectorAll(".word-v3-body p") as NodeListOf<HTMLElement>,p=>{
@@ -316,7 +316,7 @@ it.each(["readonly", "edit"])("uses authored directory metrics, adjacent list st
   const result = await browser.page.evaluate(async ({ data, mode }) => {
     const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "metrics", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
     await s.open();
-    const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false, macPointScale: true } });
+    const e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode, canvas: { fonts: w.wordV3Fonts, background: false, macPointScale: true } });
     try {
       await e.ready; await e.canvas.measureAll(); await e.idle();
       const root = e.canvas.stage as HTMLElement;

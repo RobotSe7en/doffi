@@ -1,11 +1,11 @@
 import { wordMarkCssEntries } from "@doffi/core";
 import type { WordFormat } from "@doffi/core";
-import type { WordV3Editor } from "./editor.js";
+import type { WordEditorController } from "./editor.js";
 /** Only inline declarations change; child-list observers and Kernel never see a draft. */
 export class WordV3LivePreview {
     private readonly originals = new Map<HTMLElement, string | null>();
     private readonly controller: AbortController;
-    constructor(private readonly editor: WordV3Editor) { const view = editor.canvas.element.ownerDocument.defaultView!; this.controller = new view.AbortController(); const signal = this.controller.signal; editor.canvas.element.addEventListener("scroll", () => this.clear(), { signal, passive: true }); view.addEventListener("blur", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("compositionstart", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("keydown", e => { if (e.key === "Escape")
+    constructor(private readonly editor: WordEditorController) { const view = editor.canvas.element.ownerDocument.defaultView!; this.controller = new view.AbortController(); const signal = this.controller.signal; editor.canvas.element.addEventListener("scroll", () => this.clear(), { signal, passive: true }); view.addEventListener("blur", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("compositionstart", () => this.clear(), { signal }); editor.canvas.stage.addEventListener("keydown", e => { if (e.key === "Escape")
         this.clear(); }, { signal }); editor.canvas.stage.addEventListener("focusout", () => this.clear(), { signal }); }
     private set(element: HTMLElement, properties: Readonly<Record<string, string>>): void { if (!this.originals.has(element))
         this.originals.set(element, element.getAttribute("style")); for (const [key, value] of Object.entries(properties))

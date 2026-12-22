@@ -1,5 +1,6 @@
-import { readSlideTransition, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, captureContentModel } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import { readSlideTransition, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
+import { captureContentModel } from "@doffi/core/internal";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import { writeOpcZip } from "./document-zip.js";
 import { attributes, declaration, empty, escapeXml } from "./export/xml.js";
 import { validateXml } from "./ooxml/xml.js";

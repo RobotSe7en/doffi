@@ -1,9 +1,9 @@
 import { DocumentError } from "../errors.js";
 import type { OpEnvelope, KernelValue } from "../kernel/types.js";
 import { checkWorkbookCell } from "./types.js";
-import type { WorkbookV3Cell, WorkbookCellValue, WorkbookCellSource } from "./types.js";
+import type { WorkbookCell, WorkbookCellValue, WorkbookCellSource } from "./types.js";
 type Tuple = readonly [offset: number, value: WorkbookCellValue, styleId: number, formula: string | null, error: boolean, source?: WorkbookCellSource];
-export interface WorkbookV3CellOperationValue { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookV3Cell; readonly source?: WorkbookCellSource }
+export interface WorkbookV3CellOperationValue { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookCell; readonly source?: WorkbookCellSource }
 function checkSource(op: OpEnvelope, source: WorkbookCellSource): void {
   if (op.branchId !== "main" || op.actorKind === "agent" || source !== null &&
     (!Array.isArray(source) || source.length !== 3 || !Number.isSafeInteger(source[0]) || source[0] < 0 ||
@@ -28,7 +28,7 @@ export function unpackWorkbookCellOperation(op: OpEnvelope): readonly WorkbookV3
   return value.cells.map(tuple => {
     if (!Array.isArray(tuple) || tuple.length !== 5 && tuple.length !== 6 || !Number.isSafeInteger(tuple[0]) || tuple[0] < 0 || tuple[0] >= 8192 || seen.has(tuple[0]) || typeof tuple[4] !== "boolean" || tuple[3] !== null && typeof tuple[3] !== "string") throw new DocumentError("InvalidOperation", "Invalid packed workbook coordinate.");
     if (tuple.length === 6) checkSource(op, tuple[5]);
-    seen.add(tuple[0]); const cell: WorkbookV3Cell = { value: tuple[1], styleId: tuple[2], ...(tuple[3] === null ? {} : { formula: tuple[3] }), ...(tuple[4] ? { error: true } : {}) }; checkWorkbookCell(cell);
+    seen.add(tuple[0]); const cell: WorkbookCell = { value: tuple[1], styleId: tuple[2], ...(tuple[3] === null ? {} : { formula: tuple[3] }), ...(tuple[4] ? { error: true } : {}) }; checkWorkbookCell(cell);
     return { sheetId: value.sheetId, row: Number(match[2]) * 256 + tuple[0] % 256, column: Number(match[3]) * 32 + Math.floor(tuple[0] / 256), cell, ...(tuple.length === 6 ? { source: tuple[5] } : {}) };
   });
 }

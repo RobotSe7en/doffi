@@ -1,9 +1,6 @@
 import { strFromU8, strToU8 } from "fflate";
-import {
-  createAssetDescriptor,
-  openDocument,
-  WordNativeFragmentCollectionSchema,
-} from "@doffi/core";
+import { createAssetDescriptor, WordNativeFragmentCollectionSchema } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { WordContentSemantics, WordNativeContent, DocumentPackage } from "@doffi/core";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { body, mutateDocx, styles } from "./regression-fixtures.js";

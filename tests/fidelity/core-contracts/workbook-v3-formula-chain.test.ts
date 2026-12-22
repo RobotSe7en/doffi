@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import * as scalar from "../../../packages/core/src/workbook/scalar.js";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
-    tileOffset, WorkbookFormulaBridge, type WorkbookV3SharedData, writeTileCell,
+    tileOffset, WorkbookFormulaBridge, type WorkbookSharedData, writeTileCell,
 } from "../../../packages/core/src/workbook-v3/index.js";
 import { RangeTask } from "../../../packages/core/src/workbook-v3/range-task.js";
 import type { KernelValue } from "../../../packages/core/src/kernel/types.js";
@@ -14,7 +14,7 @@ const task = () => new RangeTask([], undefined, () => {});
 type Formula = ReturnType<typeof at> & { expression: string };
 const chain = Array.from({ length: 299 }, (_, row) => ({ ...at(row + 1), expression: "=A" + (row + 1) + "+1" }));
 function source(formulaIndex: Formula[], rowCount = 300) {
-    const data: WorkbookV3SharedData = {
+    const data: WorkbookSharedData = {
         sheets: ["s", "other"].map(sheetId => ({ sheetId, name: sheetId === "s" ? "Source" : "Other",
             rowCount, columnCount: 2, tileIds: [] })),
         formulaIndex, strings: [""], styles: [null], dateSystem: "1900",
@@ -113,7 +113,7 @@ it("preserves typed errors on a cache hit and ignores volatile results including
     } finally { bridge.dispose(); }
 });
 
-async function open(engine: ColumnarWorkbookStore, calculatedResults: WorkbookV3SharedData["calculatedResults"] = []) {
+async function open(engine: ColumnarWorkbookStore, calculatedResults: WorkbookSharedData["calculatedResults"] = []) {
     const ids = [...engine.tiles.keys()];
     const store = new InMemoryWorkbookChunkStore({
         formatVersion: 2, documentId: "chain", kind: "workbook", outline: [], assetIndex: {}, versionVector: {},

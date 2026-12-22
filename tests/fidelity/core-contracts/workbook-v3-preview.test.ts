@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookKernelSession, WorkbookV3SharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
 import { DEFAULT_CHART_READ_LIMITS } from "../../../packages/core/src/workbook/chart-source.js";
 import type { WorkbookChartReadResponse } from "../../../packages/core/src/workbook/chart-source.js";
 import { WorkbookSheetSchema } from "../../../packages/core/src/contracts/workbook.js";
@@ -10,12 +10,12 @@ import { Worker } from "node:worker_threads";
 import type { KernelMessageEndpoint } from "../../../packages/core/src/worker/protocol.js";
 
 async function fixture(literal = false, sourceSheets = true, options: {
-  formulaIndex?: WorkbookV3SharedData["formulaIndex"];
-  metadata?: WorkbookV3SharedData["sheets"][number]["metadata"];
+  formulaIndex?: WorkbookSharedData["formulaIndex"];
+  metadata?: WorkbookSharedData["sheets"][number]["metadata"];
   populate?: (engine: ColumnarWorkbookStore) => void;
   native?: Partial<WorkbookMetadata> & { annotations?: Annotation[] };
 } = {}) {
-  const shared: WorkbookV3SharedData = {
+  const shared: WorkbookSharedData = {
     sheets: [{ sheetId: "s1", name: "Data", rowCount: 1000, columnCount: 12, tileIds: ["s1.t0.0", "s1.t1.0", "s1.t2.0"], ...(options.metadata ? { metadata: options.metadata } : {}) }, { sheetId: "s2", name: "View", rowCount: 10, columnCount: 10, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900",
     formulaIndex: options.formulaIndex ?? [{ sheetId: "s1", row: 300, column: 1, expression: "=A301*2" }],
     ...(sourceSheets ? { sourceSheets: [{ sheetId: "s1", name: "Data" }, { sheetId: "s2", name: "View" }] } : {}),
@@ -23,7 +23,7 @@ async function fixture(literal = false, sourceSheets = true, options: {
       objects: [{ nodeId: "chart-node", sheetId: "s2", kind: "chart", chartId: "chart", locked: true, printable: true, anchor: { kind: "absolute", xPt: 0, yPt: 0, widthPt: 300, heightPt: 180 } }],
       charts: [{ chartId: "chart", nodeId: "chart-node", kind: "column", legend: "none", showLabels: true, categories: { kind: "literal", valueType: "text", count: 1, points: [{ index: 0, value: "当前数据" }] }, series: [{ seriesId: "series", values: literal ? { kind: "literal", valueType: "number", count: 3, points: [{ index: 0, value: -3 }, { index: 2, value: 4 }] } : { expression: "=Data!$B$301", valueType: "number", cache: { state: "imported", count: 1, points: [{ index: 0, value: 99999 }] } } }] }],
       ...options.native,
-    } as unknown as NonNullable<WorkbookV3SharedData["nativeMetadata"]>,
+    } as unknown as NonNullable<WorkbookSharedData["nativeMetadata"]>,
   };
   const engine = new ColumnarWorkbookStore(shared); engine.setCell("s1", 0, 0, { value: "first" }); engine.setCell("s1", 300, 0, { value: 5 }); engine.setCell("s1", 300, 1, { value: 99999, formula: "=A301*2" }); engine.setCell("s1", 600, 2, { value: "unrelated cold data" });
   for (const at of shared.formulaIndex ?? []) engine.setCell(at.sheetId, at.row, at.column, { value: 99999, formula: at.expression });

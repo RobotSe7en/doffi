@@ -1,5 +1,5 @@
 import { DocumentError } from "../errors.js";
-import type { ColumnarTile, WorkbookV3Cell, WorkbookCellValue } from "./types.js";
+import type { ColumnarTile, WorkbookCell, WorkbookCellValue } from "./types.js";
 import type { RangeTask } from "./range-task.js";
 import { createWorkbookScalarKernel, type ScalarResolved } from "../workbook/scalar.js";
 import { createFormulaTemplatePool, parseFormula, type FormulaExpression } from "../workbook/formula.js";
@@ -9,11 +9,11 @@ import { workbookReferences } from "../workbook/reference.js";
 import { createWorkbookNumberFormatter } from "../workbook/number-formatter.js";
 import type { WorkbookReferenceArea, WorkbookReferenceLocation } from "../workbook/reference.js";
 import type { WorkbookDependencyEntry } from "../workbook/dependency-index.js";
-import type { WorkbookModel, WorkbookSnapshot, WorkbookCell } from "../runtime.js";
+import type { LegacyWorkbookModel, LegacyWorkbookSnapshot, LegacyWorkbookCell } from "../runtime.js";
 import type { WorkbookMetadata, WorkbookSheet, WorkbookValue } from "../contracts/workbook.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { CellValueType, workbookTileId } from "./types.js";
-import type { WorkbookV3SharedData } from "./types.js";
+import type { WorkbookSharedData } from "./types.js";
 import { readTileCell, tileOffset } from "./tile.js";
 export interface RangeFormulaUpdate {
     readonly at: WorkbookReferenceLocation;
@@ -38,7 +38,7 @@ interface Projection {
 class PendingFormula {
     constructor(readonly at: WorkbookReferenceLocation, readonly expression: string) {}
 }
-function scalarValue({ value, error }: WorkbookV3Cell): WorkbookValue {
+function scalarValue({ value, error }: WorkbookCell): WorkbookValue {
     if (value === null) return { type: "blank" };
     if (error) return { type: "error", value: value as Extract<WorkbookValue, { type: "error" }>["value"] };
     if (typeof value === "number") return { type: "number", value };
@@ -64,25 +64,25 @@ export class WorkbookFormulaBridge {
     private locations = new WorkbookDependencyIndex([], () => { });
     private readonly visibilityDependent = new Set<string>();
     private dirtyFilterDependencies = false;
-    readonly model: WorkbookModel;
+    readonly model: LegacyWorkbookModel;
     private metadata!: WorkbookMetadata;
     constructor(readonly store: ColumnarWorkbookStore, hostLocale?: string, names = store.shared.definedNames, sheets = store.shared.sheets) {
         const metadata: WorkbookMetadata = { dateSystem: store.shared.dateSystem, calculationMode: "auto", activeSheetId: store.shared.sheets[0]?.sheetId ?? "sheet-1", numberFormats: (store.shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"], ...(names ? { names: names as WorkbookMetadata["names"] } : {}), sheets: sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> })) };
         this.metadata = metadata;
-        let cachedSnapshot: WorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1, cachedEvictions = -1;
+        let cachedSnapshot: LegacyWorkbookSnapshot | undefined, cachedRevision = -1, cachedTiles = -1, cachedEvictions = -1;
         // Scalar source metadata changes with the revision, but loaded Tile identities
         // do not. Keep their descriptors instead of rebuilding this object graph on
         // every cell edit or visibility change.
-        let chunks: WorkbookSnapshot["manifest"]["chunks"] = [];
-        const descriptorById = new Map<string, WorkbookSnapshot["manifest"]["chunks"][number]>();
+        let chunks: LegacyWorkbookSnapshot["manifest"]["chunks"] = [];
+        const descriptorById = new Map<string, LegacyWorkbookSnapshot["manifest"]["chunks"][number]>();
         const sourceDigest = "0".repeat(64);
-        const snapshot = (): WorkbookSnapshot => {
+        const snapshot = (): LegacyWorkbookSnapshot => {
             if (cachedSnapshot && cachedRevision === store.revision && cachedTiles === store.tiles.size && cachedEvictions === store.evictionVersion)
                 return cachedSnapshot;
             cachedRevision = store.revision;
             if (cachedTiles !== store.tiles.size || cachedEvictions !== store.evictionVersion) {
                 cachedEvictions = store.evictionVersion;
-                const next: WorkbookSnapshot["manifest"]["chunks"][number][] = [];
+                const next: LegacyWorkbookSnapshot["manifest"]["chunks"][number][] = [];
                 for (const [id, tile] of store.tiles) {
                     let descriptor = descriptorById.get(id);
                     if (!descriptor) {
@@ -97,10 +97,10 @@ export class WorkbookFormulaBridge {
             }
             return cachedSnapshot = ({ manifest: { format: "doffi", formatVersion: 1, documentId: "columnar-formula", kind: "workbook", revision: store.revision, chunks, styles: [], metadata: "metadata.json", annotations: "annotations.json", assets: [] }, styles: [], annotations: [], metadata: { ...(store.shared.locale ? { locale: store.shared.locale } : {}), workbook: metadata } });
         };
-        const getCell = (sheetId: string, row: number, column: number): WorkbookCell | undefined =>
+        const getCell = (sheetId: string, row: number, column: number): LegacyWorkbookCell | undefined =>
             this.scalarCell(sheetId, row, column, store.getCell(sheetId, row, column));
         this.model = { kind: "workbook", snapshot, getNode: () => undefined, getAsset: () => undefined, getCell, readWindow: query => {
-                const result: WorkbookCell[] = [];
+                const result: LegacyWorkbookCell[] = [];
                 for (let row = query.row; row < query.row + query.rows; row++)
                     for (let column = query.column; column < query.column + query.columns; column++) {
                         const cell = getCell(query.sheetId, row, column);
@@ -116,11 +116,11 @@ export class WorkbookFormulaBridge {
     }
     /** Evaluate an input in isolation, including custom validation formulas
      * referring to the proposed value. The live columnar cell is never mutated. */
-    withCandidate(sheetId:string,row:number,column:number,input:WorkbookV3Cell):WorkbookModel {
+    withCandidate(sheetId:string,row:number,column:number,input:WorkbookCell):LegacyWorkbookModel {
         const value=this.scalarCell(sheetId,row,column,input), base=this.model;
         // Checking a single candidate must not trigger the color-scale or
         // icon statistics for the entire column under the active cell.
-        const snapshot=():WorkbookSnapshot=>{
+        const snapshot=():LegacyWorkbookSnapshot=>{
             const source=base.snapshot(), book=source.metadata.workbook;
             const sheets=book.sheets.map(sheet=>sheet.sheetId===sheetId ? {...sheet,conditionalRules:[]} : sheet);
             return {...source,metadata:{...source.metadata,workbook:{...book,sheets}}};
@@ -134,7 +134,7 @@ export class WorkbookFormulaBridge {
                 return result;
             }};
     }
-    private scalarCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): WorkbookCell | undefined {
+    private scalarCell(sheetId: string, row: number, column: number, cell: WorkbookCell): LegacyWorkbookCell | undefined {
             if (cell.value === null && cell.formula === undefined)
                 return undefined;
             const value = scalarValue(cell);
@@ -205,7 +205,7 @@ export class WorkbookFormulaBridge {
             return tile ? this.scalarCell(sheetId, row, column, readTileCell(tile, tileOffset(row, column), this.store.strings))
                 : this.model.getCell(sheetId, row, column);
         };
-        const model: WorkbookModel = {
+        const model: LegacyWorkbookModel = {
             ...this.model, snapshot: () => ({ ...snapshot, manifest: { ...snapshot.manifest, chunks } }), getCell,
             readWindow: query => {
                 const cells = [];
@@ -268,7 +268,7 @@ export class WorkbookFormulaBridge {
     /** A static back edge may be short-circuited (e.g. IF). Only a repeated
      * actual read is circular. Suspend and resume the caller iteratively on
      * such an unresolved edge, preserving the scalar kernel's depth budget. */
-    private *evaluate(model: WorkbookModel, order: Iterable<Formula>, calculated: Map<string, ScalarResolved>): Generator<Formula> {
+    private *evaluate(model: LegacyWorkbookModel, order: Iterable<Formula>, calculated: Map<string, ScalarResolved>): Generator<Formula> {
         const active = new Set<string>(), stack: Formula[] = [];
         const evaluator = createWorkbookScalarKernel(model, {}, {}, { cachedCell: (at, cell) => {
             const id = key(at), value = calculated.get(id);
@@ -301,7 +301,7 @@ export class WorkbookFormulaBridge {
             }
         } finally { evaluator.dispose(); }
     }
-    private async prepareBatch(model: WorkbookModel, targets: Map<string, WorkbookReferenceLocation>, task: RangeTask,
+    private async prepareBatch(model: LegacyWorkbookModel, targets: Map<string, WorkbookReferenceLocation>, task: RangeTask,
         calculated: Map<string, ScalarResolved>, projection?: Projection): Promise<PreparedUpdate[]> {
         const order = this.ordered(targets.keys(), calculated, projection);
         let count = 0;
@@ -399,7 +399,7 @@ export class WorkbookFormulaBridge {
             }
         }
     }
-    updateNumberFormats(numberFormats: WorkbookV3SharedData["numberFormats"]): void {
+    updateNumberFormats(numberFormats: WorkbookSharedData["numberFormats"]): void {
         this.metadata.numberFormats = (numberFormats ?? []) as WorkbookMetadata["numberFormats"];
     }
     registerTile(sheetId: string, tileId: string): void {
@@ -515,7 +515,7 @@ export class WorkbookFormulaBridge {
         sheetId: string;
         row: number;
         column: number;
-        cell: import("./types.js").WorkbookV3Cell;
+        cell: import("./types.js").WorkbookCell;
     }[]): WorkbookReferenceArea[] {
         const areas = this.requiredAreas(cells.map(value => ({ sheetId: value.sheetId, row: value.row, column: value.column })));
         // requiredAreas already covers all current downstream targets and

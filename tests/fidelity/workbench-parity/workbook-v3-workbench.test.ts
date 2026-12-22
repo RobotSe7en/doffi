@@ -8,7 +8,7 @@ describe("Workbook v3 workbench public interaction API", () => {
       const result = await harness.page.evaluate<Record<string, any>>(String.raw`(async () => {
         await window.openWorkbook(); const s = window.workbookSession; await window.__workbookUIEditor.dispose();
         let calls = 0, events = 0; const original = s.getCell.bind(s), facade = new Proxy(s, { get(target, key) { return key === 'getCell' ? (...args) => { calls++; return original(...args); } : Reflect.get(target,key); } });
-        const e = new window.workbookV3.WorkbookV3Editor(document.getElementById('host'), facade, { chrome: { footer: false, review: false } }); await e.ready; await e.surface.settled();
+        const e = new window.workbookV3.WorkbookEditorController(document.getElementById('host'), facade, { chrome: { footer: false, review: false } }); await e.ready; await e.surface.settled();
         const off = e.subscribe(() => events++);
         e.select({from:{row:10,column:0},to:{row:11,column:1}}); await e.clipboardReady();
         const state = e.getState(), selectionCalls = calls;
@@ -36,7 +36,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         await s.setCells([{sheetId:'s1',row:0,column:0,cell:{value:null,formula:'=SUM(A2:A3)',styleId:0}},{sheetId:'s1',row:0,column:1,cell:{value:'#N/A',error:true,styleId:0}}]);
         const original=s.getCell.bind(s); let pending=0, peak=0, calls=0;
         const facade=new Proxy(s,{get(target,key){return key==='getCell'?async(...args)=>{pending++;calls++;peak=Math.max(peak,pending);try{return await original(...args);}finally{pending--;}}:Reflect.get(target,key);}});
-        const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade);await e.ready;
+        const e=new window.workbookV3.WorkbookEditorController(document.getElementById('host'),facade);await e.ready;
         e.select({from:{row:0,column:0},to:{row:3,column:7}}); await e.clipboardReady();
         await e.applyStyleToSelection(2); const styled=await original('s1',0,0), error=await original('s1',0,1); await s.undo(); const undone=await original('s1',0,0); await s.redo();
         let invalid=false, over=false;try{await e.applyStyleToSelection(99);}catch{invalid=true;}
@@ -57,7 +57,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         await s.setCell('s1',0,3,{value:null,formula:'=A1+$B$2',styleId:2});
         const original=s.getCell.bind(s);let calls=0,pending=0,peak=0;
         const facade=new Proxy(s,{get(target,key){return key==='getCell'?async(...args)=>{calls++;pending++;peak=Math.max(peak,pending);try{return await original(...args);}finally{pending--;}}:Reflect.get(target,key);}});
-        const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade);await e.ready;
+        const e=new window.workbookV3.WorkbookEditorController(document.getElementById('host'),facade);await e.ready;
         e.select({from:{row:0,column:3},to:{row:0,column:3}});await e.clipboardReady();const before=calls;
         const text=await e.copySelection();e.select({from:{row:0,column:4},to:{row:0,column:4}});await e.paste(text);const pasted=await original('s1',0,4);await s.undo();const undone=await original('s1',0,4);await s.redo();
         e.select({from:{row:0,column:3},to:{row:0,column:3}});const cut=await e.cutSelection();e.select({from:{row:1,column:3},to:{row:1,column:3}});await e.paste(cut);const moved=await original('s1',1,3),old=await original('s1',0,3);
@@ -77,7 +77,7 @@ describe("Workbook v3 workbench public interaction API", () => {
         await s.setCell('s1',0,3,{value:null,formula:'=A1+$B$2',styleId:2});
         const original=s.getCell.bind(s);let pending=0,peak=0,calls=0;
         const facade=new Proxy(s,{get(target,key){return key==='getCell'?async(...args)=>{calls++;pending++;peak=Math.max(peak,pending);try{return await original(...args);}finally{pending--;}}:Reflect.get(target,key);}});
-        const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade);await e.ready;
+        const e=new window.workbookV3.WorkbookEditorController(document.getElementById('host'),facade);await e.ready;
         e.select({from:{row:0,column:0},to:{row:3,column:7}});const tsv=await e.clipboardReady(),before=calls,data=new DataTransfer();
         e.surface.element.dispatchEvent(new ClipboardEvent('copy',{bubbles:true,cancelable:true,clipboardData:data}));
         e.select({from:{row:10,column:0},to:{row:10,column:0}});e.surface.element.dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));await e.settled();
@@ -147,7 +147,7 @@ it("awaits an in-flight native commit once and preserves a later host selection"
       await window.openWorkbook(); const s=window.workbookSession; await window.__workbookUIEditor.dispose();
       let release,started; const gate=new Promise(resolve=>release=resolve), entered=new Promise(resolve=>started=resolve), original=s.setCell.bind(s);
       const facade=new Proxy(s,{get(target,key){return key==='setCell'?async(...args)=>{started();await gate;return original(...args);}:Reflect.get(target,key);}});
-      const e=new window.workbookV3.WorkbookV3Editor(document.getElementById('host'),facade,{chrome:{footer:false,review:false}}); await e.ready;
+      const e=new window.workbookV3.WorkbookEditorController(document.getElementById('host'),facade,{chrome:{footer:false,review:false}}); await e.ready;
       e.select({from:{row:0,column:0},to:{row:0,column:0}}); await e.beginEdit(0,0,'7');
       const floating=e.floatingEditor,first=floating.commit('enter'),second=floating.commit();let finished=false;const waiting=e.settled().then(()=>finished=true);
       await entered;const before=finished;e.select({from:{row:0,column:7},to:{row:0,column:7}});release();await first;await second;await waiting;

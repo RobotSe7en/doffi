@@ -1,11 +1,11 @@
-import type { WorkbookCell, WorkbookModel } from "../runtime.js";
+import type { LegacyWorkbookCell, LegacyWorkbookModel } from "../runtime.js";
 import { DocumentError } from "../errors.js";
 import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell } from "./chunk-index.js";
 import { captureWorkbookModel, workbookSource } from "./source.js";
 
 /** Read actual cells in worksheet order. Only one row of cells and one band
  * of compact source offsets are visited at a time. Empty grid space is free. */
-export function* iterateWorkbookRows(model: WorkbookModel, sheetId: string): Generator<readonly WorkbookCell[]> {
+export function* iterateWorkbookRows(model: LegacyWorkbookModel, sheetId: string): Generator<readonly LegacyWorkbookCell[]> {
   model = captureWorkbookModel(model);
   const source = workbookSource(model), snapshot = model.snapshot();
   if (!source || !snapshot.metadata.workbook.sheets.some(sheet => sheet.sheetId === sheetId))
@@ -21,7 +21,7 @@ export function* iterateWorkbookRows(model: WorkbookModel, sheetId: string): Gen
       next: 0,
     }));
     for (let row = band; row < band + CHUNK_ROWS; row++) {
-      const cells: WorkbookCell[] = [];
+      const cells: LegacyWorkbookCell[] = [];
       for (const column of columns) {
         while (column.cells[column.next]?.row === row) {
           const { column: coordinate, html } = column.cells[column.next++]!;

@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookCoordinate, WorkbookSnapshot, WorkbookWindow } from "@doffi/core";
+import type { WorkbookCoordinate } from "@doffi/core";
+import type { LegacyWorkbookSnapshot, LegacyWorkbookWindow } from "@doffi/core/internal";
 import type { WorkbookViewportLayout } from "./viewport.js";
 
 export interface WorkbookRowSources {
@@ -11,7 +12,7 @@ export interface WorkbookRowSources {
  * whose anchor is outside a viewport and to measure automatic row heights.
  * Empty worksheet space has no chunks and is never expanded. Query slots and
  * retained actual cells have independent caps. */
-export function workbookRowSourceCoordinates(snapshot: WorkbookSnapshot, sheetId: string, layout: WorkbookViewportLayout,
+export function workbookRowSourceCoordinates(snapshot: LegacyWorkbookSnapshot, sheetId: string, layout: WorkbookViewportLayout,
   appearance: readonly Readonly<WorkbookCoordinate>[], maxReadCells: number, maxRequiredCells: number): WorkbookRowSources {
   if (![maxReadCells, maxRequiredCells].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Row source discovery needs positive source budgets.");
   const rows = [...new Set(layout.panes.flatMap(pane => pane.rows.map(row => row.index)))].sort((a, b) => a - b);
@@ -44,9 +45,9 @@ export function workbookRowSourceCoordinates(snapshot: WorkbookSnapshot, sheetId
 /** Preserve endpoint caps even when a sparse row query spans more coordinates
  * than one authorized transport request may admit. Input windows are disjoint;
  * each resulting slot is queried exactly once. */
-export function workbookWindowBatches(windows: readonly WorkbookWindow[], maxCells: number): readonly (readonly WorkbookWindow[])[] {
+export function workbookWindowBatches(windows: readonly LegacyWorkbookWindow[], maxCells: number): readonly (readonly LegacyWorkbookWindow[])[] {
   if (!Number.isSafeInteger(maxCells) || maxCells < 1) throw new DocumentError("InvalidOperation", "Window batching needs a positive coordinate budget.");
-  const result: WorkbookWindow[][] = []; let current: WorkbookWindow[] = [], count = 0;
+  const result: LegacyWorkbookWindow[][] = []; let current: LegacyWorkbookWindow[] = [], count = 0;
   for (const window of windows) {
     const columns = Math.min(window.columns, maxCells), rows = Math.max(1, Math.floor(maxCells / columns));
     for (let row = window.row; row < window.row + window.rows; row += rows) for (let column = window.column; column < window.column + window.columns; column += columns) {

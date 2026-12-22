@@ -3,7 +3,8 @@ import { exportDocx } from "../../../packages/office/src/docx-export.js";
 import { tinyPng } from "../shared/tiny-png.js";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { createWordKernelSession, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/index.js";
 import { wordNativeContentFixture } from "../shared/word-native-content-fixture.js";
 function store(id: string): InMemoryChunkStore {

@@ -8,7 +8,7 @@ import { editWorkbookComments, workbookCommentThreads } from "./comments.js";
 import { nameBindings } from "./names.js";
 import { workbookV3SheetMetadata, workbookV3ShiftMetadata } from "./structure.js";
 import type { WorkbookV3Catalog } from "./structure.js";
-import type { WorkbookV3Range, WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 
 export type WorkbookClearOptions = {
     readonly contents?: boolean; readonly formats?: boolean; readonly comments?: boolean;
@@ -57,7 +57,7 @@ function subtractRules<T extends { readonly ranges: readonly WorkbookRange[] }>(
     });
 }
 
-export function clearContent(input: WorkbookV3Catalog, ranges: readonly WorkbookV3Range[], options: WorkbookClearOptions): WorkbookV3Catalog {
+export function clearContent(input: WorkbookV3Catalog, ranges: readonly WorkbookSheetRange[], options: WorkbookClearOptions): WorkbookV3Catalog {
     let catalog = input;
     for (const area of ranges) {
         const sheet = catalog.sheets.find(s => s.sheetId === area.sheetId)!;
@@ -98,12 +98,12 @@ function uniqueName(base: string, taken: Set<string>): string {
     taken.add(result.toUpperCase());
     return result;
 }
-export function destinationArea(source: WorkbookV3Range, target: WorkbookPasteTarget): WorkbookV3Range {
+export function destinationArea(source: WorkbookSheetRange, target: WorkbookPasteTarget): WorkbookSheetRange {
     return { sheetId: target.sheetId, from: { row: target.row, column: target.column },
         to: { row: target.row + source.to.row - source.from.row, column: target.column + source.to.column - source.from.column } };
 }
 
-export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookV3Range, target: WorkbookPasteTarget, cut: boolean,
+export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookSheetRange, target: WorkbookPasteTarget, cut: boolean,
     options: WorkbookPasteOptions, allocate: () => string) {
     const all = !options.mode || options.mode === "all", destination = destinationArea(source, target);
     const sheets = input.sheets.map(workbookV3SheetMetadata);
@@ -186,7 +186,7 @@ export function planContentTransfer(input: WorkbookV3Catalog, source: WorkbookV3
             return [{ ...relocated, ruleId: allocate(), ranges, origin: first, ...("priority" in rule ? { priority: ++priority } : {}) }];
         });
     if (changedRules || changedLinks || changeMerges || tables.length) {
-        const update = (sheet: WorkbookV3Sheet): WorkbookV3Sheet => {
+        const update = (sheet: WorkbookSheetDescriptor): WorkbookSheetDescriptor => {
             const remove = cut && sheet.sheetId === origin.sheetId, add = sheet.sheetId === end.sheetId;
             if (!remove && !add) return sheet;
             const metadata = workbookV3SheetMetadata(sheet);

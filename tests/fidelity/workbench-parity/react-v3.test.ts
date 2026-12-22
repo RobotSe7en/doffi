@@ -24,6 +24,7 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
       { find: /^react$/, replacement: resolve(repository, "apps/playground/node_modules/react/index.js") },
       { find: /^react\/jsx-runtime$/, replacement: resolve(repository, "apps/playground/node_modules/react/jsx-runtime.js") },
       { find: /^react\/jsx-dev-runtime$/, replacement: resolve(repository, "apps/playground/node_modules/react/jsx-dev-runtime.js") },
+      { find: "@doffi/core/internal", replacement: resolve(repository, "packages/core/src/internal.ts") },
       { find: "@doffi/core", replacement: resolve(repository, "packages/core/src/index.ts") },
       { find: "@doffi/render", replacement: resolve(repository, "packages/render/src/index.ts") },
       { find: /^react-dom\/client$/, replacement: resolve(repository, "apps/playground/node_modules/react-dom/client.js") },
@@ -34,7 +35,7 @@ window.reactV3 = { components, createElement, createRoot, flushSync };`);
     }, load(id) {
       if (!id.startsWith("\0react-v3-editor:")) return null;
       const kind = /\/(word|workbook|presentation)-v3\//.exec(id)![1]!, name = kind[0]!.toUpperCase() + kind.slice(1);
-      return `export function mount${name}V3Editor(container, sessionOrOptions, options) {
+      return `export function mount${name}Editor(container, sessionOrOptions, options) {
         const marker = document.createElement("span"); marker.textContent = ${JSON.stringify(kind)}; container.append(marker);
         const editor = { container, options: options ?? sessionOrOptions, ready: Promise.resolve(), disposed: 0,
           dispose() { this.disposed++; marker.remove(); return Promise.resolve(); } };
@@ -87,7 +88,7 @@ it("renders all workbench wrappers on Node without DOM globals", async () => {
 });
 
 const realWorkbenchEntry: string = `
-import * as core from ${JSON.stringify(resolve(repository,"packages/core/src/index.ts"))};
+import * as sdk from ${JSON.stringify(resolve(repository,"packages/core/src/index.ts"))}; import * as source from ${JSON.stringify(resolve(repository,"packages/core/src/internal.ts"))}; const core = { ...sdk, ...source };
 import * as components from ${JSON.stringify(resolve(repository,"packages/editor/src/react.ts"))};
 import {initializeBlankWorkbook} from ${JSON.stringify(resolve(repository,"apps/playground/src/workbook/blank-xlsx.ts"))};
 import {createElement,Component,StrictMode} from "react";
@@ -96,7 +97,7 @@ import {flushSync} from "react-dom";
 async function createSession(kind,suffix="") {
  const documentId="react-"+kind+suffix;let store,session;
  if(kind==="workbook"){store=new core.InMemoryWorkbookChunkStore({formatVersion:2,documentId,kind,outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});await initializeBlankWorkbook(store,documentId);session=core.createWorkbookKernelSession({store,actorId:"react",clientOptions:{inlineFallback:true}});}
- else {const source=kind==="document"?core.createWordDocument({documentId}):core.createPresentation({documentId}),plan=core[kind==="document"?"createWordChunkPlan":"createPresentationChunkPlan"](core.openDocument(source,{kind}));store=new core.InMemoryChunkStore(plan.manifest);await store.writeStyles(plan.styles.tokens,plan.styles.themeCss);for(const snapshot of plan.snapshots)await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock)));session=core[kind==="document"?"createWordKernelSession":"createPresentationKernelSession"]({store,actorId:"react",clientOptions:{inlineFallback:true}});}
+ else {const source=kind==="document"?core.createWordDocumentSource({documentId}):core.createPresentationSource({documentId}),plan=core[kind==="document"?"createWordChunkPlan":"createPresentationChunkPlan"](core.openDocument(source,{kind}));store=new core.InMemoryChunkStore(plan.manifest);await store.writeStyles(plan.styles.tokens,plan.styles.themeCss);for(const snapshot of plan.snapshots)await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock)));session=core[kind==="document"?"createWordKernelSession":"createPresentationKernelSession"]({store,actorId:"react",clientOptions:{inlineFallback:true}});}
  await session.open();return session;
 }
 function setValue(element,value){const view=element.ownerDocument.defaultView,prototype=element.tagName==="TEXTAREA"?view.HTMLTextAreaElement.prototype:view.HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(prototype,"value").set.call(element,value);element.dispatchEvent(new view.Event("input",{bubbles:true}));element.dispatchEvent(new view.Event("change",{bubbles:true}));}
@@ -161,7 +162,7 @@ it("resets omitted busy props, ignores retired-session ready failures, releases 
   }, load(id) {
     if (!id.startsWith("\0workbench-editor-lifetime:")) return null;
     const kind = id.split(":").pop()!, name = kind[0]!.toUpperCase() + kind.slice(1), actual = JSON.stringify(resolve(repository, "packages/editor/src/" + kind + "-v3/editor.ts"));
-    return `export * from ${actual};import {mount${name}V3Editor as nativeMount} from ${actual};export function mount${name}V3Editor(...args){const editor=nativeMount(...args),nativeReady=editor.ready,nativeDispose=editor.dispose.bind(editor);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const record={editor,nativeReady,resolve:()=>nativeReady.then(resolve,reject),reject,disposed:0};nativeReady.catch(()=>{});Object.defineProperty(editor,"ready",{configurable:true,value:ready});editor.dispose=(...values)=>{record.disposed++;return nativeDispose(...values)};(window.editorLifetimes??=[]).push(record);return editor;}`;
+    return `export * from ${actual};import {mount${name}Editor as nativeMount} from ${actual};export function mount${name}Editor(...args){const editor=nativeMount(...args),nativeReady=editor.ready,nativeDispose=editor.dispose.bind(editor);let resolve,reject;const ready=new Promise((a,b)=>{resolve=a;reject=b});const record={editor,nativeReady,resolve:()=>nativeReady.then(resolve,reject),reject,disposed:0};nativeReady.catch(()=>{});Object.defineProperty(editor,"ready",{configurable:true,value:ready});editor.dispose=(...values)=>{record.disposed++;return nativeDispose(...values)};(window.editorLifetimes??=[]).push(record);return editor;}`;
   } }], entry: realWorkbenchEntry });
   try {
     const results = await h.page.evaluate(async () => {

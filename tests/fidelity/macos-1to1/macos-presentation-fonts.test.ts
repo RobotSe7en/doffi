@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import { createPresentation, createPresentationChunkPlan, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
+import { createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
 import { createPresentationV3Browser, presentationV3StoreData } from "../shared/presentation-v3-harness.mjs";
 
 let browser: Awaited<ReturnType<typeof createPresentationV3Browser>>;
@@ -8,7 +9,7 @@ beforeAll(async()=>{browser=await createPresentationV3Browser();});
 afterAll(async()=>{await browser?.close();});
 const encode=(value:string)=>new TextEncoder().encode(value),decode=(value:Uint8Array)=>new TextDecoder().decode(value);
 async function source(text:string,font?:string) {
-  const files=new Map(createPresentation({documentId:"mac-ppt-font"})),metadata=JSON.parse(decode(files.get("metadata.json")!));
+  const files=new Map(createPresentationSource({documentId:"mac-ppt-font"})),metadata=JSON.parse(decode(files.get("metadata.json")!));
   metadata.presentation.objects.push({nodeId:"font-object",kind:"text"});
   const content='<section data-node-id="slide-root-1" data-office-kind="slide" data-office-story="slide"><div data-node-id="font-object" data-office-kind="text" data-office-x="20" data-office-y="20" data-office-width="700" data-office-height="120"><p data-node-id="font-p"><span data-node-id="font-run"'+(font?' style="font-family:&quot;'+font+'&quot;;--office-font-east-asia:&quot;'+font+'&quot;;--office-font-ascii:&quot;'+font+'&quot;"':"")+'>'+text+'</span></p></div></section>';
   files.set("content.html",encode(decode(files.get("content.html")!).replace(/<section data-node-id="slide-root-1"[\s\S]*?<\/section>/,content)));

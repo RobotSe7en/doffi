@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { checkBoundaries } from "../../../scripts/check-boundaries.mjs";
+import { checkBoundaries, checkDeclarations } from "../../../scripts/check-boundaries.mjs";
 
 const temporary: string[] = [];
 const layout = ["packages/core", "packages/render", "packages/editor", "packages/office", "packages/node", "apps/playground"];
@@ -28,7 +28,7 @@ afterEach(() => {
 });
 
 test("accepts a public import along the allowed dependency direction", () => {
-  const root = fixture("packages/editor", 'export * from "@doffi/core";', {
+  const root = fixture("packages/editor", 'export { DocumentError } from "@doffi/core";', {
     "@doffi/core": "workspace:*",
   });
   expect(checkBoundaries(root)).toEqual([]);
@@ -64,4 +64,29 @@ test.each(["docx", "pptxgenjs", "exceljs", "@tiptap/core", "prosemirror-view", "
 test.each(["fflate", "saxes", "parse5", "css-tree", "@noble/hashes", "zod"])("allows a declared general-purpose primitive %s", (name) => {
   const root = fixture("packages/office", "export {};", { [name]: "1.0.0" });
   expect(checkBoundaries(root)).toEqual([]);
+});
+
+test.each(["@doffi/core/internal", "@doffi/render/internal"])("excludes %s from Playground", specifier => {
+  const root = fixture("apps/playground", 'void import("' + specifier + '");');
+  expect(checkBoundaries(root)).toContainEqual(expect.stringContaining("Unauthorized internal"));
+});
+
+test.each(['export * from "./other.js";', 'export type { Model } from "./internal.js";'])("rejects unsafe root exports %s", source => {
+  expect(checkBoundaries(fixture("packages/core", source))).not.toEqual([]);
+});
+
+test("follows relative declaration paths and indirect exported signatures", () => {
+  const root = fixture("packages/core", ""), directory = join(root, "packages/core");
+  mkdirSync(join(directory, "dist"));
+  writeFileSync(join(directory, "package.json"), JSON.stringify({ type: "module", exports: {
+    ".": { types: "./dist/index.d.ts" }, "./internal": { types: "./dist/internal.d.ts" },
+  } }));
+  writeFileSync(join(directory, "dist/internal.d.ts"), 'export { Details } from "./model.js";');
+  writeFileSync(join(directory, "dist/model.d.ts"), "export interface Details { id: string }");
+  writeFileSync(join(directory, "dist/index.d.ts"), 'export type { Result } from "./contract.js";');
+  const contract = join(directory, "dist/contract.d.ts");
+  writeFileSync(contract, 'import type { Details as Alias } from "./model.js"; export interface Result { read(): Promise<Alias> }');
+  expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("Internal signature"));
+  writeFileSync(contract, 'import type { Details } from "./nested/../internal.js"; export type Result = string;');
+  expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("references"));
 });

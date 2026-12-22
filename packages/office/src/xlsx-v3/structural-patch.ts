@@ -4,8 +4,9 @@ import { patchWorkbookObjects } from "./object-patch.js";
 import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
-import { DocumentError, rewriteWorkbookFormula, projectWorkbookV3Preview, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
-import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookV3Cell, WorkbookV3SharedData, WorkbookV3Sheet, WorkbookV3AxisSize } from "@doffi/core";
+import { DocumentError, rewriteWorkbookFormula, workbookV3SheetMetadata, excelColumnWidthPixels } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookCell, WorkbookSharedData, WorkbookSheetDescriptor, WorkbookV3AxisSize } from "@doffi/core";
 import { nativeXmlParser as parser } from "./native-xml.js";
 import { patchNativeDrawingAnchors } from "./drawing-patch.js";
 import { openOpcFiles } from "../ooxml/package.js";
@@ -21,7 +22,7 @@ import { readWorkbook } from "../xlsx/workbook.js";
 import type { NativeSheet } from "../xlsx/workbook.js";
 
 interface AxisEdit { readonly sheetId: string; readonly axis: "row" | "column"; readonly action: "insert" | "delete"; readonly index: number; readonly count: number; readonly sheetName?: string }
-type StructuralShared = WorkbookV3SharedData;
+type StructuralShared = WorkbookSharedData;
 interface Patch { readonly start: number; readonly end: number; readonly text: string }
 const CT = "http://schemas.openxmlformats.org/package/2006/content-types";
 const worksheetType = "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml";
@@ -164,7 +165,7 @@ function refreshCounts(source: string, limits: DocumentReadLimits): string {
 }
 
 const worksheetOrder = ["sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter", "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr", "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions", "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks", "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst"];
-function patchWorksheetMetadata(source: string, sheet: WorkbookV3Sheet, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string, rules?:import("./rules-patch.js").WorkbookRuleWriter, drawingId?: string): string {
+function patchWorksheetMetadata(source: string, sheet: WorkbookSheetDescriptor, limits: DocumentReadLimits, axisChanged=false, hyperlinks?: string, tableParts?: string, rules?:import("./rules-patch.js").WorkbookRuleWriter, drawingId?: string): string {
   const metadata = workbookV3SheetMetadata(sheet);
   const stream = parser(source, limits), slots: { name: string; start: number; end: number }[] = [];
   let depth = 0, prefix = "", rootHead = "", rootEnd = -1, slot: typeof slots[number] | undefined;
@@ -264,7 +265,7 @@ function reachableParts(files: ReadonlyMap<string, Uint8Array>, limits: Document
 
 /** New axis positions have no native row/col element to move. Materialize
  * only authored inherited dimensions there, leaving all other native runs intact. */
-function insertedAxisDimensions(sheet: WorkbookV3Sheet, edits: readonly AxisEdit[]): WorkbookV3AxisSize[] {
+function insertedAxisDimensions(sheet: WorkbookSheetDescriptor, edits: readonly AxisEdit[]): WorkbookV3AxisSize[] {
   const metadata = workbookV3SheetMetadata(sheet), sizes = new Map<string, WorkbookV3AxisSize>();
   for (let index = 0; index < edits.length; index++) {
     const edit = edits[index]!; if (edit.sheetId !== sheet.sheetId || edit.action !== "insert") continue;
@@ -281,7 +282,7 @@ function insertedAxisDimensions(sheet: WorkbookV3Sheet, edits: readonly AxisEdit
 }
 
 /** Returns export-local native paths; source catalog/bytes are never rewritten. */
-export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookV3SharedData, limits: DocumentReadLimits, rules?:import("./rules-patch.js").WorkbookRuleWriter): { readonly workbook: WorkbookV3SharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
+export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: WorkbookSharedData, limits: DocumentReadLimits, rules?:import("./rules-patch.js").WorkbookRuleWriter): { readonly workbook: WorkbookSharedData; readonly changed: boolean; readonly sheetOrAxisChanged: boolean;
   readonly insertedRows?: ReadonlyMap<string, WorkbookV3AxisSize[]>;
   readonly rewriteRows?: (part:string,xml:string,first:number) => string;
 } {
@@ -331,7 +332,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
         }
         copied.content.splice(0, copied.content.length, ...copied.content.filter(item => typeof item === "string" || !["drawing", "legacyDrawing", "legacyDrawingHF", "picture", "oleObjects", "controls", "extLst"].includes(item.name)));
         const tableParts = child(copied, "tableParts", S); if (tableParts) { tableParts.content.splice(0, tableParts.content.length, ...elements(tableParts, "tablePart", S).filter(item => retained.has(attr(item, "id", R) ?? ""))); if (tableParts.content.length) setXmlAttr(tableParts, " count", String(tableParts.content.length)); else copied.content.splice(copied.content.indexOf(tableParts), 1); }
-        files.set(part, encodeUtf8(serializeXml(copied))); if (copiedRels.content.length) files.set(relationshipPartPath(part), encodeUtf8(serializeXml(copiedRels))); projectedMetadata = metadata as unknown as WorkbookV3Sheet["metadata"];
+        files.set(part, encodeUtf8(serializeXml(copied))); if (copiedRels.content.length) files.set(relationshipPartPath(part), encodeUtf8(serializeXml(copiedRels))); projectedMetadata = metadata as unknown as WorkbookSheetDescriptor["metadata"];
       } else files.set(part, encodeUtf8(`<worksheet xmlns="${S}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><sheetFormatPr defaultRowHeight="${(sheet.defaultRowHeight ?? 20) * .75}"/><sheetData><row r="${sheet.rowCount}"><c r="${address({ row: sheet.rowCount - 1, column: sheet.columnCount - 1 })}" s="0"/></row></sheetData></worksheet>`));
       types.content.push(node("Override", CT, types, { PartName: "/" + part, ContentType: worksheetType }));
     }
@@ -489,7 +490,7 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
 }
 
 /** Parse native shared strings once per structural export, only when cell pruning needs them. */
-export function readStructuralSharedStrings(files: ReadonlyMap<string, Uint8Array>, shared: WorkbookV3SharedData, limits: DocumentReadLimits): readonly string[] {
+export function readStructuralSharedStrings(files: ReadonlyMap<string, Uint8Array>, shared: WorkbookSharedData, limits: DocumentReadLimits): readonly string[] {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), stringsPart = opc.related(shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!, "sharedStrings"), strings: string[] = [];
   if (stringsPart) {
     const stream = parser(decodeUtf8(files.get(stringsPart)!), limits), stack: string[] = []; let current = "", phonetic = 0;
@@ -501,7 +502,7 @@ export function readStructuralSharedStrings(files: ReadonlyMap<string, Uint8Arra
 }
 /** Keep rich strings, shared/array formula wrappers and native cell residuals
  * intact when the coordinate rewrite already produced the current cell. */
-export function pruneUnchangedStructuralCells(source: string, edits: Map<string, WorkbookV3Cell>, strings: readonly string[], sheet: WorkbookV3Sheet, limits: DocumentReadLimits): void {
+export function pruneUnchangedStructuralCells(source: string, edits: Map<string, WorkbookCell>, strings: readonly string[], sheet: WorkbookSheetDescriptor, limits: DocumentReadLimits): void {
   if (!edits.size) return;
   const stream = parser(source, limits), stack: string[] = []; let current: { key: string; type: string; style: number; value: string; formula: string; inline: string } | undefined, row = -1, column = -1, phonetic = 0;
   stream.on("opentag", tag => {
@@ -522,7 +523,7 @@ export function pruneUnchangedStructuralCells(source: string, edits: Map<string,
   }); stream.write(source).close();
   for (const [key, cell] of edits) { const [row, column] = key.split(".").map(Number); if (cell.value === null && !cell.formula && !cell.styleId && (row! >= sheet.rowCount || column! >= sheet.columnCount)) edits.delete(key); }
 }
-export function refreshStructuralSharedStringCount(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, limits: DocumentReadLimits, omitCount = false): void {
+export function refreshStructuralSharedStringCount(files: Map<string, Uint8Array>, shared: WorkbookSharedData, limits: DocumentReadLimits, omitCount = false): void {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), part = opc.related(shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!, "sharedStrings"); if (!part) return;
   let count = 0;
   if (!omitCount) for (const sheet of shared.sheets) { const bytes = sheet.nativePart ? files.get(sheet.nativePart) : undefined; if (!bytes) continue; const source = decodeUtf8(bytes), stream = parser(source, limits); stream.on("opentag", tag => { if (tag.uri === S && tag.local === "c" && tag.attributes.t?.value === "s") count++; }); stream.write(source).close(); }

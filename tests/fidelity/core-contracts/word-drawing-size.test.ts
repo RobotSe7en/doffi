@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { createWordDocument, openDocument, wordDrawingDimensions, wordDrawingTransforms } from "@doffi/core";
+import { wordDrawingDimensions, wordDrawingTransforms } from "@doffi/core";
+import { createWordDocumentSource, openDocument } from "@doffi/core/internal";
 import type { WordDrawing, PageSetup, DocumentSection } from "@doffi/core";
 const geometry = { x: 10, y: 12, width: 160, height: 100, rotation: 0, flipH: false, flipV: false };
 const setup: PageSetup = {
@@ -104,7 +105,7 @@ test("bound connector projection follows relative target dimensions without chan
     getNode: (id: string) => ({
       parentNodeId: id === "p" ? null : "p",
       tagName: id === "p" ? "p" : "span" }) };
-  const word = openDocument(createWordDocument({ documentId: "connector-sizes" }), {
+  const word = openDocument(createWordDocumentSource({ documentId: "connector-sizes" }), {
     kind: "document" }).snapshot().metadata.word!;
   const transforms = wordDrawingTransforms({ ...word, drawings: objects }, source);
   const base = transforms.connectorGeometry("connector");

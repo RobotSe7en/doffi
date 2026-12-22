@@ -1,8 +1,9 @@
+import * as internal from "@doffi/core/internal";
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { createWorkbookKernelSession, DEFAULT_DOCUMENT_READ_LIMITS, InMemoryWorkbookChunkStore, projectWorkbookV3Preview } from "@doffi/core";
-import * as core from "@doffi/core";
+import { createWorkbookKernelSession, DEFAULT_DOCUMENT_READ_LIMITS, InMemoryWorkbookChunkStore } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
 import type { WorkbookDrawingAnchor, WorkbookKernelSession } from "@doffi/core";
 import { exportChunkedPackageToXlsx, importXlsxToChunkedPackage } from "../../../packages/office/src/xlsx-v3/codec.js";
 import * as drawingPatch from "../../../packages/office/src/xlsx-v3/drawing-patch.js";
@@ -26,7 +27,7 @@ function unequalAxes(files: Record<string, Uint8Array>): void {
 }
 it.each(["08-images-shapes", "09-classic-notes", "07-three-charts"])("only parses drawing/note parts for anchor updates in %s", async name => {
   const files = source(name), { session } = await open(zipSync(files));
-  const projection = vi.spyOn(core, "projectWorkbookV3Preview"), anchors = vi.spyOn(drawingPatch, "patchNativeDrawingAnchors");
+  const projection = vi.spyOn(internal, "projectWorkbookV3Preview"), anchors = vi.spyOn(drawingPatch, "patchNativeDrawingAnchors");
   try {
     const sheet = session.getStyles().workbook.sheets[0]!.sheetId;
     await session.renameSheet(sheet, "Renamed"); projection.mockClear();

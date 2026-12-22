@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import { createPresentation, createPresentationChunkPlan, createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, openDocument, slideNodeHtml } from "@doffi/core";
+import { createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, slideNodeHtml } from "@doffi/core";
+import { createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../../../packages/office/src/pptx-chunk-codec.js";
 it("exports explicit underline and strike removal over retained native dotted and single-strike values", async () => {
-  const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "clear-native" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+  const plan = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "clear-native" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
   const session = createPresentationKernelSession({ store, actorId: "clear-native", clientOptions: { inlineFallback: true } }); await session.open();
   try {
@@ -23,7 +24,7 @@ it("exports explicit underline and strike removal over retained native dotted an
   } finally { await session.dispose(); }
 });
 it("reopens all five underline styles with strike, direct theme color overrides, native fonts, character effects and paragraph/list/text layout", async () => {
-  const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "daily-output" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
+  const plan = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "daily-output" }), { kind: "presentation" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
   const session = createPresentationKernelSession({ store, actorId: "daily-output", clientOptions: { inlineFallback: true } }); await session.open();
   try {

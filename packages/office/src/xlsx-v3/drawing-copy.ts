@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { DocumentReadLimits, WorkbookMetadata, WorkbookV3Sheet } from "@doffi/core";
+import type { DocumentReadLimits, WorkbookMetadata, WorkbookSheetDescriptor } from "@doffi/core";
 import type { OpcPackage } from "../ooxml/package.js";
 import { attr, child, elements, PKG, R, xml, setXmlAttr } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
@@ -72,7 +72,7 @@ function newPart(ctx: DrawingContext, directory: string, kind: "drawing" | "char
 
 /** A copied chart has its own editable part; pictures reuse related image
  * bytes. Only the native frame and its outbound references are duplicated. */
-export function copyWorkbookObjects(sheet: WorkbookV3Sheet & { nativePart: string }, ctx: DrawingContext):
+export function copyWorkbookObjects(sheet: WorkbookSheetDescriptor & { nativePart: string }, ctx: DrawingContext):
     { part: string; relationship?: string; charts: ReadonlyMap<string, string> } {
   const { files, source, limits, opc, workbook } = ctx;
   let part = opc.related(sheet.nativePart, "drawing"), relationship: string | undefined;

@@ -1,11 +1,13 @@
-import { captureWorkbookModel, DocumentError, readWorkbookChangeImpact } from "@doffi/core";
-import type { WorkbookCalculationResult, WorkbookChangeImpact, WorkbookModel } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { captureWorkbookModel, readWorkbookChangeImpact } from "@doffi/core/internal";
+import type { WorkbookCalculationResult, WorkbookChangeImpact } from "@doffi/core";
+import type { LegacyWorkbookModel } from "@doffi/core/internal";
 import { modelWindowSource } from "./window-source.js";
 import { modelAssetSource } from "./assets.js";
 import { modelChartSource } from "./chart-source.js";
 import { modelRuleSource } from "./rule-source.js";
 import type { WorkbookPreviewInput, WorkbookPreviewSource } from "./preview-contracts.js";
-const sources = new WeakMap<WorkbookPreviewSource, { readonly model: WorkbookModel; readonly calculation?: WorkbookCalculationResult }>();
+const sources = new WeakMap<WorkbookPreviewSource, { readonly model: LegacyWorkbookModel; readonly calculation?: WorkbookCalculationResult }>();
 const noRules = Object.freeze({});
 const updates = new WeakMap<object, WeakMap<object, { readonly cells: WeakRef<object>; readonly rules?: WeakRef<object>; readonly impact: WorkbookChangeImpact }>>();
 /** Trusted adapters attest a complete cell/calculation delta against the exact
@@ -25,7 +27,7 @@ export function workbookPreviewChangeImpact(previous: WorkbookPreviewSource, sou
 
 /** Direct adapter for a host-owned immutable source and optional completed
  * calculation. Worker hosts create these providers inside their Worker. */
-export function createWorkbookPreviewSource(model: WorkbookModel, calculation?: WorkbookCalculationResult, previous?: WorkbookPreviewSource): WorkbookPreviewSource {
+export function createWorkbookPreviewSource(model: LegacyWorkbookModel, calculation?: WorkbookCalculationResult, previous?: WorkbookPreviewSource): WorkbookPreviewSource {
   model = captureWorkbookModel(model);
   const before = previous === undefined ? undefined : sources.get(previous);
   let impact: WorkbookChangeImpact | undefined;

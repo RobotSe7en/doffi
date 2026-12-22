@@ -1,9 +1,9 @@
 import { DocumentError } from "@doffi/core";
 import type { PresentationObject, PresentationTextFormat } from "@doffi/core";
 import type { RefObject } from "react";
-import { mountPresentationV3Editor } from "../../presentation-v3/index.js";
+import { mountPresentationEditor } from "../../presentation-v3/index.js";
 import type {
-  PresentationV3Editor,
+  PresentationEditorController,
   PresentationV3EditorState,
 } from "../../presentation-v3/index.js";
 import { presentationV3TableCells } from "../../presentation-v3/state.js";
@@ -30,7 +30,7 @@ export interface PresentationWorkbenchSettings {
   mergeColumn: number;
 }
 export interface PresentationRuntime {
-  readonly editor: PresentationV3Editor;
+  readonly editor: PresentationEditorController;
   readonly instance: PresentationV3WorkbenchInstance;
   readonly registry: WorkbenchCommandRegistry;
   readonly state: PresentationV3EditorState | undefined;
@@ -71,7 +71,7 @@ export function createPresentationRuntime(
     session = options.session;
   let version = 0;
   const changed = (): void => notify(++version);
-  let editor: PresentationV3Editor | undefined,
+  let editor: PresentationEditorController | undefined,
     panels: PresentationPanelHandle | undefined,
     state: PresentationV3EditorState | undefined,
     disposed = false,
@@ -99,7 +99,7 @@ export function createPresentationRuntime(
   };
   const composing = (): boolean =>
     !!state?.notesComposing || !!state?.textEditing?.composing;
-  const current = (): PresentationV3Editor => {
+  const current = (): PresentationEditorController => {
     if (!editor || disposed)
       throw new DocumentError("InvalidOperation", "演示文稿工作台已卸载。");
     return editor;
@@ -920,7 +920,7 @@ export function createPresentationRuntime(
     config.onRequest?.("print");
     execute("print");
   };
-  editor = mountPresentationV3Editor(hostElement, session, {
+  editor = mountPresentationEditor(hostElement, session, {
     ...options,
     stage: {
       layout: "document",

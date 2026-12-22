@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { InMemoryChunkStore, createWordKernelSession, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { WordKernelSession } from "@doffi/core";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/docx-chunk-codec.js";

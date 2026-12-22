@@ -12,7 +12,7 @@ it("matches every native story, table/text fragment and physical page between vi
   await importDocxToChunkedPackage(completeDocxV3Fixture({ headings: 15, revisions: 12, tableRows: 100 }), store, { documentId: "complete-layout", blocksPerChunk: 4, tableRowsPerChunk: 32 });
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
     await editor.ready; await editor.canvas.measureAll(); w.__wordV3DigestCalls = 0;
     const print = await w.wordV3.renderWordV3Print(session, { fonts: w.wordV3Fonts });
     const geometry = (page: HTMLElement): unknown[] => {

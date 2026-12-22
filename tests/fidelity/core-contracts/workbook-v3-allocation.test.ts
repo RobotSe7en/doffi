@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, WorkbookFormulaBridge, createWorkbookKernelSession, encodeWorkbookTile } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookV3SharedData, WorkbookV3PackageStore } from "../../../packages/core/src/workbook-v3/index.js";
+import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook-v3/index.js";
 import type { WorkbookAutoFilter } from "../../../packages/core/src/contracts/workbook.js";
 import * as discovery from "../../../packages/core/src/workbook/expression-dependencies.js";
 import * as scalar from "../../../packages/core/src/workbook/scalar.js";
@@ -8,7 +8,7 @@ import { encodeChunkManifest } from "../../../packages/core/src/chunk-package/co
 import { markTransferredWorkbookSnapshot } from "../../../packages/core/src/workbook-v3/snapshot-ownership.js";
 import { decodeWorkbookTile } from "../../../packages/core/src/workbook-v3/codec.js";
 
-const shared = (): WorkbookV3SharedData => ({ dateSystem: "1900", sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 512, columnCount: 5, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null] });
+const shared = (): WorkbookSharedData => ({ dateSystem: "1900", sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 512, columnCount: 5, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null] });
 const at = (row: number, column: number) => ({ sheetId: "s", row, column });
 function filter(column: number): WorkbookAutoFilter {
     return { range: { from: { row: 0, column: 0 }, to: { row: 2, column: 4 } }, columns: [{ column, hiddenButton: false, showButton: true, criterion: { kind: "custom", and: false, tests: [{ operator: "greaterThan", value: "1" }] } }] };
@@ -122,7 +122,7 @@ it("isolates inline session planes from a mutable host snapshot", async () => {
     const data = shared(), engine = new ColumnarWorkbookStore(data);
     engine.setCell("s", 0, 0, { value: 7 });
     const bytes = encodeWorkbookTile(engine.tiles.get("s.t0.0")!);
-    const host = { readManifest: async () => encodeChunkManifest({ formatVersion: 2, documentId: "owned", kind: "workbook", outline: [], chunkIndex: { "s.t0.0": { snapshotPath: "chunks/s.t0.0.snap.bin" } }, assetIndex: {}, versionVector: {} }), readStyles: async () => ({ tokens: { colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data } }, themeCss: "" }), readChunk: async () => ({ snapshot: bytes }) } as unknown as WorkbookV3PackageStore;
+    const host = { readManifest: async () => encodeChunkManifest({ formatVersion: 2, documentId: "owned", kind: "workbook", outline: [], chunkIndex: { "s.t0.0": { snapshotPath: "chunks/s.t0.0.snap.bin" } }, assetIndex: {}, versionVector: {} }), readStyles: async () => ({ tokens: { colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data } }, themeCss: "" }), readChunk: async () => ({ snapshot: bytes }) } as unknown as WorkbookPackageStore;
     const session = createWorkbookKernelSession({ actorId: "h", store: host, clientOptions: { inlineFallback: true } });
     await session.open();
     new DataView(bytes.buffer).setFloat64(32 + 8192, 99, true);

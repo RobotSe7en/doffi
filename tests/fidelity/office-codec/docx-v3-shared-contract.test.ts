@@ -1,5 +1,6 @@
 import {expect,it} from "vitest";
-import {InMemoryChunkStore,createWordKernelSession,assembleWordPackage} from "@doffi/core";
+import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
+import { assembleWordPackage } from "@doffi/core/internal";
  it("atomically normalizes native complex TOC, preserves surroundings/ItemIds and reopens each cached line", async()=>{
   const {completeDocxV3Fixture}=await import("../shared/docx-v3-complete-fixture.js"),{importDocxToChunkedPackage,exportChunkedPackageToDocx}=await import("../../../packages/office/src/docx-chunk-codec.js");
   const store=new InMemoryChunkStore({formatVersion:2,documentId:"complex-shared",kind:"document",outline:[],chunkIndex:{},assetIndex:{},versionVector:{}});

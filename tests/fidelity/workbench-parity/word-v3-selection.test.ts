@@ -1,10 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { createWordDocument, createWordChunkPlan, openDocument, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
 import { WordV3Commands } from "../../../packages/editor/src/word-v3/commands.js";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 async function setup(count = 501) {
-  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocument({ documentId: "selection" }));
+  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "selection" }));
   files.set("content.html", enc.encode(dec.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: count }, (_, i) => `<p data-node-id="p${i}">中文𠀀-${i}</p>`).join(""))));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);

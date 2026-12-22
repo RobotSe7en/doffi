@@ -1,17 +1,18 @@
-import { captureWorkbookModel, DocumentError } from "@doffi/core";
-import type { WorkbookCell, WorkbookModel, WorkbookSnapshot, WorkbookWindow } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { captureWorkbookModel } from "@doffi/core/internal";
+import type { LegacyWorkbookCell, LegacyWorkbookModel, LegacyWorkbookSnapshot, LegacyWorkbookWindow } from "@doffi/core/internal";
 
 export interface WorkbookWindowLimits { readonly maxCells: number; readonly maxCodeUnits: number }
 export interface WorkbookWindowRequest extends WorkbookWindowLimits {
-  readonly documentId: string; readonly revision: number; readonly windows: readonly WorkbookWindow[];
+  readonly documentId: string; readonly revision: number; readonly windows: readonly LegacyWorkbookWindow[];
 }
 export interface WorkbookWindowResponse {
-  readonly documentId: string; readonly revision: number; readonly cells: readonly WorkbookCell[];
+  readonly documentId: string; readonly revision: number; readonly cells: readonly LegacyWorkbookCell[];
 }
 /** The provider owns an already validated immutable model. A Worker adapter may
  * transport these queries, but IDs/revisions never confer access to a model. */
 export interface WorkbookWindowSource {
-  readonly snapshot: WorkbookSnapshot;
+  readonly snapshot: LegacyWorkbookSnapshot;
   /** Opt in to bounded neighboring queries while idle. This is a traffic
    * preference; the provider must still authorize and validate every read. */
   readonly allowReadAhead?: boolean;
@@ -23,19 +24,19 @@ export function windowLimits(input: Partial<WorkbookWindowLimits> = {}): Workboo
   if (Object.keys(input).some(key => !Object.hasOwn(DEFAULT_WINDOW_LIMITS, key)) || !Object.values(result).every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Workbook window limits must be supported positive safe integers.");
   return Object.freeze(result);
 }
-export function checkWindowIdentity(source: { readonly documentId: string; readonly revision: number }, snapshot: WorkbookSnapshot): void {
+export function checkWindowIdentity(source: { readonly documentId: string; readonly revision: number }, snapshot: LegacyWorkbookSnapshot): void {
   if (source.documentId !== snapshot.manifest.documentId || source.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Workbook window data belongs to another document or revision.");
 }
 export function checkWindowCancellation(signal: AbortSignal): void {
   if (signal.aborted) throw new DocumentError("OperationCancelled", "The workbook window read was cancelled.");
 }
-export function cellSourceUnits(cell: WorkbookCell): number {
+export function cellSourceUnits(cell: LegacyWorkbookCell): number {
   return cell.html.length + cell.text.length + (cell.value.type === "text" || cell.value.type === "error" ? cell.value.value.length : 0)
     + (cell.formula?.expression.length ?? 0) + (cell.cssClass?.length ?? 0) + (cell.formatId?.length ?? 0) + cell.sheetId.length;
 }
 /** Check the whole batch before reading its first cell. Coordinate expansion is
  * bounded by the viewport budget, including sparse gaps and repeated queries. */
-function validateRequest(request: WorkbookWindowRequest, snapshot: WorkbookSnapshot): void {
+function validateRequest(request: WorkbookWindowRequest, snapshot: LegacyWorkbookSnapshot): void {
   checkWindowIdentity(request, snapshot); windowLimits({ maxCells: request.maxCells, maxCodeUnits: request.maxCodeUnits });
   const sheets = new Set(snapshot.metadata.workbook.sheets.map(sheet => sheet.sheetId)); let total = 0;
   if (request.windows.length > request.maxCells) throw new DocumentError("ResourceLimitExceeded", "Too many workbook window queries.");
@@ -57,7 +58,7 @@ function validateRequest(request: WorkbookWindowRequest, snapshot: WorkbookSnaps
 }
 /** Direct small-document adapter; the same bounded batch can run in a host-owned
  * Worker without transferring the complete package or allocating implicit cells. */
-export function modelWindowSource(model: WorkbookModel): WorkbookWindowSource {
+export function modelWindowSource(model: LegacyWorkbookModel): WorkbookWindowSource {
   model = captureWorkbookModel(model);
   const snapshot = model.snapshot();
   return Object.freeze({ snapshot, allowReadAhead: true, async read(input: WorkbookWindowRequest, signal: AbortSignal): Promise<WorkbookWindowResponse> {
@@ -67,7 +68,7 @@ export function modelWindowSource(model: WorkbookModel): WorkbookWindowSource {
     const request = { documentId: input.documentId, revision: input.revision, ...limits,
       windows: input.windows.map(window => ({ sheetId: window.sheetId, row: window.row, column: window.column, rows: window.rows, columns: window.columns })) };
     validateRequest(request, snapshot);
-    const cells: WorkbookCell[] = []; let units = 0, visited = 0, checkpoint = performance.now(), firstYield = true;
+    const cells: LegacyWorkbookCell[] = []; let units = 0, visited = 0, checkpoint = performance.now(), firstYield = true;
     const total = request.windows.reduce((sum, window) => sum + window.rows * window.columns, 0);
     for (const window of request.windows) {
       const columns = Math.min(256, window.columns), rows = Math.floor(256 / columns);

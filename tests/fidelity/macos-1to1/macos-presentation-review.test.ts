@@ -13,7 +13,7 @@ async function openNative(name: string, change: (parts: Map<string, Uint8Array>)
   const parts = new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/pptx/" + name + ".pptx", import.meta.url))))); change(parts);
   const store = new InMemoryChunkStore({ formatVersion: 2, documentId: "mac-ppt-review", kind: "presentation", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
   await importPptxToChunkedPackage(writeOpcZip(parts), store, { documentId: "mac-ppt-review" }); await browser.install(store);
-  await browser.page.evaluate(`(async()=>{window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt-review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();window.e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();})()`);
+  await browser.page.evaluate(`(async()=>{window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt-review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();window.e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();})()`);
 }
 async function open(): Promise<void> {
   await openNative("01-rich-text", parts => {

@@ -1,4 +1,4 @@
-import type { WorkbookDrawingEdit, WorkbookSnapshot } from "@doffi/core";
+import type { DeepReadonly, WorkbookDrawingEdit, WorkbookMetadata } from "@doffi/core";
 
 export interface WorkbookDrawingInteraction {
     editable(): boolean;
@@ -7,7 +7,7 @@ export interface WorkbookDrawingInteraction {
     edit(input: WorkbookDrawingEdit): void;
     follow(nodeId: string): void;
 }
-type ObjectInfo = NonNullable<WorkbookSnapshot["metadata"]["workbook"]["objects"]>[number];
+type ObjectInfo = NonNullable<DeepReadonly<WorkbookMetadata>["objects"]>[number];
 
 /** Pointer ownership stays on the rendered object body. Frozen fragments are
  * clipped views of the same unscaled object, so deltas never include scrolling
@@ -21,10 +21,10 @@ export class WorkbookDrawingControls {
         this.abort?.();
         this.bodies.clear();
     }
-    attach(root: HTMLElement, snapshot: WorkbookSnapshot, sheetId: string): void {
+    attach(root: HTMLElement, workbook: DeepReadonly<WorkbookMetadata>, sheetId: string): void {
         this.clear();
-        const objects = new Map((snapshot.metadata.workbook.objects ?? []).filter(o => o.sheetId === sheetId).map(o => [o.nodeId, o]));
-        const rtl = snapshot.metadata.workbook.sheets.find(s => s.sheetId === sheetId)?.rightToLeft ?? false;
+        const objects = new Map((workbook.objects ?? []).filter(o => o.sheetId === sheetId).map(o => [o.nodeId, o]));
+        const rtl = workbook.sheets.find(s => s.sheetId === sheetId)?.rightToLeft ?? false;
         for (const fragment of root.querySelectorAll<HTMLElement>('[data-office-view="workbook-drawing"]')) {
             const source = objects.get(fragment.dataset.sourceNodeId!);
             const body = fragment.querySelector<HTMLElement>('[data-office-view="workbook-drawing-body"]');

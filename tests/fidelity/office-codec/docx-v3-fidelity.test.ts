@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import { createWordDocument, createWordChunkPlan, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, openDocument } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 
 it.each([false, true])("exports built-in lists through two reopens (numbering-free import: %s)", async imported => {
-  const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "lists" }), { kind: "document" }));
+  const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "lists" }), { kind: "document" }));
   let store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const chunk of plan.snapshots) await store.commitChunkSnapshot(chunk.chunkId, encodeChunkSnapshot(chunk), 0);
@@ -34,7 +35,7 @@ it.each([false, true])("exports built-in lists through two reopens (numbering-fr
 });
 
 it("persists inert hyperlinks through native reopens, partial change, clear and undo", async () => {
-  const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "links" }), { kind: "document" }));
+  const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "links" }), { kind: "document" }));
   let store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const chunk of plan.snapshots) await store.commitChunkSnapshot(chunk.chunkId, encodeChunkSnapshot(chunk), 0);

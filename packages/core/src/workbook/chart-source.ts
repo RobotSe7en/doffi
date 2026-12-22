@@ -2,7 +2,7 @@ import { captureWorkbookModel } from "./source.js";
 import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./calculated-evaluator.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, WorkbookModel, WorkbookSnapshot } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookModel, LegacyWorkbookSnapshot } from "../runtime.js";
 import type { WorkbookChart, WorkbookChartLiteral, WorkbookChartVector, WorkbookFormulaSource, WorkbookSheet, WorkbookValue } from "../contracts/workbook.js";
 import type { WorkbookReferenceArea, WorkbookReferenceResult } from "./reference.js";
 import type { WorkbookScalarContext, WorkbookScalarEvaluator, WorkbookScalarResult, WorkbookScalarUnavailable } from "./scalar.js";
@@ -46,7 +46,7 @@ export interface WorkbookChartReadResponse {
   readonly documentId: string; readonly revision: number; readonly charts: readonly WorkbookChartData[];
 }
 export interface WorkbookChartSource {
-  readonly snapshot: WorkbookSnapshot;
+  readonly snapshot: LegacyWorkbookSnapshot;
   read(request: WorkbookChartReadRequest, signal: { readonly aborted: boolean }): Promise<WorkbookChartReadResponse>;
 }
 
@@ -79,7 +79,7 @@ function references(chart: DeepReadonly<WorkbookChart>, add: (slot: WorkbookChar
  * admit the entire batch before its first cell read. Imported chart caches stay
  * in the snapshot; they never replace unresolved references or current cells.
  * The response is structured-cloneable for a host-owned Worker transport. */
-export function createWorkbookChartSource(model: WorkbookModel, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext,
+export function createWorkbookChartSource(model: LegacyWorkbookModel, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext,
   resolveFilteredRows?: (sheetId: string) => Promise<Pick<ReadonlySet<number>, "has"> | undefined>,
   prepare?: (areas: readonly DeepReadonly<WorkbookReferenceArea>[], budget: WorkbookChartReadLimits, signal: { readonly aborted: boolean }) => Promise<void>): WorkbookChartSource {
   model = captureWorkbookModel(model);

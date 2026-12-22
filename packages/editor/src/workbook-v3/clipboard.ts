@@ -26,7 +26,7 @@ export interface WorkbookV3ClipboardSnapshot {
   readonly from: { readonly row: number; readonly column: number };
   readonly to: { readonly row: number; readonly column: number };
   readonly text: string;
-  readonly cells: Promise<readonly { readonly row: number; readonly column: number; readonly cell: import("@doffi/core").WorkbookV3Cell }[]>;
+  readonly cells: Promise<readonly { readonly row: number; readonly column: number; readonly cell: import("@doffi/core").WorkbookCell }[]>;
 }
 
 type GridPaste = import("@doffi/core").WorkbookGridPaste;

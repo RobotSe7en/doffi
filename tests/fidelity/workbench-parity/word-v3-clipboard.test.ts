@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, validateWordClipboardContent, decodeChunkManifest } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, validateWordClipboardContent, decodeChunkManifest } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import type { WordClipboardContent, ChunkPackageStore } from "@doffi/core";
 import { WordV3Selection } from "../../../packages/editor/src/word-v3/selection.js";
 import { wordV3ClipboardContent, wordV3ClipboardHtml } from "../../../packages/editor/src/word-v3/clipboard.js";
@@ -9,7 +10,7 @@ import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-
 import { DetachedChunkStore } from "../../../packages/node/src/v3/detached-store.js";
 import { tinyPng } from "../shared/tiny-png.js";
 async function fixture(html = '<p data-node-id="p0">prefix suffix</p><p data-node-id="p1">tail</p>') {
-  const files = new Map(createWordDocument({ documentId: "clipboard" })), encoder = new TextEncoder(), decoder = new TextDecoder();
+  const files = new Map(createWordDocumentSource({ documentId: "clipboard" })), encoder = new TextEncoder(), decoder = new TextDecoder();
   files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   const metadata = JSON.parse(decoder.decode(files.get("metadata.json")!));
   metadata.word.numbering = [{ numberingId: "test-list", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "tab", cssClass: "test-list" }] }]; files.set("metadata.json", encoder.encode(JSON.stringify(metadata)));
@@ -177,7 +178,7 @@ describe("Word v3 native rich clipboard", () => {
     try {
       const result = await harness.page.evaluate(async ({ data, last }) => {
         const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "roundtrip", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-        const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
+        const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
         editor.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, last);
         const copy = new DataTransfer(), assetsBefore = JSON.stringify(session.getStyles().word.assets); let reads = 0; const original = session.loadAsset; session.loadAsset = () => { reads++; throw new Error("Copy must not read media"); }; w.__wordV3DigestCalls = 0;
         editor.canvas.stage.dispatchEvent(new ClipboardEvent("copy", { clipboardData: copy, bubbles: true, cancelable: true })); const copyReads = reads, copyDigest = w.__wordV3DigestCalls, html = copy.getData("text/html"); session.loadAsset = original;
@@ -198,7 +199,7 @@ describe("Word v3 native rich clipboard", () => {
     try {
       const result = await harness.page.evaluate(async data => {
         const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "clipboard-cleaning", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-        const api = w.WordV3Editor, view = session.getChunk("s0.c0"), node = view.nodes.get("p0"), originalGetChunk = session.getChunk.bind(session), image = node.runs.find((run: any) => run.embed?.kind === "img");
+        const api = w.WordEditorController, view = session.getChunk("s0.c0"), node = view.nodes.get("p0"), originalGetChunk = session.getChunk.bind(session), image = node.runs.find((run: any) => run.embed?.kind === "img");
         const marks = { ascii: "Arial", hAnsi: "Liberation Serif", eastAsia: "FandolSong", cs: "Noto Sans", color: "red;broken", hyperlink: "#bookmark" };
         const altered = { ...node, attributes: { ...node.attributes, "data-word-numbering": "foreign", "data-word-level": "99" }, runs: [{ ...node.runs.find((run: any) => !run.embed), from: 0, to: 1, text: "x", sourceMarks: marks, marks: {} }, { ...image, from: 1, to: 2, embed: { ...image.embed, source: { ...image.embed.source, attributes: { ...image.embed.source.attributes, width: "120px", height: "-20" } } } }, { ...image, from: 2, to: 3, embed: { ...image.embed, source: { ...image.embed.source, attributes: { ...image.embed.source.attributes, width: "-8", height: "120px" } } } }], text: "x\ufffc\ufffc" };
         session.getChunk = (id: string) => id === "s0.c0" ? { ...view, nodes: new Map([["p0", altered]]), blocks: [altered] } : originalGetChunk(id);
@@ -223,7 +224,7 @@ describe("Word v3 native rich clipboard", () => {
     try {
       const result = await harness.page.evaluate(async data => {
         const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "paste-browser", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-        const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+        const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
         const point = { chunkId: "s0.c0", nodeId: "p0", offset: 0 }; editor.selection.set(point); await editor.paste({ html: '<script>window.evil=1</script><style>p{display:none}</style><p onclick="evil()"><b style="color:red;font-family:Arial">safe</b><a href="javascript:evil()">link</a><a href="https://example.test">ok</a><img src="https://evil.test/a.png"><iframe src="https://evil.test"></iframe>\u0000\ud800</p>' });
         const node = session.getChunk("s0.c0").nodes.get("p0"), sanitized = node.text.startsWith("safelinkok") && !node.text.includes("evil") && !node.text.includes("\ud800") && node.runs.some((r: any) => r.marks.bold) && !node.runs.some((r: any) => r.marks.hyperlink?.startsWith("javascript:")) && !node.runs.some((r: any) => r.embed);
         await editor.run(() => session.undo()); editor.selection.set(point); await editor.paste("line1\r\nline2\nline3"); const multiline = session.getChunk("s0.c0").blocks.slice(0, 3).map((p: any) => p.text).join("|") === "line1|line2|line3prefix suffix";
@@ -268,7 +269,7 @@ it("W12 validates external raster HTML, native image blobs and CAS ownership bef
    const result=await h.page.evaluate(async({data,png})=>{
      const w=window as any,store=await w.wordV3Store(data),s=w.wordV3.createWordKernelSession({actorId:"external-clipboard",store,clientOptions:{inlineFallback:true}});
      await s.open();
-     const errors:string[]=[],e=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session:s,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(error:unknown)=>errors.push(String(error))});
+     const errors:string[]=[],e=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session:s,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(error:unknown)=>errors.push(String(error))});
      await e.ready;
      const point={chunkId:"s0.c0",nodeId:"p0",offset:0},node=()=>s.getChunk(point.chunkId).nodes.get(point.nodeId);
      const start=node().text;

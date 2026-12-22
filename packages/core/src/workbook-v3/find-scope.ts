@@ -1,10 +1,10 @@
-import type { ColumnarTile, WorkbookV3Range } from "./types.js";
+import type { ColumnarTile, WorkbookSheetRange } from "./types.js";
 import type { TileScanner, TileSlice } from "./range-task.js";
 import { sizeOf } from "./range-plan.js";
 
 /** Include cold snapshots, new cells and virtual tiles introduced by a fill.
  * Missing rectangles contain no searchable values. */
-export function effectiveTiles(area: WorkbookV3Range, ...groups: Iterable<string>[]): TileSlice[] {
+export function effectiveTiles(area: WorkbookSheetRange, ...groups: Iterable<string>[]): TileSlice[] {
     const prefix = area.sheetId + ".t", tiles = new Map<string, TileSlice>();
     for (const ids of groups) for (const id of ids) {
         if (!id.startsWith(prefix) || tiles.has(id)) continue;
@@ -30,7 +30,7 @@ export function findScanner(tiles: readonly TileSlice[], read: (id: string) => P
 
 /** Limit empty space in replacement masks. Columns or rows separated by
  * large gaps need no bits for their unoccupied cells. */
-export function* replacementGroups(area: WorkbookV3Range, tiles: readonly TileSlice[]) {
+export function* replacementGroups(area: WorkbookSheetRange, tiles: readonly TileSlice[]) {
     if (sizeOf(area) <= Math.min(100_000_000, tiles.length * 16384)) {
         yield { range: area, tiles };
         return;

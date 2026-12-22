@@ -1,10 +1,11 @@
 import { expect, it } from "vitest";
-import { createPresentation, createPresentationChunkPlan, createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, openDocument } from "@doffi/core";
+import { createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../../../packages/office/src/pptx-chunk-codec.js";
 import { tinyPng } from "../shared/tiny-png.js";
 
 it("reopens edited paint and atomically cloned live text, shape, table and image as native PPTX", async () => {
-  const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "clones" }), { kind: "presentation" }));
+  const plan = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "clones" }), { kind: "presentation" }));
   let store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const chunk of plan.snapshots) await store.commitChunkSnapshot(chunk.chunkId, encodeChunkSnapshot(chunk), 0);

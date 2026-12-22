@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { InMemoryChunkStore, openDocument, readSlideTransition } from "@doffi/core";
+import { InMemoryChunkStore, readSlideTransition } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { createPresentationKernelSession } from "../../../packages/core/src/presentation-v3/index.js";
 import { importPptx } from "../../../packages/office/src/pptx-import.js";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "../../../packages/office/src/pptx-chunk-codec.js";
@@ -57,8 +58,8 @@ it("stores relationship-free native XML in CAS and replays transition/animation/
     expect(reopened.snapshot().metadata.presentation!.nativePreview!.map(f => f.feature).sort()).toEqual(["animation", "theme-defaults", "transition"]);
 });
 it("roundtrips embedded audio as a poster plus CAS playback relationship", async () => {
-    const { createPresentation } = await import("@doffi/core"), { createPresentationChunkPlan, encodeChunkSnapshot } = await import("../../../packages/core/src/presentation-v3/index.js").then(async (m) => ({ ...m, ...(await import("../../../packages/core/src/chunk-package/codec.js")) }));
-    const source = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "pptx-v3" }), { kind: "presentation" })), target = new InMemoryChunkStore(source.manifest);
+    const { createPresentationSource } = await import("@doffi/core/internal"), { createPresentationChunkPlan, encodeChunkSnapshot } = await import("../../../packages/core/src/presentation-v3/index.js").then(async (m) => ({ ...m, ...(await import("../../../packages/core/src/chunk-package/codec.js")) }));
+    const source = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "pptx-v3" }), { kind: "presentation" })), target = new InMemoryChunkStore(source.manifest);
     await target.writeStyles(source.styles.tokens, source.styles.themeCss);
     for (const snap of source.snapshots)
         await target.commitChunkSnapshot(snap.chunkId, encodeChunkSnapshot(snap), 0);
@@ -212,8 +213,8 @@ it("replays unused theme formats and linked handout master/theme with valid nati
 it("exports with one model open, no implicit reimport and no second round of media digests", async () => {
     const target = empty(), source = new Uint8Array(readFileSync(new URL("07-images.pptx", directory)));
     await importPptxToChunkedPackage(source, target, { documentId: "pptx-v3" });
-    const importer = await import("../../../packages/office/src/pptx-import.js"), core = await import("@doffi/core"), digest = await import("../../../packages/core/dist/document/assets.js");
-    const imported = vi.spyOn(importer, "importPptxFromOpc"), opened = vi.spyOn(core, "openContentModelFromCas"), sha = vi.spyOn(digest, "assetDigest");
+    const importer = await import("../../../packages/office/src/pptx-import.js"), internal = await import("@doffi/core/internal"), digest = await import("../../../packages/core/dist/document/assets.js");
+    const imported = vi.spyOn(importer, "importPptxFromOpc"), opened = vi.spyOn(internal, "openContentModelFromCas"), sha = vi.spyOn(digest, "assetDigest");
     try {
         const output = await exportChunkedPackageToPptx(target);
         expect(imported).not.toHaveBeenCalled(); expect(opened).toHaveBeenCalledTimes(1);

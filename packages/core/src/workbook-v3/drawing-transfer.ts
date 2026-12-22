@@ -3,7 +3,7 @@ import type { WorkbookChart, WorkbookMetadata, WorkbookObject, WorkbookObjectHyp
 import { DocumentError } from "../errors.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import type { WorkbookV3Catalog } from "./structure.js";
-import type { WorkbookV3Range, WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 import type { WorkbookPasteTarget } from "./range-content.js";
 import { moveDrawingAnchor, rewriteChartEdit, type WorkbookDrawingChange } from "./drawings.js";
 
@@ -13,7 +13,7 @@ export const drawingCopySchema = z.strictObject({
 });
 export type WorkbookDrawingCopy = z.infer<typeof drawingCopySchema>;
 
-export function drawingSources(native: Partial<WorkbookMetadata> | undefined, sheets: readonly WorkbookV3Sheet[]) {
+export function drawingSources(native: Partial<WorkbookMetadata> | undefined, sheets: readonly WorkbookSheetDescriptor[]) {
     const objects = native?.objects ?? [], charts = native?.charts ?? [];
     const live = new Set(sheets.map(s => s.sheetId));
     const deleted = objects.filter(o => !live.has(o.sheetId)).map(o => o.nodeId);
@@ -53,7 +53,7 @@ function sourcePosition(store: ColumnarWorkbookStore, object: WorkbookObject) {
     return { x: at.left * .75 + anchor.from.offsetXPt, y: at.top * .75 + anchor.from.offsetYPt };
 }
 export type DrawingTransfer = {
-    source: string | WorkbookV3Range;
+    source: string | WorkbookSheetRange;
     target: WorkbookPasteTarget;
     cut: boolean;
     copySheet?: boolean;

@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { createWorkbookCalculatedEvaluator, createWorkbookCalculator, DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../../../packages/core/src/index.js";
+import { DEFAULT_WORKBOOK_RULE_LIMITS } from "../../../packages/core/src/index.js";
+import { createWorkbookCalculatedEvaluator, createWorkbookCalculator, readWorkbookRules } from "../../../packages/core/src/internal.js";
 import { scalarWorkbook } from "../shared/workbook-scalar-fixture.js";
 const at = (row: number, column = 0) => ({ sheetId: "sheet-1", row, column });
 const number = (value: number) => ({ type: "number" as const, value });

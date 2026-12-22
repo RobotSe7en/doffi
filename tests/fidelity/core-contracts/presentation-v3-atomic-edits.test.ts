@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createPresentation } from "../../../packages/core/src/presentation.js";
+import { createPresentationSource } from "../../../packages/core/src/presentation.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { createPresentationChunkPlan, createPresentationKernelSession, slideNodeHtml } from "../../../packages/core/src/presentation-v3/index.js";
 import type { PresentationAtomicEdit } from "../../../packages/core/src/presentation-v3/index.js";
@@ -8,7 +8,7 @@ import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/co
 import * as digest from "../../../packages/core/src/document/assets.js";
 afterEach(() => vi.restoreAllMocks());
 async function fixture() {
-  const plan = createPresentationChunkPlan(openDocument(new Map(createPresentation({ documentId: "atomic-presentation" })), { kind: "presentation" }));
+  const plan = createPresentationChunkPlan(openDocument(new Map(createPresentationSource({ documentId: "atomic-presentation" })), { kind: "presentation" }));
   const store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock)));
   const session = createPresentationKernelSession({ actorId: "atomic-human", store, clientOptions: { inlineFallback: true } }); await session.open();

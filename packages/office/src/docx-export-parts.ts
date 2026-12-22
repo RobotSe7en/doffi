@@ -1,4 +1,5 @@
-import type { ContentDocumentSnapshot, DeepReadonly } from "@doffi/core";
+import type { DeepReadonly } from "@doffi/core";
+import type { ContentDocumentSnapshot } from "@doffi/core/internal";
 import { wordCompatibilityNames, wordCompatibilityUri } from "./ooxml/word-compatibility.js";
 import { writeWordTypography } from "./ooxml/word-typography.js";
 import { contentType } from "./export/opc.js";

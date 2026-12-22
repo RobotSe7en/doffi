@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { createWorkbookCalculator, createWorkbookScalarEvaluator } from "../../../packages/core/src/index.js";
+import { createWorkbookCalculator, createWorkbookScalarEvaluator } from "../../../packages/core/src/internal.js";
 import { scalarWorkbook } from "../shared/workbook-scalar-fixture.js";
 const location = (row: number, column = 0) => ({ sheetId: "sheet-1", row, column });
 const number = (value: number) => ({ type: "number" as const, value });

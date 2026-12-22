@@ -5,13 +5,13 @@ import type { WorkbenchBrowser } from "../shared/workbench-v3-harness.js";
 let h: WorkbenchBrowser;
 beforeAll(async () => {
   h = await createWorkbenchV3Browser({ entry: `
-import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
+import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { PresentationWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
 ${reactWorkbenchTestHelpers}
 window.setReactControlValue=(element,value)=>flushSync(()=>setReactControlValue(element,value));
 window.flushReact=flushSync;
 window.setup = async (text = "ABCD", decorated = false) => {
- const files = new Map(core.createPresentation({documentId:"review-ppt"}));
+ const files = new Map(core.createPresentationSource({documentId:"review-ppt"}));
  if(decorated){const decode=new TextDecoder(),encode=new TextEncoder(),metadata=JSON.parse(decode.decode(files.get('metadata.json')));metadata.presentation.objects.push({kind:'text',nodeId:'imported-text'});files.set('metadata.json',encode.encode(JSON.stringify(metadata)));files.set('content.html',encode.encode(decode.decode(files.get('content.html')).replace('</section><section','<div data-node-id="imported-text" data-office-kind="text" data-office-x="10" data-office-y="10" data-office-width="200" data-office-height="80"><p data-node-id="imported-p"><u data-node-id="imported-u" data-presentation-empty-caret="source" style="--office-underline:dotted;text-decoration-line:underline;text-decoration-style:dotted">ABCD</u></p></div></section><section')))}
  const plan = core.createPresentationChunkPlan(core.openDocument(files,{kind:"presentation"})),store=new core.InMemoryChunkStore(plan.manifest);
  await store.writeStyles(plan.styles.tokens,plan.styles.themeCss);for(const snapshot of plan.snapshots)await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),0);

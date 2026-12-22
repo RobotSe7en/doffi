@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createOpaqueId, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkManifest, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { createOpaqueId, createWordDocument, createWordKernelSession, InMemoryChunkStore } from "@doffi/core";
 import type { KernelMessageEndpoint, WordKernelSession } from "@doffi/core";
-import { loadWordV3DefaultTemplate } from "@doffi/editor";
+import { WordEditorController } from "@doffi/editor";
 import type { WordV3WorkbenchInstance } from "@doffi/editor/react";
 import { WordWorkbench } from "@doffi/editor/react";
 import { DEFAULT_OFFICE_FILE_BYTES, exportChunkedPackageToDocx, importDocxToChunkedPackage, importDocxInWorker, exportDocxInWorker } from "@doffi/office";
@@ -42,10 +42,9 @@ export function WordV3Playground({ initialFile, onBack }: { readonly initialFile
         if (typeof Worker === "undefined") await importDocxToChunkedPackage(bytes, store, options);
         else await importDocxInWorker(codecWorker(), bytes, store, { ...options, signal: controller.signal });
       } else {
-        let defaults: ReturnType<typeof loadWordV3DefaultTemplate>;
-        try { defaults = loadWordV3DefaultTemplate(window.localStorage); } catch (failure) { if (token === generation.current) report(failure); }
-        const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId, ...(defaults ? {pageSetup: defaults.pageSetup} : {}) }), { kind: "document" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
-        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(0, ...snapshot.operations.map(op => op.clock), snapshot.stateCheckpoint?.clock ?? 0));
+        let defaults: ReturnType<typeof WordEditorController.loadDefaultTemplate>;
+        try { defaults = WordEditorController.loadDefaultTemplate(window.localStorage); } catch (failure) { if (token === generation.current) report(failure); }
+        await createWordDocument(store, { documentId, ...(defaults ? { pageSetup: defaults.pageSetup } : {}) });
         if (defaults?.theme && !controller.signal.aborted) {
           const initializer = createWordKernelSession({actorId:"playground-default-template",store,clientOptions:{inlineFallback:true}});
           try { await initializer.open(); await initializer.setWordOptions({theme: defaults.theme}); await initializer.flush(); }

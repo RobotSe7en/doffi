@@ -4,10 +4,10 @@ import { createWorkbenchV3Browser, reactWorkbenchTestHelpers, workbenchRepositor
 it("repaints only affected thumbnails after typing, repagination, theme and margin changes", async () => {
   const harness = await createWorkbenchV3Browser({ entry: `
     ${reactWorkbenchTestHelpers}
-    import * as core from "@doffi/core";
+    import * as sdk from "@doffi/core"; import * as source from "@doffi/core/internal"; const core = { ...sdk, ...source };
     import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
     window.mountWord = async () => {
-      const files = new Map(core.createWordDocument({documentId:"word-preview"}));
+      const files = new Map(core.createWordDocumentSource({documentId:"word-preview"}));
       const html = new TextDecoder().decode(files.get("content.html"));
       const body = Array.from({length:220}, (_,i)=>'<p style="break-before:page" data-node-id="p'+i+'">Page-'+i+'</p>').join("");
       files.set("content.html", new TextEncoder().encode(html.replace(/<p data-node-id="paragraph-1"[^>]*><\\/p>/,body)));

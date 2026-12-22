@@ -1,12 +1,12 @@
 import { expect, it, vi } from "vitest";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../../../packages/core/src/word-v3/index.js";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/codec.js";
 
 it("projects native inert hyperlink containers and cross-chunk marker ranges into exact UTF-16 marks", async () => {
-  const files = new Map(createWordDocument({ documentId: "native-links" })), encode = new TextEncoder(), decode = new TextDecoder();
+  const files = new Map(createWordDocumentSource({ documentId: "native-links" })), encode = new TextEncoder(), decode = new TextDecoder();
   const html = '<p data-node-id="p0"><span data-node-id="external">外链😀</span> 外侧<span data-node-id="start" data-word-link="start"></span>起点𠀀</p><p data-node-id="p1">中间😀文字</p><p data-node-id="p2">终点<span data-node-id="end" data-word-link="end"></span>范围外<span data-node-id="bookmark">书签</span></p>';
   files.set("content.html", encode.encode(decode.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   const metadata = JSON.parse(decode.decode(files.get("metadata.json")!));

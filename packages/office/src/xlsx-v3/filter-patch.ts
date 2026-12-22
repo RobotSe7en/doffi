@@ -1,5 +1,5 @@
 import { SaxesParser } from "saxes";
-import type { WorkbookV3FilterState, WorkbookV3SharedData, DocumentReadLimits } from "@doffi/core";
+import type { WorkbookFilterState, WorkbookSharedData, DocumentReadLimits } from "@doffi/core";
 import { autoFilter } from "../xlsx-export/tables.js";
 import { FILTER_HIDDEN_NAMESPACE } from "../xlsx/row-filter-extension.js";
 import { openOpcFiles } from "../ooxml/package.js";
@@ -7,7 +7,7 @@ import { attr, child, S, setXmlAttr } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { encodeUtf8 } from "../ooxml/codecs.js";
-export function patchWorksheetFilter(source: string, state: WorkbookV3FilterState, filtered: (row: number) => boolean, manual: (row: number) => boolean, rowCount: number, startRow = 0, firstRow = 0): string {
+export function patchWorksheetFilter(source: string, state: WorkbookFilterState, filtered: (row: number) => boolean, manual: (row: number) => boolean, rowCount: number, startRow = 0, firstRow = 0): string {
     const parser = new SaxesParser({ xmlns: true, position: true }), patches: {
         start: number;
         end: number;
@@ -89,7 +89,7 @@ export function patchWorksheetFilter(source: string, state: WorkbookV3FilterStat
     return result;
 }
 /** Built-in filter names and recalc flags are metadata; literals and unrelated XML survive. */
-export function patchWorkbookFilterNames(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, states: ReadonlyMap<string, WorkbookV3FilterState>, limits: DocumentReadLimits, forceRecalculate: boolean): void {
+export function patchWorkbookFilterNames(files: Map<string, Uint8Array>, shared: WorkbookSharedData, states: ReadonlyMap<string, WorkbookFilterState>, limits: DocumentReadLimits, forceRecalculate: boolean): void {
     if (!states.size && !forceRecalculate)
         return;
     const opc = openOpcFiles(files, { limits }, { nodes: 0 }), part = shared.nativeWorkbookPart ?? opc.related("", "officeDocument");

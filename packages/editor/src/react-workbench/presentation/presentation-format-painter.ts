@@ -4,7 +4,7 @@ import type {
   PresentationParagraphProperties,
   PresentationTextFormat,
 } from "@doffi/core";
-import type { PresentationV3Editor, PresentationV3EditorState, PresentationV3TextFormatState } from "../../presentation-v3/index.js";
+import type { PresentationEditorController, PresentationV3EditorState, PresentationV3TextFormatState } from "../../presentation-v3/index.js";
 import { quotePresentationFont } from "../../presentation-v3/state.js";
 
 type BrushMode = "once" | "sticky";
@@ -40,7 +40,7 @@ function characterStyle(state: PresentationV3TextFormatState): PresentationTextF
   return Object.fromEntries(entries);
 }
 
-function sample(editor: PresentationV3Editor, mode: BrushMode): Sample | undefined {
+function sample(editor: PresentationEditorController, mode: BrushMode): Sample | undefined {
   const state = editor.getState();
   if (!canSamplePresentationFormat(state)) return;
   const source = state.selectedObjects[0]!;
@@ -87,7 +87,7 @@ export class PresentationFormatPainter {
   }
 
   arm(
-    editor: PresentationV3Editor,
+    editor: PresentationEditorController,
     mode: BrushMode,
     apply: (job: () => Promise<void>) => void,
     refresh: () => void,

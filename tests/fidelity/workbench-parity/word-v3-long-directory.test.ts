@@ -19,7 +19,7 @@ it("paginates and refreshes a 2,500-entry native TOC after keepNext under a tigh
       const w = window as unknown as Record<string, any>, api = w.wordV3, store = await w.wordV3Store(data);
       const session = api.createWordKernelSession({ actorId: "directory", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, root = canvas.element.shadowRoot as ShadowRoot;
@@ -102,7 +102,7 @@ it.each([256, 257, 280, 2500])("keeps all %i directory rows inside their physica
       const w = window as unknown as Record<string, any>, api = w.wordV3;
       const session = api.createWordKernelSession({ actorId: "columns", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
       await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       try {

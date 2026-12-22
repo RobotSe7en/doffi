@@ -9,7 +9,7 @@ import { printStructuredReference } from "../workbook/structured-reference.js";
 import { assertName, nameBindings } from "./names.js";
 import { containsPoint, overlap } from "./range-content.js";
 import { workbookV3SheetMetadata, workbookV3ShiftMetadata, type WorkbookV3Catalog } from "./structure.js";
-import type { WorkbookV3Cell } from "./types.js";
+import type { WorkbookCell } from "./types.js";
 import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
 import type { RangePlan } from "./range-plan.js";
 
@@ -34,9 +34,9 @@ export const tableEditSchema = z.discriminatedUnion("kind", [
 export type WorkbookTableEdit = z.infer<typeof tableEditSchema>;
 const fail = (message: string): never => { throw new DocumentError("InvalidOperation", message); };
 type Cell = WorkbookV3CellOperationValue;
-type Read = (sheetId: string, row: number, column: number) => Promise<WorkbookV3Cell>;
+type Read = (sheetId: string, row: number, column: number) => Promise<WorkbookCell>;
 
-function tableTotal(table: WorkbookTable, column: WorkbookTableColumn): WorkbookV3Cell {
+function tableTotal(table: WorkbookTable, column: WorkbookTableColumn): WorkbookCell {
     const codes = { sum: 109, max: 104, min: 105, count: 103, countNums: 102, average: 101, stdDev: 107, var: 110 };
     const kind = column.totalFunction;
     if (kind === "none") return { value: column.totalLabel ?? null };
@@ -106,7 +106,7 @@ export async function planTable(catalog: WorkbookV3Catalog, sheetId: string, edi
     const key = (at: WorkbookCoordinate) => at.row * 16384 + at.column;
     for (const item of supplied) writes.set(key(item), item);
     const previous = (row: number, column: number) => writes.get(key({ row, column }))?.cell ?? read(sheetId, row, column);
-    const write = (row: number, column: number, prior: WorkbookV3Cell, cell: WorkbookV3Cell) =>
+    const write = (row: number, column: number, prior: WorkbookCell, cell: WorkbookCell) =>
         writes.set(key({ row, column }), { sheetId, row, column, cell: { ...cell, ...(prior.styleId ? { styleId: prior.styleId } : {}) } });
     let table: WorkbookTable | undefined;
     if (edit.kind === "convert") changes.push({ kind: "convertTable", table: old!.name });

@@ -68,7 +68,7 @@ try {
         clientOptions: { inlineFallback: true },
       });
     await session.open();
-    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
       session,
       mode: "edit",
       canvas: { background: false, fonts: w.wordV3Fonts },
@@ -98,7 +98,7 @@ try {
       await session.idle();
     };
     const focus = (nodeId: string, chunkId: string) => {
-      const boundary = w.WordV3Editor.wordV3DomBoundary(stage, { chunkId, nodeId, offset: 0 });
+      const boundary = w.WordEditorController.wordV3DomBoundary(stage, { chunkId, nodeId, offset: 0 });
       if (!boundary) throw new Error("Missing native input boundary on " + nodeId);
       stage.focus({ preventScroll: true });
       const range = document.createRange(),

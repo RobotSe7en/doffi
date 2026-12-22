@@ -1,10 +1,10 @@
 import { drawingSources } from "./drawing-transfer.js";
 import { projectDrawingContent, applyChartEdit } from "./drawings.js";
 import { projectCommentStories } from "./comment-projection.js";
-import type { WorkbookSnapshot } from "../runtime.js";
+import type { LegacyWorkbookSnapshot } from "../runtime.js";
 import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../contracts/workbook.js";
 import type { Annotation } from "../contracts/annotations.js";
-import type { WorkbookV3SharedData } from "./types.js";
+import type { WorkbookSharedData } from "./types.js";
 import { workbookV3SheetMetadata, workbookV3ShiftIndex, workbookV3ShiftRange } from "./structure.js";
 import type { WorkbookV3AxisEdit } from "./structure.js";
 import { AxisDimensions } from "../workbook/axis-dimensions.js";
@@ -41,7 +41,7 @@ export function shiftWorkbookV3DrawingAnchor(anchor: WorkbookDrawingAnchor, edit
 
 /** Sparse transaction geometry uses the same source widths as the Worker.
  * It does not allocate full worksheet axes just to preserve two markers. */
-export function workbookV3DrawingAxis(shared: WorkbookV3SharedData, sheetId: string, axis: "row" | "column", digitWidth: number): AxisDimensions {
+export function workbookV3DrawingAxis(shared: WorkbookSharedData, sheetId: string, axis: "row" | "column", digitWidth: number): AxisDimensions {
   const source = shared.sheets.find(sheet => sheet.sheetId === sheetId)!, sheet = workbookV3SheetMetadata(source);
   const defaultSize = axis === "row" ? sheet.defaultRowsHidden ? 0 : (source.defaultRowHeight ?? 20) * .75 : (source.defaultColumnWidth ?? excelColumnWidthPixels(sheet.defaultColumnWidth, digitWidth, sheet.defaultColumnWidthUnit)) * .75;
   const runs = axis === "row" ? sheet.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? sheet.defaultRowsHidden) ? 0 : run.heightPt ?? defaultSize })) : sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden ? 0 : run.width === undefined ? defaultSize : excelColumnWidthPixels(run.width, digitWidth) * .75 }));
@@ -54,7 +54,7 @@ export function workbookV3DrawingAxis(shared: WorkbookV3SharedData, sheetId: str
 
 /** A transient read projection for shared Office painters. It contains no cell
  * HTML, owns no session and cannot be serialized as a second document source. */
-export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentId: string, revision: number, themeCss: string): WorkbookSnapshot {
+export function projectWorkbookV3Preview(shared: WorkbookSharedData, documentId: string, revision: number, themeCss: string): LegacyWorkbookSnapshot {
   const native = shared.nativeMetadata as unknown as Partial<WorkbookMetadata> & { annotations?: Annotation[] } | undefined;
   const sourceSheets = shared.sourceSheets ?? shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name }));
   const names = new Map(sourceSheets.map(sheet => [sheet.sheetId, sheet.name]));
@@ -129,7 +129,7 @@ export function projectWorkbookV3Preview(shared: WorkbookV3SharedData, documentI
     return { ...comment, ...(comment.box ? { box: { ...comment.box, anchor: shift(comment.box.anchor, "comment:") } } : {}), ...(comment.commentPrBox ? { commentPrBox: { ...comment.commentPrBox, anchor: shift(comment.commentPrBox.anchor, "commentPr:") } } : {}) };
   });
   const sheets = shared.sheets.map(workbookV3SheetMetadata);
-  const sizes = new Map<string, NonNullable<WorkbookV3SharedData["axisSizes"]>[number][]>();
+  const sizes = new Map<string, NonNullable<WorkbookSharedData["axisSizes"]>[number][]>();
   for (const size of shared.axisSizes ?? []) {
     if (size.pixels === null && size.hidden === undefined) continue;
     const values = sizes.get(size.sheetId) ?? []; values.push(size); sizes.set(size.sheetId, values);

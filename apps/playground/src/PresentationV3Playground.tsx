@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, createPresentation, createPresentationChunkPlan, openDocument, encodeChunkManifest, encodeChunkSnapshot } from "@doffi/core";
+import { createOpaqueId, createPresentationKernelSession, InMemoryChunkStore, createPresentation } from "@doffi/core";
 import type { KernelMessageEndpoint, PresentationKernelSession } from "@doffi/core";
 import type { PresentationV3WorkbenchInstance } from "@doffi/editor/react";
 import { PresentationWorkbench } from "@doffi/editor/react";
@@ -40,8 +40,7 @@ export function PresentationV3Playground({ initialFile, onBack }: { readonly ini
         if (typeof Worker === "undefined") await importPptxToChunkedPackage(bytes, store, options);
         else await importPptxInWorker(codecWorker(), bytes, store, { ...options, signal: controller.signal });
       } else {
-        const plan = createPresentationChunkPlan(openDocument(createPresentation({ documentId }), { kind: "presentation" })); await store.writeManifest(encodeChunkManifest(plan.manifest)); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
-        for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), Math.max(snapshot.stateCheckpoint?.clock ?? 0, ...snapshot.operations.map(op => op.clock)));
+        await createPresentation(store, { documentId });
       }
       if (token !== generation.current) return;
       next = { store, session: createPresentationKernelSession({ actorId: "playground-human", store, clientOptions: { inlineFallback: true } }) }; await next.session.open();

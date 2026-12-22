@@ -1,4 +1,4 @@
-import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookV3Sheet, type WorkbookV3SharedData } from "@doffi/core";
+import { workbookCommentThreads, type WorkbookV3CommentThread, type WorkbookSheetDescriptor, type WorkbookSharedData } from "@doffi/core";
 import { autoSum } from "./WorkbookFormulaDialog.js";
 import { parseRange } from "./workbook-ranges.js";
 import {
@@ -15,8 +15,8 @@ import type {
 } from "@doffi/core";
 import { loadWordWebFonts } from "@doffi/render";
 import type { FontResolution } from "@doffi/render";
-import { mountWorkbookV3Editor } from "../../workbook-v3/editor.js";
-import type { WorkbookV3Editor } from "../../workbook-v3/editor.js";
+import { mountWorkbookEditor } from "../../workbook-v3/editor.js";
+import type { WorkbookEditorController } from "../../workbook-v3/editor.js";
 import type {
   WorkbookV3EditorState,
   WorkbookV3ActiveCellSnapshot,
@@ -42,7 +42,7 @@ export interface WorkbookRunOptions {
 }
 export interface WorkbookFormatSnapshot {
   readonly state: WorkbookV3SelectionFormat;
-  readonly ranges: ReturnType<WorkbookV3Editor["selectionRanges"]>;
+  readonly ranges: ReturnType<WorkbookEditorController["selectionRanges"]>;
   readonly revision: number;
   readonly tab: string;
 }
@@ -61,7 +61,7 @@ export const workbookSelectionKey = (state: WorkbookV3EditorState): string =>
   ":" +
   state.selection.to.column;
 export class WorkbookController implements WorkbookV3WorkbenchInstance {
-  readonly editor: WorkbookV3Editor;
+  readonly editor: WorkbookEditorController;
   readonly ready: Promise<void>;
   readonly registry: WorkbenchCommandRegistry;
   state: WorkbookV3EditorState;
@@ -90,7 +90,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
   styleDialog: { readonly name?: string } | null = null;
   sheetDialog = false;
   commentPanel: {id?:string;creating?:"classic"|"modern"}|null=null;
-  private commentCache?:{source:WorkbookV3Sheet["commentThreads"];axes:WorkbookV3SharedData["axisEdits"];sheetId:string;list:readonly WorkbookV3CommentThread[]};
+  private commentCache?:{source:WorkbookSheetDescriptor["commentThreads"];axes:WorkbookSharedData["axisEdits"];sheetId:string;list:readonly WorkbookV3CommentThread[]};
   comments(): readonly WorkbookV3CommentThread[] {
     const data=this.session.getStyles().workbook, sheetId=this.state.activeSheetId;
     const sheet=data.sheets.find(item=>item.sheetId===sheetId), old=this.commentCache;
@@ -193,7 +193,7 @@ export class WorkbookController implements WorkbookV3WorkbenchInstance {
       composing: false,
     };
     this.sheetName = first.name;
-    this.editor = mountWorkbookV3Editor(host, session, {
+    this.editor = mountWorkbookEditor(host, session, {
       ...options,
       mode: this.mode,
       chrome: { footer: false, review: false },

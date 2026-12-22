@@ -76,7 +76,7 @@ export async function createWorkbookUIBrowser(options = {}) {
     await page.evaluate(() => {
       window.__workbookErrors = []; window.__workbookReads = 0; window.__workbookFrames = []; window.__workbookUIDigestCalls = 0;
       window.openWorkbook = async () => {
-        const { createWorkbookKernelSession, WorkbookV3Editor } = window.workbookV3;
+        const { createWorkbookKernelSession, WorkbookEditorController } = window.workbookV3;
         window.createWorkbookMemoryStore = (fixture = false) => {
           const deltas = new Map(), snapshots = new Map(), assets = new Map(), overlays = new Map(); let manifest, styles;
           return { managesAssetIndex: true,
@@ -94,7 +94,7 @@ export async function createWorkbookUIBrowser(options = {}) {
         const worker = new Worker("/worker.js"); window.workbookWorker = worker;
         let probeId = 0; window.workbookDigest = reset => new Promise(resolveProbe => { const id = ++probeId, listener = event => { if (event.data.probe === "digest" && event.data.id === id) { worker.removeEventListener("message", listener); resolveProbe(event.data.calls); } }; worker.addEventListener("message", listener); worker.postMessage({ probe: "digest", id, reset }); });
         const start = performance.now(); const face = new FontFace("Doffi Sans SC", "url(/font)"); document.fonts.add(face); await face.load(); await document.fonts.ready; const session = createWorkbookKernelSession({ actorId: "canvas-human", allowDirectCommit: true, store, clientOptions: { createWorker: () => worker } }); window.workbookSession = session; await session.open();
-        const editor = new WorkbookV3Editor(document.getElementById("host"), session, { onFrame: frame => window.__workbookFrames.push(frame), onDiagnostic: issue => (window.__workbookDiagnostics ??= []).push(issue), onError: error => window.__workbookErrors.push(String(error)) }); window.__workbookUIEditor = editor; await editor.ready; await editor.surface.settled(); window.__workbookColdMs = performance.now() - start; await window.workbookDigest(true); window.__workbookUIDigestCalls = 0; return { coldMs: window.__workbookColdMs, reads: window.__workbookReads };
+        const editor = new WorkbookEditorController(document.getElementById("host"), session, { onFrame: frame => window.__workbookFrames.push(frame), onDiagnostic: issue => (window.__workbookDiagnostics ??= []).push(issue), onError: error => window.__workbookErrors.push(String(error)) }); window.__workbookUIEditor = editor; await editor.ready; await editor.surface.settled(); window.__workbookColdMs = performance.now() - start; await window.workbookDigest(true); window.__workbookUIDigestCalls = 0; return { coldMs: window.__workbookColdMs, reads: window.__workbookReads };
       };
     });
     return { page, browser, errors, preparationMs, fontEvidence, rows, columns, formulas: count, directory, async close() { await browser.close(); await new Promise(done => server.close(done)); await rm(directory, { recursive: true, force: true }); } };

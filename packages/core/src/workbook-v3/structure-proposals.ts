@@ -12,7 +12,7 @@ import type { KernelValue, OpEnvelope } from "../kernel/types.js";
 import { rewriteFormula } from "../workbook/formula-rewrite.js";
 import { workbookV3ShiftMetadata, workbookV3ShiftIndex, workbookV3ShiftRange, workbookV3SheetMetadata } from "./structure.js";
 import type { WorkbookV3AxisEdit } from "./structure.js";
-import type { WorkbookV3SharedData } from "./types.js";
+import type { WorkbookSharedData } from "./types.js";
 import type { WorkbookV3CellOperationValue } from "./cell-operations.js";
 import { workbookTileId } from "./types.js";
 
@@ -95,7 +95,7 @@ export function workbookAxisTransition(from: readonly WorkbookV3AxisEdit[], to: 
     return result.concat(to.slice(shared));
 }
 
-export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin, current: WorkbookV3SharedData): WorkbookSuggestionAnchor {
+export function rebaseSuggestion(op: OpEnvelope, origin: WorkbookProposalOrigin, current: WorkbookSharedData): WorkbookSuggestionAnchor {
     const lost: WorkbookSuggestionAnchor = { state: "needs_reanchor", operation: op };
     if (op.payload.kind !== "map-set") return lost;
     const payload = op.payload, transition = workbookAxisTransition(origin.axes, current.axisEdits ?? []);

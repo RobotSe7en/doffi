@@ -1,7 +1,7 @@
 import { nativeXmlParser } from "./native-xml.js";
 import { VML, VML_EXCEL } from "../xlsx/vml-notes.js";
 import { createOpaqueId, DocumentError, workbookCommentThreads } from "@doffi/core";
-import type { WorkbookV3CommentThread as Thread, WorkbookV3SharedData, DocumentReadLimits } from "@doffi/core";
+import type { WorkbookV3CommentThread as Thread, WorkbookSharedData, DocumentReadLimits } from "@doffi/core";
 import { openOpcFiles } from "../ooxml/package.js";
 import { relativePart, relationshipPartPath } from "../ooxml/opc-paths.js";
 import { attr, child, elements, text, S, PKG, R, xml } from "../ooxml/xml.js";
@@ -146,7 +146,7 @@ function bindNoteDrawing(source: string, limits: DocumentReadLimits, relationshi
     return source.slice(0, start) + drawing + source.slice(relationship ? start : end);
 }
 
-export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:WorkbookV3SharedData,limits:DocumentReadLimits):void {
+export function patchWorkbookComments(files:Map<string,Uint8Array>,shared:WorkbookSharedData,limits:DocumentReadLimits):void {
     const changed=shared.sheets.filter(s=>s.commentsChanged || s.commentThreads?.some(t=>t.format==="modern" && t.status!=="needs_reanchor"));
     if (!changed.length) return;
     const opc=openOpcFiles(files,{limits},{nodes:0}), workbook=shared.nativeWorkbookPart!;

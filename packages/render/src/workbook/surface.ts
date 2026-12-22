@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookSnapshot } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
@@ -33,7 +33,7 @@ export interface WorkbookSurfaceOptions {
  * prevents even generic !important rules from changing generated layout boxes.
  * The compositor reveals/replaces the candidate only after its whole window
  * succeeds; neither this frame nor its measurement DOM is persisted source. */
-export function createWorkbookSurface(container: HTMLElement, snapshot: WorkbookSnapshot, options: WorkbookSurfaceOptions): Promise<WorkbookSurface> {
+export function createWorkbookSurface(container: HTMLElement, snapshot: LegacyWorkbookSnapshot, options: WorkbookSurfaceOptions): Promise<WorkbookSurface> {
   const { widthPt, heightPt, signal } = options, maxCss = options.maxCssCodeUnits ?? 4 * 1024 * 1024;
   if (!container.isConnected || !container.ownerDocument.defaultView || ![widthPt, heightPt].every(n => Number.isFinite(n) && n > 0 && n <= 1_000_000)
     || !Number.isSafeInteger(maxCss) || maxCss < 1) throw new DocumentError("InvalidOperation", "A workbook surface requires a connected container, finite viewport and positive CSS budget.");

@@ -1,4 +1,4 @@
-import type { WorkbookCellValue, WorkbookV3Cell, WorkbookV3Sheet } from "@doffi/core";
+import type { WorkbookCellValue, WorkbookCell, WorkbookSheetDescriptor } from "@doffi/core";
 import type { WorkbookCanvasSelection } from "@doffi/render";
 
 export interface WorkbookV3ChromeOptions { readonly footer?: boolean; readonly review?: boolean }
@@ -12,7 +12,7 @@ export interface WorkbookV3SelectionSummary {
   readonly min?: number;
   readonly max?: number;
 }
-export interface WorkbookV3ActiveCellSnapshot extends WorkbookV3Cell {
+export interface WorkbookV3ActiveCellSnapshot extends WorkbookCell {
   readonly sheetId: string;
   readonly row: number;
   readonly column: number;
@@ -39,7 +39,7 @@ export interface WorkbookV3EditorState {
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly activeSheetId: string;
-  readonly sheets: readonly WorkbookV3Sheet[];
+  readonly sheets: readonly WorkbookSheetDescriptor[];
   readonly selection: WorkbookCanvasSelection;
   readonly address: string;
   readonly summary: WorkbookV3SelectionSummary;

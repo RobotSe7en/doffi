@@ -7,7 +7,7 @@ afterAll(async () => { await browser?.close(); });
 afterEach(async () => { await browser.page.evaluate(`(async()=>{window.editor?.dispose();await window.session?.dispose();delete window.editor;delete window.session;})()`); });
 async function mount(chrome = false): Promise<void> {
   await browser.install((await presentationV3Fixture(3)).store);
-  await browser.page.evaluate(`(async()=>{const p=presentationV3;window.session=p.createPresentationKernelSession({actorId:'workbench',store:testStore,clientOptions:{inlineFallback:true}});await session.open();window.editor=p.mountPresentationV3Editor(document.getElementById('host'),session,{mode:'edit',thumbnails:false,chrome:{toolbar:${chrome},notes:${chrome},collaboration:${chrome}},stage:{prewarm:false},onError:error=>{window.presentationError=String(error)}});await editor.ready;window.__presentationV3DigestCalls=0;})()`);
+  await browser.page.evaluate(`(async()=>{const p=presentationV3;window.session=p.createPresentationKernelSession({actorId:'workbench',store:testStore,clientOptions:{inlineFallback:true}});await session.open();window.editor=p.mountPresentationEditor(document.getElementById('host'),session,{mode:'edit',thumbnails:false,chrome:{toolbar:${chrome},notes:${chrome},collaboration:${chrome}},stage:{prewarm:false},onError:error=>{window.presentationError=String(error)}});await editor.ready;window.__presentationV3DigestCalls=0;})()`);
 }
 
 describe("Presentation v3 host workbench commands", () => {

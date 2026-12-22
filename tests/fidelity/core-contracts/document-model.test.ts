@@ -2,7 +2,8 @@ import { openContent as openDocument } from "../shared/read-only-fixtures.js";
 import { execFileSync } from "node:child_process";
 import { describe, expect, expectTypeOf, test } from "vitest";
 import { createAssetDescriptor, DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, parseContract } from "@doffi/core";
-import type { DocumentErrorCode, ContentDocumentModel as DocumentModel, DocumentPackage, DocumentReadLimits } from "@doffi/core";
+import type { DocumentErrorCode, DocumentPackage, DocumentReadLimits } from "@doffi/core";
+import type { ContentDocumentModel as DocumentModel } from "@doffi/core/internal";
 import { annotations, manifest, metadata, repository, readOnlyFiles } from "../shared/read-only-fixtures.js";
 
 const encoder = new TextEncoder();
@@ -367,7 +368,8 @@ describe("bounded document input", () => {
     ["styles.css", "'p{color:red}'.repeat(200_000)", "ResourceLimitExceeded"],
   ])("rejects oversized structure in %s within a 128 MiB heap", (path, source, code) => {
     const output = execFileSync(process.execPath, ["--max-old-space-size=128", "--input-type=module", "-e", `
-            import { DocumentError, openDocument } from "./packages/core/dist/index.js";
+            import { DocumentError } from "./packages/core/dist/index.js";
+import { openDocument } from "./packages/core/dist/internal.js";
       const files = new Map(${JSON.stringify([...files()].map(([path, bytes]) => [path, Buffer.from(bytes).toString("base64")]))}.map(([path, value]) => [path, new Uint8Array(Buffer.from(value, "base64"))]));
       files.set(${JSON.stringify(path)}, new TextEncoder().encode(${source}));
       try { openDocument(files); throw new Error("Expected a bounded failure."); }

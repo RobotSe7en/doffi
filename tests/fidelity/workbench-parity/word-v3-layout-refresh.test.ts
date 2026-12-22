@@ -12,7 +12,7 @@ it("keeps paragraph tabs local and never pins an unmounted logical selection end
   try {
     const result=await harness.page.evaluate(async data=>{
       const w=window as unknown as Record<string,any>,session=w.wordV3.createWordKernelSession({actorId:"tabs",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});await session.open();
-      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});await editor.ready;await editor.canvas.measureAll();
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});await editor.ready;await editor.canvas.measureAll();
       const canvas=editor.canvas,first=session.readOutline()[0],last=session.readOutline().at(-1);await canvas.jumpToNode(first.nodeId,first.chunkId);await editor.idle();
       const clear=canvas.measurePool.clearStyleCaches.bind(canvas.measurePool);let globalClears=0;
       canvas.measurePool.clearStyleCaches=()=>{globalClears++;return clear();};
@@ -40,7 +40,7 @@ it("reuses only a converged unchanged suffix and matches fresh preview/edit layo
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "layout", store, clientOptions: { inlineFallback: true } });
-      await session.open(); const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
+      await session.open(); const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
       await editor.ready; await editor.canvas.measureAll();
       await editor.commands.insertTable("p0", 2, 2); await editor.idle();
       const pool = editor.canvas.measurePool, old = pool.get("s0.c0"), tail = old.fragments.find((f: any) => f.blockId !== "p0");
@@ -89,7 +89,7 @@ it("keeps freshly painted PAGE labels when editing an unpinned page", async () =
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "page-fields", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll();
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll();
       await editor.canvas.jumpToNode("p2"); await editor.idle();
       await editor.commands.insertField("p2", 0, "PAGE", "cached"); await editor.idle();
       const field = session.getChunk("s0.c0").records.find((record: any) => record.field === "fields").value.nodeId;
@@ -113,7 +113,7 @@ it("keeps the native caret when a continuous band receives earlier chunks after 
       const w=window as any,session=w.wordV3.createWordKernelSession({actorId:"long-caret",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
       await session.open();
       const errors:string[]=[];
-      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(e:Error)=>errors.push(e.message)});
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts},onError:(e:Error)=>errors.push(e.message)});
       const canvas=editor.canvas,stage=canvas.stage as HTMLElement;
       try {
         await editor.ready;
@@ -173,7 +173,7 @@ it("reuses an unchanged suffix during review with an inline picture and rejects 
       const shared = {store,clientOptions:{inlineFallback:true}};
       const session = w.wordV3.createWordKernelSession({...shared,actorId:"human",transport:relay.createTransport()});
       await session.open();
-      const e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      const e = w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
       await e.ready;
       const bytes = Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c=>c.charCodeAt(0));
       await e.commands.insertImage("p0",0,bytes,"image/png",{width:8,height:8});
@@ -223,7 +223,7 @@ it("invalidates an unmounted overlay without repainting the viewport and shows i
         return session;
       };
       const session = await connect("human"), agent = await connect("agent");
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"),
         { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } });
       const { canvas } = editor, last = "s0.c3";
       try {

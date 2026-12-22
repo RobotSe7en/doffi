@@ -1,5 +1,5 @@
 import type { WordDrawing, DeepReadonly, WordDrawingChanges } from "@doffi/core";
-import type { WordV3Editor } from "./editor.js";
+import type { WordEditorController } from "./editor.js";
 
 type Point = { x: number; y: number };
 type Grip = "rotate" | "top" | "right" | "bottom" | "left";
@@ -26,7 +26,7 @@ export class WordDrawingCanvas {
   private end: (() => void) | undefined;
   private marked = false;
   constructor(
-    readonly editor: WordV3Editor,
+    readonly editor: WordEditorController,
     readonly ids: () => readonly string[],
     readonly frame: (id: string) => HTMLElement | null,
     readonly choose: (ids: readonly string[]) => void,

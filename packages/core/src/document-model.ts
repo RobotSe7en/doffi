@@ -3,7 +3,7 @@ import type {
   DocumentModel,
   DocumentPackage,
   OpenDocumentOptions,
-  WorkbookModel,
+  LegacyWorkbookModel,
 } from "./runtime.js";
 import { copyPackage } from "./document/package.js";
 import { buildDocumentState } from "./document/state.js";
@@ -21,7 +21,7 @@ export { DEFAULT_DOCUMENT_READ_LIMITS } from "./document/validation.js";
 export function openDocument(
   input: DocumentPackage,
   options: OpenDocumentOptions & { readonly kind: "workbook" },
-): WorkbookModel;
+): LegacyWorkbookModel;
 export function openDocument(
   input: DocumentPackage,
   options: OpenDocumentOptions & { readonly kind: "document" | "presentation" },

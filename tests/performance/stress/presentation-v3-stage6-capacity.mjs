@@ -55,7 +55,7 @@ try {
     const start = performance.now();
     for (const actor of actors) await actor.open();
     await sync();
-    const editor = p.mountPresentationV3Editor(document.getElementById("host"), human, {
+    const editor = p.mountPresentationEditor(document.getElementById("host"), human, {
       onError: (e) => faults.push(String(e)),
     });
     await editor.ready;

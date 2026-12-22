@@ -1,18 +1,11 @@
 import { expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import {
-  assemblePresentationPackage,
-  createPresentation,
-  createPresentationChunkPlan,
-  createPresentationKernelSession,
-  InMemoryChunkStore,
-  encodeChunkSnapshot,
-  openDocument,
-} from "@doffi/core";
+import { createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { assemblePresentationPackage, createPresentationSource, createPresentationChunkPlan, openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToPptx, importPptxToChunkedPackage } from "../../../packages/office/src/pptx-chunk-codec.js";
 async function create(documentId = "advanced") {
   const plan = createPresentationChunkPlan(
-    openDocument(createPresentation({ documentId }), { kind: "presentation" }),
+    openDocument(createPresentationSource({ documentId }), { kind: "presentation" }),
   );
   const store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);

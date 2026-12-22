@@ -1,4 +1,4 @@
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { ownViewStyle, viewNodeRole } from "./view-nodes.js";
 const originals = new WeakMap<
   HTMLElement,
@@ -9,7 +9,7 @@ const originals = new WeakMap<
  * each cell and auxiliary story owns an independent paragraph sequence. */
 export function composeWordContextualSpacing(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
 ): void {
   if (!model.snapshot().metadata.word) return;
   const root = document.querySelector('[data-office-kind="document"]');

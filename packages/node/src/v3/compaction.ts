@@ -1,5 +1,5 @@
 import { filterSnapshotTail, DocumentError, decodeChunkSnapshot, decodeOpLogFrame, encodeChunkSnapshot, encodeOpLogFrame, createDocumentKernel, decodeChunkManifest, readWorkbookV3Styles, prepareWorkbookTileReplay, encodeWorkbookTile, workbookTileId, tileOffset, writeTileCell, readTileCell, StringInternPool, StyleTable, BoundedSyncHistory, VersionVectorSchema, opEnd } from "@doffi/core";
-import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookV3SharedData } from "@doffi/core";
+import type { ChunkPackageStore, ItemRangeAnchor, OpEnvelope, VersionVector, WorkbookSharedData } from "@doffi/core";
 
 // A persisted 96 MiB snapshot can arrive together with a 32 MiB delta.
 const DEFAULT_MERGE_INPUT_BYTES = 128 * 1024 * 1024;
@@ -7,7 +7,7 @@ const DEFAULT_MERGE_INPUT_BYTES = 128 * 1024 * 1024;
 export interface MergeOpLogOptions {
     readonly chunkId?: string;
     readonly versionVector?: VersionVector;
-    readonly workbook?: WorkbookV3SharedData;
+    readonly workbook?: WorkbookSharedData;
     readonly confirmedVector?: VersionVector;
     readonly activeAnchors?: readonly ItemRangeAnchor[];
     readonly maxInputBytes?: number;
@@ -16,7 +16,7 @@ export interface MergedOpLogs {
     readonly snapshotBytes: Uint8Array;
     readonly versionVector: VersionVector;
     readonly retainedOperations: readonly OpEnvelope[];
-    readonly workbook?: WorkbookV3SharedData;
+    readonly workbook?: WorkbookSharedData;
 }
 const key = (op: OpEnvelope): string => JSON.stringify([op.opId.actor, op.opId.seq]);
 const confirmed = (op: OpEnvelope, vector: VersionVector): boolean => opEnd(op) <= (vector[op.opId.actor] ?? 0);
@@ -45,14 +45,14 @@ function unique(ops: readonly OpEnvelope[], baseline: readonly OpEnvelope[] = []
 function isTile(bytes: Uint8Array): boolean { return bytes.length >= 4 && bytes[0] === 68 && bytes[1] === 87 && bytes[2] === 84 && bytes[3] === 50; }
 interface WorkbookCompactionContext {
     readonly retiredAgentStyles?: ReadonlySet<string>;
-    readonly shared: WorkbookV3SharedData;
+    readonly shared: WorkbookSharedData;
     readonly historicalSheets: ReadonlySet<string>;
     readonly strings: StringInternPool;
     readonly styles: StyleTable;
-    readonly formulaIndex: Map<string, NonNullable<WorkbookV3SharedData["formulaIndex"]>[number]>;
+    readonly formulaIndex: Map<string, NonNullable<WorkbookSharedData["formulaIndex"]>[number]>;
     dirty: boolean;
 }
-function createWorkbookCompactionContext(shared: WorkbookV3SharedData): WorkbookCompactionContext {
+function createWorkbookCompactionContext(shared: WorkbookSharedData): WorkbookCompactionContext {
     // Range and axis preimages can read a different band from the log owner.
     // Until there is a common checkpoint, keep the original base and its tail
     // together on each source sheet, including cross-sheet formula seeds.
@@ -70,7 +70,7 @@ function createWorkbookCompactionContext(shared: WorkbookV3SharedData): Workbook
         dirty: false,
     };
 }
-function buildWorkbookSnapshot(ctx: WorkbookCompactionContext): WorkbookV3SharedData {
+function buildWorkbookSnapshot(ctx: WorkbookCompactionContext): WorkbookSharedData {
     return {
         ...ctx.shared,
         strings: ctx.strings.snapshot(),

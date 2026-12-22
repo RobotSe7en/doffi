@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPresentation } from "../../../packages/core/src/presentation.js";
+import { createPresentationSource } from "../../../packages/core/src/presentation.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { createPresentationChunkPlan, createPresentationKernelSession, assemblePresentationPackage, presentationPositionBetween } from "../../../packages/core/src/presentation-v3/index.js";
 import { InMemoryChunkStore, InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
@@ -9,7 +9,7 @@ import * as digest from "../../../packages/core/src/document/assets.js";
 import type { PresentationChunkPlan } from "../../../packages/core/src/presentation-v3/index.js";
 afterEach(() => vi.restoreAllMocks());
 function plan(slides = 3, firstText?: string): PresentationChunkPlan {
-    const files = new Map(createPresentation({ documentId: "presentation-v3" }));
+    const files = new Map(createPresentationSource({ documentId: "presentation-v3" }));
     const metadata = JSON.parse(new TextDecoder().decode(files.get("metadata.json")!));
     metadata.presentation.slides = Array.from({ length: slides }, (_, i) => ({ slideId: `slide-${i}`, rootNodeId: `root-${i}`, layoutId: "layout-blank" }));
     metadata.presentation.objects.push(...Array.from({ length: slides }, (_, i) => ({ kind: "text", nodeId: `box-${i}` })));
@@ -490,7 +490,7 @@ describe("Presentation v3 checkpoint storage and read leases", () => {
             expect(snapshot.stateCheckpoint?.text?.runs).toEqual([expect.objectContaining({ start: [0, 1], text: "\u001e中文A𠀀-" + i + "\u001f" })]);
             expect(snapshot.stateCheckpoint?.seen).toEqual([[0, 1, snapshot.versionVector["presentation-import:" + snapshot.chunkId]]]);
         }
-        const empty = createPresentationChunkPlan(openDocument(createPresentation({ documentId: "empty" }), { kind: "presentation" }));
+        const empty = createPresentationChunkPlan(openDocument(createPresentationSource({ documentId: "empty" }), { kind: "presentation" }));
         expect(empty.snapshots[0]!.stateCheckpoint?.text).toBeUndefined();
     });
     it("writes only dirty snapshots and resumes at the first uncommitted boundary", async () => {

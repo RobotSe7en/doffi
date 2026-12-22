@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { encode, decodeText } from "../../../packages/core/src/document/package.js";
 import { createWordChunkPlan, createWordKernelSession } from "../../../packages/core/src/word-v3/index.js";
@@ -8,7 +8,7 @@ import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/co
 import * as digest from "../../../packages/core/src/document/assets.js";
 
 async function setup(capacity = 1) {
-  const files = new Map(createWordDocument({ documentId: "editor-contract" }));
+  const files = new Map(createWordDocumentSource({ documentId: "editor-contract" }));
   files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/,
     '<p data-node-id="p0">中文ABC</p><p data-node-id="p1">第二段</p><p data-node-id="p2">末段𠀀</p>')));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: capacity });

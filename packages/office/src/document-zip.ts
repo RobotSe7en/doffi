@@ -1,4 +1,5 @@
-import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, openDocument } from "@doffi/core";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { DocumentPackage, DocumentReadLimits, OpenDocumentOptions } from "@doffi/core";
 import { Inflate, Zip, ZipDeflate, ZipPassThrough } from "fflate/browser";
 import { inspectZip, invalidZip, updateCrc32, zipLimit } from "./zip-format.js";

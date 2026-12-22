@@ -1,10 +1,11 @@
 import { overlayWordDefinitions } from "../../../packages/core/src/word-v3/definition-overlay.js";
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, decodeChunkSnapshot, InMemoryChunkStore, wordNodeHtml, wordMarkCssEntries, assembleWordPackage, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "../../../packages/core/src/index.js";
+import { createWordKernelSession, encodeChunkSnapshot, decodeChunkSnapshot, InMemoryChunkStore, wordNodeHtml, wordMarkCssEntries, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "../../../packages/core/src/index.js";
+import { createWordDocumentSource, openDocument, createWordChunkPlan, assembleWordPackage } from "../../../packages/core/src/internal.js";
 import type { WordFormat } from "../../../packages/core/src/index.js";
 const encode = (s: string) => new TextEncoder().encode(s), decode = (b: Uint8Array) => new TextDecoder().decode(b);
 export async function dailyWord(html = '<p data-node-id="p0">ab𠀀 CD. next word</p><p data-node-id="p1">second</p><p data-node-id="p2">cold</p>') {
-    const files = new Map(createWordDocument({ documentId: "daily-word" }));
+    const files = new Map(createWordDocumentSource({ documentId: "daily-word" }));
     files.set("content.html", encode(decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
     const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }), store = new InMemoryChunkStore(plan.manifest);
     await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);

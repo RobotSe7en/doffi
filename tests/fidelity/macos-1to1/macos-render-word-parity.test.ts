@@ -16,7 +16,7 @@ async function open(bytes: Uint8Array, blocksPerChunk = 64, measureAll = true, p
     const w = window as unknown as Record<string, any>;
     await w.macosParity?.editor.dispose(); await w.macosParity?.session.dispose();
     const session = w.wordV3.createWordKernelSession({ actorId: "macos-parity", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
     if (paintDirectoryPrefix) {
       // Paint the first paragraph and INDEX while TOA is still being measured.
       const canvas = editor.canvas, options = canvas.measurePool.options, original = options.onProgress;

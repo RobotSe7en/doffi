@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookWindow } from "@doffi/core";
+import type { LegacyWorkbookWindow } from "@doffi/core/internal";
 import type { AxisCell, AxisDimensions } from "./dimensions.js";
 
 export interface WorkbookViewport {
@@ -61,8 +61,8 @@ function runs(cells: readonly AxisCell[]): { start: number; count: number }[] {
 }
 /** Hidden coordinate gaps become separate small queries, never a bounding
  * rectangle spanning a million rows. A Worker can transport these as one batch. */
-export function viewportWindows(sheetId: string, layout: WorkbookViewportLayout): readonly WorkbookWindow[] {
-  const windows: WorkbookWindow[] = [];
+export function viewportWindows(sheetId: string, layout: WorkbookViewportLayout): readonly LegacyWorkbookWindow[] {
+  const windows: LegacyWorkbookWindow[] = [];
   for (const pane of layout.panes) {
     const columns = runs(pane.columns);
     for (const rows of runs(pane.rows)) for (const column of columns) windows.push({ sheetId, row: rows.start, column: column.start, rows: rows.count, columns: column.count });

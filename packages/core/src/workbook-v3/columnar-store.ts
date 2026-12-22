@@ -1,7 +1,7 @@
 import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../document/package.js";
 import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookTileId } from "./types.js";
-import type { ColumnarTile, WorkbookV3Cell, WorkbookV3SharedData, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
+import type { ColumnarTile, WorkbookCell, WorkbookSharedData, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
 import { StringInternPool, StyleTable } from "./string-pool.js";
 import { BitSet } from "./bitset.js";
@@ -25,7 +25,7 @@ export class ColumnarWorkbookStore {
     // Unlike cell revision, this changes even when an eviction and load cancel
     // each other out in the size of the resident set.
     evictionVersion = 0;
-    constructor(public shared: WorkbookV3SharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0, public useNormalRowHeight = false) {
+    constructor(public shared: WorkbookSharedData, public maximumDigitWidthPx = 7, public minimumRowHeightPx = 0, public useNormalRowHeight = false) {
         this.strings = new StringInternPool(shared.strings);
         this.styles = new StyleTable(shared.styles);
         for (const sheet of shared.sheets) {
@@ -71,7 +71,7 @@ export class ColumnarWorkbookStore {
         for (const size of shared.axisSizes ?? []) { if (size.pixels === null) this.resetAxisSize(size.sheetId, size.axis, size.index); else this.setAxisSize(size.sheetId, size.axis, size.index, size.pixels); if (size.hidden !== undefined) this.setAxisHidden(size.sheetId, size.axis, size.index, size.hidden); }
     }
     private defaultRowHeight(
-      sheet: WorkbookV3SharedData["sheets"][number],
+      sheet: WorkbookSharedData["sheets"][number],
     ): number {
       const metadata = sheet.metadata as unknown as
         | { defaultRowHeightCustom?: boolean }
@@ -119,7 +119,7 @@ export class ColumnarWorkbookStore {
         }
         this.revision++;
     }
-    updateAppearance(shared: WorkbookV3SharedData): void {
+    updateAppearance(shared: WorkbookSharedData): void {
         this.shared = shared;
         this.styles = new StyleTable(shared.styles);
         this.revision++;
@@ -183,7 +183,7 @@ export class ColumnarWorkbookStore {
         return result;
     }
     tileId(sheetId: string, row: number, column: number): string { this.sheet(sheetId); checkWorkbookCoordinate(row, column); return workbookTileId(sheetId, Math.floor(row / TILE_ROWS), Math.floor(column / TILE_COLS)); }
-    setCell(sheetId: string, row: number, column: number, cell: WorkbookV3Cell): string {
+    setCell(sheetId: string, row: number, column: number, cell: WorkbookCell): string {
         checkWorkbookCell(cell); this.styles.get(cell.styleId ?? 0);
         const id = this.tileId(sheetId, row, column);
         let tile = this.tiles.get(id);
@@ -197,7 +197,7 @@ export class ColumnarWorkbookStore {
         this.revision++;
         return id;
     }
-    getCell(sheetId: string, row: number, column: number): WorkbookV3Cell { const tile = this.tiles.get(this.tileId(sheetId, row, column)); return tile ? readTileCell(tile, tileOffset(row, column), this.strings) : { value: null }; }
+    getCell(sheetId: string, row: number, column: number): WorkbookCell { const tile = this.tiles.get(this.tileId(sheetId, row, column)); return tile ? readTileCell(tile, tileOffset(row, column), this.strings) : { value: null }; }
     /** Extract a single column once. Typed-array sorting avoids per-comparison cells/maps. */
     sortRows(sheetId: string, column: number, first = 0, count = this.sheet(sheetId).rowCount - first, descending = false, locale = this.shared.locale ?? "zh-CN", caseSensitive = false): Uint32Array {
         const sheet = this.sheet(sheetId);

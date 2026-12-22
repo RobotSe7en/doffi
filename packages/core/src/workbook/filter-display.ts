@@ -1,4 +1,4 @@
-import type { WorkbookModel } from '../runtime.js';
+import type { LegacyWorkbookModel } from '../runtime.js';
 import type { WorkbookValue } from '../contracts/workbook.js';
 import type { DeepReadonly } from '../runtime.js';
 import type { WorkbookReferenceLocation } from './reference.js';
@@ -8,7 +8,7 @@ import { createWorkbookNumberFormatter } from './number-formatter.js';
 
 /** Intrinsic format text for value-list filters; no screen width, fonts or
  * conditional rules enter calculation. Native scalar spellings remain valid. */
-export function createWorkbookFilterDisplay(model: WorkbookModel, context: WorkbookScalarContext, account: (units: number) => void, step: () => void): {
+export function createWorkbookFilterDisplay(model: LegacyWorkbookModel, context: WorkbookScalarContext, account: (units: number) => void, step: () => void): {
   text(at: WorkbookReferenceLocation, value: DeepReadonly<WorkbookValue>): string | undefined;
   dispose(): void;
 } {

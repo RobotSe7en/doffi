@@ -1,5 +1,5 @@
 import { DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { DocumentReadLimits, WorkbookV3SharedData, WorkbookCellStyles, WorkbookStyleApplication, KernelValue, SourceStyleMap } from "@doffi/core";
+import type { DocumentReadLimits, WorkbookSharedData, WorkbookCellStyles, WorkbookStyleApplication, KernelValue, SourceStyleMap } from "@doffi/core";
 import { font, fill, border, alignment, pattern, flag } from "../xlsx-export/style-values.js";
 import { empty } from "../export/xml.js";
 import { element, xstring } from "../xlsx-export/xml.js";
@@ -18,7 +18,7 @@ const entry = (value: KernelValue): { cssClass?: string; css?: string; numberFor
 const stable = (map: SourceStyleMap): string => JSON.stringify(Object.keys(map).sort().map(key => [key, map[key]]));
 /** Only appearance tables are patched. Native cellXf/dxf indexes and untouched
  * containers (including extensions) retain their original XML bytes. */
-export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, themeCss: string, limits: DocumentReadLimits, ruleStyles?: Map<string,number>): boolean {
+export function patchWorkbookStyles(files: Map<string, Uint8Array>, shared: WorkbookSharedData, themeCss: string, limits: DocumentReadLimits, ruleStyles?: Map<string,number>): boolean {
   const opc = openOpcFiles(files, { limits }, { nodes: 0 }), workbookPart = shared.nativeWorkbookPart ?? opc.related("", "officeDocument")!; let part = opc.related(workbookPart, "styles");
   const source = part ? decodeUtf8(files.get(part)!) : '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"></styleSheet>', parser = nativeXmlParser(source, limits), stack: { start: number; end: number; name: string }[] = [], containers = new Map<string, Container>(); let rootEnd = 0, rootStart = -1, rootSelfClosing = false, prefix = "";
   parser.on("opentag", tag => { const start = source.lastIndexOf("<", parser.position - 1); stack.push({ start, end: parser.position, name: tag.local }); if (stack.length === 1) { rootEnd = parser.position; rootSelfClosing = tag.isSelfClosing; prefix = tag.prefix ? tag.prefix + ":" : ""; } });

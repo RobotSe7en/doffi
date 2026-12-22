@@ -2,8 +2,9 @@ import { wordNodeChunk } from "@doffi/core";
 import { presentationDefinition, type PresentationDefinitionKind } from "./presentation-definitions.js";
 import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
 import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
-import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, WorkbookFormulaBridge, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
-import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookV3Cell, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
+import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookV3Styles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
+import { WorkbookFormulaBridge } from "@doffi/core/internal";
+import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookCell, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
 import { DetachedChunkStore, assertPackageVersion, sameVector } from "./detached-store.js";
 export { readDocumentOutline } from "./outline.js";
 export type { DocumentOutlineResult, DocumentChunkSummary, DocumentOutlineNode } from "./outline.js";
@@ -94,7 +95,7 @@ export interface SemanticChunkResult {
         readonly sheetId: string;
         readonly row: number;
         readonly column: number;
-        readonly cell: WorkbookV3Cell;
+        readonly cell: WorkbookCell;
     }[];
 }
 const fail = (message: string): never => { throw new DocumentError("InvalidOperation", message); };
@@ -447,7 +448,7 @@ export type AgentPatchOperation = {
     readonly sheetId: string;
     readonly row: number;
     readonly column: number;
-    readonly cell: WorkbookV3Cell;
+    readonly cell: WorkbookCell;
 } | {
     readonly op: "object";
     readonly chunkId: string;

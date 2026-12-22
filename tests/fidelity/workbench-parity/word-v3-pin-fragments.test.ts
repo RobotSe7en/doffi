@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
 import { strFromU8, unzipSync } from "../macos-1to1/word-zip.js";
@@ -34,7 +35,7 @@ it("renews a fragment lease when a changed page count changes its pinned buffer"
   pins.dispose(); expect(unpin).toHaveBeenCalledTimes(4);
 });
 async function fixture(kind: "paragraph" | "table", count?: number) {
-  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "long-pin-" + kind }));
+  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "long-pin-" + kind }));
   const html = kind === "paragraph" ? '<p data-node-id="long" style="margin:0;line-height:96px">' + Array.from({ length: count ?? 800 }, (_, i) => `长段行${i}<br>`).join("") + '</p>' : '<table data-node-id="giant" style="width:400pt;border-collapse:collapse"><tbody>' + Array.from({ length: count ?? 600 }, (_, i) => `<tr data-node-id="row${i}"><td data-node-id="cell${i}"><p data-node-id="text${i}" style="margin:0;line-height:96px">表格行${i}</p></td></tr>`).join("") + '</tbody></table>';
   files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   const metadata = JSON.parse(decoder.decode(files.get("metadata.json")!)), setup = { unit: "pt", width: 600, height: 240, margins: { top: 12, right: 12, bottom: 12, left: 12 } };
@@ -51,7 +52,7 @@ for (const kind of ["paragraph", "table"] as const) it(`keeps only the active mi
   try {
     const result = await harness.page.evaluate(async ({ data, kind }) => {
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "fragment", store, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement; let peakNodes = 0, peakPages = 0;
       const sample = (): void => { peakNodes = Math.max(peakNodes, canvas.element.shadowRoot.querySelectorAll("*").length); peakPages = Math.max(peakPages, canvas.window().mountedPages.length); };
       const observer = new MutationObserver(sample); observer.observe(canvas.element.shadowRoot, { childList: true, subtree: true });
@@ -126,7 +127,7 @@ it.each([true, false])("moves a typing lease and paints the new page while a sta
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
       const session = w.wordV3.createWordKernelSession({ actorId: "input-reflow", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
@@ -175,7 +176,7 @@ it("honors a newly selected page during redo refresh and advances queued typing 
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
       const session = w.wordV3.createWordKernelSession({ actorId: "queued-input", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
@@ -216,7 +217,7 @@ it("anchors a visible partial page to its input chunk, retaining fractional pref
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data);
       const session = w.wordV3.createWordKernelSession({ actorId: "partial-input", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts },
       });
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement, layout = canvas.layout;
@@ -258,7 +259,7 @@ it("reveals typing on a distant mounted caret even after a second viewport shift
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
       const session = w.wordV3.createWordKernelSession({ actorId: "distant-caret", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();
@@ -312,7 +313,7 @@ it("routes a mounted native footnote edit to the note story and persists it only
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), errors: string[] = [];
       const session = w.wordV3.createWordKernelSession({ actorId: "footnote-typing", store, clientOptions: { inlineFallback: true } });
       await session.open();
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message),
       });
       const canvas = editor.canvas, stage = canvas.stage as HTMLElement, native = canvas.element.shadowRoot.getSelection();

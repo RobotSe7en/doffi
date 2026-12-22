@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookNumberFormatter, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookNumberFormatter } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
@@ -17,7 +18,7 @@ export interface WorkbookRowTextLayouts {
 /** Empty cells contribute their font's normal line box, never the rotation,
  * wrapping or number-format literals of an invented cell value. The M is a
  * private font probe, like the column-width digits, and has no source offsets. */
-export function layoutWorkbookRowTexts(scope: HTMLElement, snapshot: WorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], formatter: WorkbookNumberFormatter,
+export function layoutWorkbookRowTexts(scope: HTMLElement, snapshot: LegacyWorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], formatter: WorkbookNumberFormatter,
   normalSpaceWidthPx: number, fontCache: Map<string, number>, fontKey: (input: WorkbookCellTextInput) => string = workbookRowFontKey, probes?: FontProbeCache): WorkbookRowTextLayouts {
   if (!inputs.length) return Object.freeze({ heights: Object.freeze([]), fonts: Object.freeze([]), usedFallbackLineMetrics: false });
   const document = scope.ownerDocument, view = document.defaultView;

@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
@@ -11,7 +11,7 @@ export interface WordRowSpacingView {
  * content scopes and physical-cell paint keep the source grid unchanged. */
 export function composeWordRowSpacing(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   scope?: HTMLTableElement,
 ): ReadonlyMap<string, WordRowSpacingView> {

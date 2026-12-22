@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, WorkbookCell, WorkbookSheet, WorkbookSnapshot } from "@doffi/core";
+import type { DeepReadonly, WorkbookSheet } from "@doffi/core";
+import type { LegacyWorkbookCell, LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { WorkbookCellSources } from "./cell-source.js";
 import type { WorkbookSourceCell } from "./cell-source.js";
 import { workbookCellFormat } from "./cell-format.js";
@@ -15,13 +16,13 @@ export class WorkbookRowSourcePrototypes {
   private retainedNodes = 0;
   private disposed = false;
   private readonly sheet: DeepReadonly<WorkbookSheet>;
-  constructor(private readonly scope: HTMLElement, private readonly snapshot: WorkbookSnapshot, private readonly sheetId: string) {
+  constructor(private readonly scope: HTMLElement, private readonly snapshot: LegacyWorkbookSnapshot, private readonly sheetId: string) {
     const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId);
     if (!sheet) throw new DocumentError("InvalidOperation", "Workbook typography prototypes require a source worksheet.");
     this.sheet = sheet;
   }
   get nodes(): number { return this.retainedNodes; }
-  get(cell: WorkbookCell): WorkbookSourceCell | undefined {
+  get(cell: LegacyWorkbookCell): WorkbookSourceCell | undefined {
     if (this.disposed) throw new DocumentError("InvalidOperation", "Workbook typography prototypes have been disposed.");
     if (!checkedPlainWorkbookCell(cell)) return undefined;
     const format = workbookCellFormat(this.sheet, cell, cell), key = JSON.stringify(format), known = this.values.get(key);

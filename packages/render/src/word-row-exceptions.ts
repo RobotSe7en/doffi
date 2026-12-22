@@ -1,5 +1,5 @@
 import { DocumentError, wordRowExceptionProperties } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
@@ -13,7 +13,7 @@ export function wordRowGeometryProperties(css: Readonly<Record<string, string>>)
  * grid, rowspans and source selection remain one tree; text is never scaled. */
 export function composeWordRowExceptions(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   scope?: HTMLTableElement,
 ): void {

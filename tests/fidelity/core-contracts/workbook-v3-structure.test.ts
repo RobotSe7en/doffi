@@ -1,9 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookV3SharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import type { WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
 
 async function fixture() {
-  const shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: 1000, columnCount: 26, tileIds: ["s1.t0.0", "s1.t1.0"] }, { sheetId: "s2", name: "Sheet2", rowCount: 1000, columnCount: 26, tileIds: ["s2.t0.0", "s2.t1.0", "s2.t2.0"] }], strings: [""], styles: [null], dateSystem: "1900" };
+  const shared: WorkbookSharedData = { sheets: [{ sheetId: "s1", name: "Sheet1", rowCount: 1000, columnCount: 26, tileIds: ["s1.t0.0", "s1.t1.0"] }, { sheetId: "s2", name: "Sheet2", rowCount: 1000, columnCount: 26, tileIds: ["s2.t0.0", "s2.t1.0", "s2.t2.0"] }], strings: [""], styles: [null], dateSystem: "1900" };
   const engine = new ColumnarWorkbookStore(shared);
   engine.setCell("s1", 0, 0, { value: 2 }); engine.setCell("s1", 300, 0, { value: 4 }); engine.setCell("s1", 1, 1, { value: 2, formula: "=A1" }); engine.setCell("s2", 0, 0, { value: 2, formula: "=Sheet1!A1" });
   engine.setCell("s1", 0, 1, { value: 3 }); engine.setCell("s2", 300, 0, { value: "cold ordinary" }); engine.setCell("s2", 600, 0, { value: 3, formula: "=Sheet1!B1" });
@@ -69,7 +69,7 @@ it("keeps a concurrent live formula registered when receiving metadata-only cata
 
 it("drops native range owners whose complete target is deleted", async () => {
   const store = await fixture(), styles = await store.readStyles();
-  const shared = styles.tokens.workbook!.data as unknown as WorkbookV3SharedData;
+  const shared = styles.tokens.workbook!.data as unknown as WorkbookSharedData;
   await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: shared.sheets.map(sheet => sheet.sheetId === "s1" ? { ...sheet, metadata: { defaultColumnWidth: 8.43, rowDimensions: [], columnDimensions: [], hyperlinks: [{ range: { from: { row: 0, column: 0 }, to: { row: 0, column: 0 } }, url: "https://example.test/" }] } } : sheet) } as never } }, styles.themeCss);
   const s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open();
   await s.deleteRows("s1", 0); expect((s.getStyles().workbook.sheets[0]!.metadata as any).hyperlinks).toEqual([]);
@@ -77,7 +77,7 @@ it("drops native range owners whose complete target is deleted", async () => {
 });
 
 it("drops an AutoFilter sort when its only sort column is deleted", async () => {
-  const store = await fixture(), styles = await store.readStyles(), shared = styles.tokens.workbook!.data as unknown as WorkbookV3SharedData;
+  const store = await fixture(), styles = await store.readStyles(), shared = styles.tokens.workbook!.data as unknown as WorkbookSharedData;
   const autoFilter = { range: { from: { row: 0, column: 0 }, to: { row: 20, column: 2 } }, columns: [], sort: { range: { from: { row: 1, column: 0 }, to: { row: 20, column: 2 } }, keys: [{ column: 1, descending: false }], caseSensitive: false, method: "none" } };
   await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: shared.sheets.map(sheet => sheet.sheetId === "s1" ? { ...sheet, metadata: { defaultColumnWidth: 8.43, rowDimensions: [], columnDimensions: [], autoFilter } } : sheet), filterOverrides: { s1: { state: { autoFilter } } } } as never } }, styles.themeCss);
   const s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open();
@@ -88,7 +88,7 @@ it("drops an AutoFilter sort when its only sort column is deleted", async () => 
 });
 it("renames using only indexed formula tiles and deletes without reading surviving ordinary cold tiles", async () => {
   for (const remove of [false, true]) {
-    const store = await fixture(), styles = await store.readStyles(), shared = styles.tokens.workbook!.data as unknown as WorkbookV3SharedData;
+    const store = await fixture(), styles = await store.readStyles(), shared = styles.tokens.workbook!.data as unknown as WorkbookSharedData;
     // A surviving sheet's first tile need not contain a formula. Catalog deltas need no base read.
     await store.writeStyles({ ...styles.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, sheets: shared.sheets.map(sheet => sheet.sheetId === "s2" ? { ...sheet, tileIds: ["s2.t1.0", "s2.t0.0", "s2.t2.0"] } : sheet) } as never } }, styles.themeCss);
     const read = vi.spyOn(store, "readChunk"), s = createWorkbookKernelSession({ store, actorId: "h", clientOptions: { inlineFallback: true } }); await s.open(); read.mockClear();

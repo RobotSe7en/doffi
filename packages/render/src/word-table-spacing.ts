@@ -1,4 +1,4 @@
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle } from "./view-nodes.js";
 import { wordTablePropertyResolver } from "./word-table-properties.js";
@@ -148,7 +148,7 @@ function correctCollapsedCellPadding(table: HTMLTableElement, legacy = false): v
 
 /** Native spacing is authoritative over an earlier CSS projection. Nested
  * tables resolve their own spacing instead of inheriting a browser variable. */
-export function composeWordTableSpacing(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
+export function composeWordTableSpacing(document: Document, model: LayoutSource, scope?: HTMLTableElement): void {
   const snapshot = model.snapshot(),
     tables = new Map(snapshot.metadata.word?.tables.map((table) => [table.nodeId, table] as const)),
     mode = snapshot.metadata.word?.compatibilityMode,

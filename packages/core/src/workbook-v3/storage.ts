@@ -2,10 +2,10 @@ import { decodeText } from "../document/package.js";
 import { assetDigest, validateAssetFormat } from "../document/assets.js";
 import { serializeOwnedManifest, decodeChunkManifest, encodeChunkManifest, decodeOpLogFrame, encodeOpLogFrame, encodeStyleTokens, encodeThemeCss, encodeSuggestionOverlay, decodeSuggestionOverlay } from "../chunk-package/codec.js";
 import { decodeWorkbookTile } from "./codec.js";
-import type { WorkbookV3PackageStore } from "./types.js";
+import type { WorkbookPackageStore } from "./types.js";
 import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 /** Host/test adapter for binary tile snapshots; Phase 1's generic snapshot store stays unchanged. */
-export class InMemoryWorkbookChunkStore implements WorkbookV3PackageStore {
+export class InMemoryWorkbookChunkStore implements WorkbookPackageStore {
     readonly managesAssetIndex = true;
     private manifest: ChunkManifest;
     private manifestDirty = true;

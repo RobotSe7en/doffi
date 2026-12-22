@@ -18,7 +18,7 @@ afterAll(async () => { await harness?.close(); });
 it.each(["source", "styles", "allocation"])("cleans a rejected %s candidate and permits a fresh exact refresh", async cause => {
   const result = await harness.page.evaluate(async ({ data, cause }) => {
     const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "toc-guards", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const canvas = editor.canvas, root = canvas.element.shadowRoot, initialListeners = session.changeListeners.size;
     const fields = [...session.getStyles().word.metadata.word.fields, ...session.loadedChunkIds.flatMap((id: string) => session.getChunk(id).records.filter((r: any) => r.field === "fields").map((r: any) => r.value))], field = fields.find((value: any) => /^\s*TOC\b/i.test(value.instruction)), target = session.readOutline().slice(-1)[0];
     const prototype = w.wordV3.OffscreenMeasurePool.prototype, measure = prototype.measureAll, refresh = session.refreshTocField.bind(session), reserve = canvas.reserveMeasurementSpace.bind(canvas), adopt = canvas.adoptMeasurements.bind(canvas), create = document.createElement;
@@ -60,7 +60,7 @@ it("repaginates unchanged TOC body units at a new inset with the same fragments 
     const w = window as unknown as Record<string, any>;
     const session = w.wordV3.createWordKernelSession({ actorId: "toc-reflow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
     await session.open();
-    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
       session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts },
     });
     try {

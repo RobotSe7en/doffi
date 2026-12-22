@@ -1,5 +1,5 @@
 import {DocumentError, SourceStyleResolver} from "@doffi/core";
-import type {WorkbookConditionalRule, WorkbookDataValidation, WorkbookV3NativeVisualRule, WorkbookV3SharedData, DocumentReadLimits, WorkbookSheet} from "@doffi/core";
+import type {WorkbookConditionalRule, WorkbookDataValidation, WorkbookV3NativeVisualRule, WorkbookSharedData, DocumentReadLimits, WorkbookSheet} from "@doffi/core";
 import {rangeRef,xstring} from "../xlsx-export/xml.js";
 import {escapeXml,escapeXmlAttr as esc} from "../ooxml/xml-escape.js";
 import {themeSlots} from "../xlsx/colors.js";
@@ -27,7 +27,7 @@ function validation(rule:WorkbookDataValidation) {
  * rows continue through the streaming worksheet adapter. */
 export class WorkbookRuleWriter {
     private readonly resolver: SourceStyleResolver;
-    constructor(readonly shared:WorkbookV3SharedData,css:string,limits:DocumentReadLimits,private readonly dxfs:ReadonlyMap<string,number>) {
+    constructor(readonly shared:WorkbookSharedData,css:string,limits:DocumentReadLimits,private readonly dxfs:ReadonlyMap<string,number>) {
         this.resolver=new SourceStyleResolver([css],limits);
     }
     private color(name:string) {

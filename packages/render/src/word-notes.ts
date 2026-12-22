@@ -1,12 +1,8 @@
 import { setContinuationHeader } from "./repeated-header.js";
 import { wordNoteSpecials } from "./word-note-specials.js";
 import { DocumentError } from "@doffi/core";
-import type {
-  ContentDocumentModel,
-  DeepReadonly,
-  WordMetadata,
-  DocumentSection,
-} from "@doffi/core";
+import type { DeepReadonly, WordMetadata, DocumentSection } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits, RenderedPage } from "./contracts.js";
 import type { PreviewSource } from "./source-index.js";
 import { markViewNode, measureViewContent, ownViewAttribute, ownViewStyle } from "./view-nodes.js";
@@ -27,7 +23,7 @@ export interface WordNoteLayout {
  * page reservations and continuation clips are derived from one measured flow. */
 export function composeWordNotes(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   source: PreviewSource,
   limits: Readonly<RenderLimits>,
   contentBottom?: (index: number) => number | undefined,

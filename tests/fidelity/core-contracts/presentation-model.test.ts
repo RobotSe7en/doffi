@@ -1,12 +1,13 @@
 import { openContent as openDocument } from "../shared/read-only-fixtures.js";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { describe, expect, test } from "vitest";
-import { createPresentation, DocumentError, getContractJsonSchema, parseContract, readPresentationGeometry } from "@doffi/core";
+import { DocumentError, getContractJsonSchema, parseContract, readPresentationGeometry } from "@doffi/core";
+import { createPresentationSource } from "@doffi/core/internal";
 import type { Annotation, DocumentErrorCode, PresentationDocumentMetadata } from "@doffi/core";
 import { readOnlyFiles } from "../shared/read-only-fixtures.js";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder();
-const initial = () => new Map(createPresentation({ documentId: "deck" }));
+const initial = () => new Map(createPresentationSource({ documentId: "deck" }));
 const json = (files: Map<string, Uint8Array>, path: string, data: unknown): void => { files.set(path, encoder.encode(JSON.stringify(data))); };
 const source = (files: Map<string, Uint8Array>): string => decoder.decode(files.get("content.html"));
 const metadata = (files: Map<string, Uint8Array>): PresentationDocumentMetadata => JSON.parse(decoder.decode(files.get("metadata.json"))) as PresentationDocumentMetadata;
@@ -45,7 +46,7 @@ describe("Presentation package model", () => {
 
   test("supports explicit title, locale and page size without HTML injection", () => {
     const title = '中文<&"标题😀';
-    const model = openDocument(createPresentation({ documentId: "custom", title, locale: "zh-Hans", size: { unit: "pt", width: 720, height: 540 } }));
+    const model = openDocument(createPresentationSource({ documentId: "custom", title, locale: "zh-Hans", size: { unit: "pt", width: 720, height: 540 } }));
     expect(model.snapshot().metadata).toMatchObject({ title, locale: "zh-Hans", presentation: { size: { width: 720, height: 540 } } });
     expect(model.snapshot().html).toContain("&lt;&amp;");
     expect(model.getNode("layout-body")!.attributes["data-office-width"]).toBe("648");
@@ -69,7 +70,7 @@ describe("Presentation package model", () => {
   });
 
   test("isolates bytes, source snapshots and different document identities", () => {
-    const files = initial(), first = openDocument(files), second = openDocument(createPresentation({ documentId: "other" }));
+    const files = initial(), first = openDocument(files), second = openDocument(createPresentationSource({ documentId: "other" }));
     const snapshot = first.snapshot();
     files.get("metadata.json")!.fill(0); files.clear();
     expect(Reflect.set(snapshot.metadata.presentation!.size, "width", 1)).toBe(false);
@@ -217,10 +218,10 @@ describe("Presentation package model", () => {
     const files = initial(); addText(files, "text-a");
     files.set("content.html", encoder.encode(source(files).replace('data-node-id="text-a"', 'onclick="alert(1)" data-node-id="text-a"')));
     expectFailure(() => openDocument(files));
-    expectFailure(() => createPresentation({ documentId: "d" }, { limits: { maxNodes: 5 } }), "ResourceLimitExceeded");
-    expectFailure(() => createPresentation({ documentId: "d", size: { unit: "pt", width: -1, height: 1 } }));
-    expectFailure(() => createPresentation({ documentId: "" }));
-    expectFailure(() => createPresentation({ documentId: "d", title: "\ud800" }));
-    expectFailure(() => createPresentation({ documentId: "d", title: "\u0000" }));
+    expectFailure(() => createPresentationSource({ documentId: "d" }, { limits: { maxNodes: 5 } }), "ResourceLimitExceeded");
+    expectFailure(() => createPresentationSource({ documentId: "d", size: { unit: "pt", width: -1, height: 1 } }));
+    expectFailure(() => createPresentationSource({ documentId: "" }));
+    expectFailure(() => createPresentationSource({ documentId: "d", title: "\ud800" }));
+    expectFailure(() => createPresentationSource({ documentId: "d", title: "\u0000" }));
   });
 });

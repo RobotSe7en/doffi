@@ -1,5 +1,6 @@
 import { DocumentError, evaluatePresentationPreset } from "@doffi/core";
-import type { DeepReadonly, WorkbookNumberFormatter, WorkbookObject, WorkbookSnapshot } from "@doffi/core";
+import type { DeepReadonly, WorkbookNumberFormatter, WorkbookObject } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
 import { strokeAttributes } from "../drawing/appearance.js";
@@ -97,7 +98,7 @@ export class WorkbookDrawingLayoutCache {
 /** Build one detached object layer against the same dimensions and pane frame
  * as the cells. Source order controls stacking. All panes share one candidate
  * resource lease, while each owns fresh view nodes, projections and SVG IDs. */
-export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookSnapshot,
+export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: LegacyWorkbookSnapshot,
   frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, assetSource: WorkbookAssetSource, chartSource: WorkbookChartSource,
   formatter: WorkbookNumberFormatter, signal: AbortSignal, input: WorkbookDrawingLayoutLimits = {}, forPrint = false,

@@ -3,7 +3,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { build } from "vite";
-import { InMemoryChunkStore, createWordKernelSession, createWordDocument, createWordChunkPlan, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import type { WordMetadata, WordDocumentMetadata, WordNodeView, WordKernelSession } from "@doffi/core";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx, readDocumentZip } from "@doffi/office";
 import { writeOpcZip } from "../../../packages/office/src/document-zip.js";
@@ -40,7 +41,7 @@ function fixture(body: string, extras: Record<string, string> = {}): Uint8Array 
 }
 function empty(id = "word-field-test"): InMemoryChunkStore { return new InMemoryChunkStore({ formatVersion: 2, documentId: id, kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} }); }
 async function imported(bytes: Uint8Array, blocksPerChunk = 2, tableRowsPerChunk = 128): Promise<InMemoryChunkStore> { const store = empty(); await importDocxToChunkedPackage(bytes, store, { documentId: "word-field-test", blocksPerChunk, tableRowsPerChunk, unsupportedContent: "reject" }); return store; }
-const word = { ...openDocument(createWordDocument({ documentId: "field-pure" }), { kind: "document" }).snapshot().metadata.word!, bibliography: { style: "APA", sources: [{ tag: "Ref2026", sourceType: "Book", title: "Document Semantics", authors: [{ first: "Ada", last: "Lovelace" }], year: "2026", publisher: "Example Press" }] } } as unknown as WordMetadata;
+const word = { ...openDocument(createWordDocumentSource({ documentId: "field-pure" }), { kind: "document" }).snapshot().metadata.word!, bibliography: { style: "APA", sources: [{ tag: "Ref2026", sourceType: "Book", title: "Document Semantics", authors: [{ first: "Ada", last: "Lovelace" }], year: "2026", publisher: "Example Press" }] } } as unknown as WordMetadata;
 function cell(nodeId: string, text: string, attrs: Record<string, string> = {}): WordNodeView { return { nodeId, kind: "cell", tagName: "td", attributes: attrs, properties: {}, children: [], text }; }
 function table(matrix: readonly (readonly WordNodeView[])[]): WordNodeView { return { nodeId: "table", kind: "table", tagName: "table", attributes: {}, properties: {}, children: matrix.map((children, index) => ({ nodeId: "row" + index, kind: "row", tagName: "tr", attributes: {}, properties: {}, children })) }; }
 
@@ -68,7 +69,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     expect(evaluateWordV3FieldInstruction(deep)).toBeUndefined();
   });
   it("resolves current document properties and sequence values without introducing another source", () => {
-    const metadata = { ...openDocument(createWordDocument({ documentId: "field-properties" }), { kind: "document" }).snapshot().metadata, title: "Current Title", word: { ...word, properties: { creator: "Current Author", subject: "Current Subject", keywords: "current keywords" } } } as unknown as WordDocumentMetadata;
+    const metadata = { ...openDocument(createWordDocumentSource({ documentId: "field-properties" }), { kind: "document" }).snapshot().metadata, title: "Current Title", word: { ...word, properties: { creator: "Current Author", subject: "Current Subject", keywords: "current keywords" } } } as unknown as WordDocumentMetadata;
     for (const [instruction, expected] of [["TITLE", "Current Title"], ["AUTHOR", "Current Author"], ["LASTSAVEDBY", "Current Author"], ["SUBJECT", "Current Subject"], ["KEYWORDS", "current keywords"], ["DOCPROPERTY Title", "Current Title"], ["DOCPROPERTY Creator", "Current Author"]]) expect(evaluateWordV3FieldInstruction(instruction!, { metadata })).toBe(expected);
     expect(evaluateWordV3FieldInstruction("SEQ Figure", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("8");
     expect(evaluateWordV3FieldInstruction("SEQ Figure \\h", { fieldId: "seq", seqValues: new Map([["seq", 8]]) })).toBe("");
@@ -121,7 +122,7 @@ describe("Word v3 bounded pure field evaluation", () => {
     } finally { format.mockRestore(); await session.dispose(); }
   });
   it("counts section pages and resolves inline targets through their outer block without scanning shared chunks", () => {
-    const shared = createWordChunkPlan(openDocument(createWordDocument({ documentId: "field-index" }), { kind: "document" })).styles.word, section0 = shared.metadata.sections[0]!;
+    const shared = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "field-index" }), { kind: "document" })).styles.word, section0 = shared.metadata.sections[0]!;
     const index = new WordLayoutIndex({ ...shared, metadata: { ...shared.metadata, sections: [section0, { ...section0, sectionId: "s1", rootNodeId: "s1" }] }, chunks: [0, 1, 2].map(i => ({ ...shared.chunks[0]!, chunkId: "c" + i, sectionIndex: i < 2 ? 0 : 1, topNodeIds: ["p" + i] })) });
     for (const [id, pages] of [["c0", 2], ["c1", 3], ["c2", 4]] as const) index.updateChunkMetrics(id, { estimated: false, heightPx: index.pitchForChunk(id) * pages, pageCount: pages, blocks: [{ blockId: "p" + id.slice(1), relTopPx: 20, heightPx: 20, startPage: pages - 1, endPage: pages - 1, splitOffsets: [] }] });
     expect(index.sectionPageCount(0)).toBe(5); expect(index.sectionPageCount(1)).toBe(4); expect(wordV3NodePage(index, "c1", "inline-bookmark", "p1")).toBe(4);
@@ -151,7 +152,7 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const store = await imported(fixture(paragraph("前文") + formulaTable(sliced ? 40 : 3) + section()), 2, sliced ? 16 : 128);
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "formula", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordV3Editor;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
         const views = editor.canvas.layout.chunkIds.map(id => session.getChunk(id)!), field = views.flatMap(v => v.records).find(r => r.field === "fields" && String((r.value as Record<string, unknown>).instruction).startsWith("="))!.value as unknown as WordMetadata["fields"][number];
@@ -232,7 +233,7 @@ describe("Word v3 fields on the shared browser canvas", () => {
     const store = await imported(writeOpcZip(parts), 2);
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "headers", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordV3Editor;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
       try {
         await editor.ready; await editor.canvas.measureAll();
         const headerStory = session.getStyles().word.metadata.word!.stories.find(story => story.kind === "header")!, descriptors = session.getStyles().word.chunks.filter(chunk => chunk.storyIds.includes(headerStory.storyId));
@@ -301,7 +302,7 @@ it("refreshes TOF/INDEX/TOA/BIBLIOGRAPHY through isolated measured candidates, o
   const store = await imported(directoryFixture(), 2);
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "directories", store, clientOptions: { inlineFallback: true } }) as WordKernelSession; await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordV3Editor;
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) }) as import("../../../packages/editor/src/word-v3/editor.js").WordEditorController;
     try {
       await editor.ready; await editor.canvas.measureAll(); await editor.refresh();
       const definitions = session.loadedChunkIds.flatMap(id => session.getChunk(id)!.records).filter(record => record.field === "fields").map(record => record.value as unknown as WordMetadata["fields"][number]), ids = definitions.filter(field => /^(?:TOC|INDEX|TOA|BIBLIOGRAPHY)\b/.test(field.instruction.trim())).map(field => field.nodeId);

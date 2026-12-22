@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { createWorkbookScalarEvaluator } from "../../../packages/core/src/index.js";
+import { createWorkbookScalarEvaluator } from "../../../packages/core/src/internal.js";
 import type { WorkbookValue } from "../../../packages/core/src/index.js";
 import { scalarWorkbook } from "../shared/workbook-scalar-fixture.js";
 const origin = { sheetId: "sheet-1", row: 10, column: 10 };

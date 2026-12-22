@@ -36,15 +36,15 @@ export interface ContentDocumentSnapshot {
   readonly metadata: DeepReadonly<ContentDocumentMetadata>;
   readonly annotations: readonly DeepReadonly<Annotation>[];
 }
-export interface WorkbookSnapshot {
+export interface LegacyWorkbookSnapshot {
   readonly manifest: DeepReadonly<WorkbookManifest>;
   readonly styles: readonly DeepReadonly<ContextStyle>[];
   readonly metadata: DeepReadonly<WorkbookDocumentMetadata>;
   readonly annotations: readonly DeepReadonly<Annotation>[];
   readonly content?: { readonly path: string; readonly html: string };
 }
-export type DocumentSnapshot = ContentDocumentSnapshot | WorkbookSnapshot;
-export interface WorkbookCell extends WorkbookCoordinate {
+export type DocumentSnapshot = ContentDocumentSnapshot | LegacyWorkbookSnapshot;
+export interface LegacyWorkbookCell extends WorkbookCoordinate {
   readonly sheetId: string;
   readonly value: DeepReadonly<WorkbookValue>;
   readonly formula?: DeepReadonly<WorkbookFormulaSource>;
@@ -53,7 +53,7 @@ export interface WorkbookCell extends WorkbookCoordinate {
   readonly cssClass?: string;
   readonly formatId?: string;
 }
-export interface WorkbookWindow extends WorkbookCoordinate {
+export interface LegacyWorkbookWindow extends WorkbookCoordinate {
   readonly sheetId: string;
   readonly rows: number;
   readonly columns: number;
@@ -103,12 +103,12 @@ export interface ContentDocumentModel {
   getAsset?(path: string, maxBytes?: number): Uint8Array | undefined;
   serialize(): DocumentPackage;
 }
-export interface WorkbookModel {
+export interface LegacyWorkbookModel {
   readonly kind: "workbook";
-  snapshot(): WorkbookSnapshot;
+  snapshot(): LegacyWorkbookSnapshot;
   getNode(nodeId: string): DocumentNode | undefined;
-  getCell(sheetId: string, row: number, column: number): WorkbookCell | undefined;
-  readWindow(window: WorkbookWindow): readonly WorkbookCell[];
+  getCell(sheetId: string, row: number, column: number): LegacyWorkbookCell | undefined;
+  readWindow(window: LegacyWorkbookWindow): readonly LegacyWorkbookCell[];
   /** Copy one manifest-declared asset without serializing cell chunks. The
    * optional byte budget is checked before allocating the returned copy. */
   getAsset(path: string, maxBytes?: number): Uint8Array | undefined;
@@ -116,7 +116,7 @@ export interface WorkbookModel {
   resolveReference(expression: string, origin: WorkbookReferenceLocation): WorkbookReferenceResult;
   serialize(): DocumentPackage;
 }
-export type DocumentModel = ContentDocumentModel | WorkbookModel;
+export type DocumentModel = ContentDocumentModel | LegacyWorkbookModel;
 
 export interface DocumentNodeChange {
   readonly nodeId: string;

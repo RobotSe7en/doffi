@@ -1,6 +1,8 @@
+import * as internal from "@doffi/core/internal";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { InMemoryChunkStore, createWordKernelSession, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { importDocxToChunkedPackage, exportChunkedPackageToDocx } from "../../../packages/office/src/docx-chunk-codec.js";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { strFromU8, unzipSync } from "fflate";
@@ -25,7 +27,7 @@ it("edits an imported comment body through the same Word v3 transaction and nati
 });
 
 it("keeps paragraph marks directly owned by paragraphs when a whole imported paragraph is formatted and linked", async () => {
-  const core = await import("@doffi/core"), initial = core.createWordChunkPlan(core.openDocument(core.createWordDocument({ documentId: "mark-seed" }), { kind: "document" })), seed = new core.InMemoryChunkStore(initial.manifest);
+  const core = await import("@doffi/core"), initial = internal.createWordChunkPlan(internal.openDocument(internal.createWordDocumentSource({ documentId: "mark-seed" }), { kind: "document" })), seed = new core.InMemoryChunkStore(initial.manifest);
   await seed.writeStyles(initial.styles.tokens, initial.styles.themeCss); for (const snapshot of initial.snapshots) await seed.commitChunkSnapshot(snapshot.chunkId, core.encodeChunkSnapshot(snapshot), 0);
   const first = core.createWordKernelSession({ store: seed, actorId: "seed", clientOptions: { inlineFallback: true } }); await first.open(); await first.insertText("paragraph-1", 0, "Paragraph link𠀀"); await first.flush();
   const native = await exportChunkedPackageToDocx(seed); await first.dispose();

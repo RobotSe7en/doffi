@@ -4,7 +4,7 @@ import { createOpaqueId } from "../identifiers.js";
 import { DocumentError } from "../errors.js";
 import { workbookV3ShiftRange } from "./structure.js";
 import type { WorkbookV3Catalog, WorkbookV3AxisEdit } from "./structure.js";
-import type { WorkbookV3Range, WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSheetRange, WorkbookSheetDescriptor } from "./types.js";
 
 const body = z.string().max(32767).refine(value => !/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(value));
 const name = z.string().trim().min(1).max(255).refine(value => !/tc=\{/i.test(value));
@@ -31,14 +31,14 @@ export const commentEditSchema = z.discriminatedUnion("kind", [
     z.strictObject({kind:z.literal("reanchor"), ...target, range}),
 ]);
 export type WorkbookV3CommentEdit = z.infer<typeof commentEditSchema>;
-type Commands = {kind:"clear";ranges:readonly WorkbookV3Range[]} |
-    {kind:"copy"|"cut";range:WorkbookV3Range;target:{sheetId:string;row:number;column:number};id:string} |
+type Commands = {kind:"clear";ranges:readonly WorkbookSheetRange[]} |
+    {kind:"copy"|"cut";range:WorkbookSheetRange;target:{sheetId:string;row:number;column:number};id:string} |
     {kind:"comment";sheetId:string;edit:WorkbookV3CommentEdit};
 const uuid = () => "{" + createOpaqueId().toUpperCase() + "}";
 const invalid = (message:string):never => {throw new DocumentError("InvalidOperation",message);};
 const missing = ():never => { throw new DocumentError("RevisionConflict","The comment changed during review."); };
 
-export function workbookCommentThreads(sheet: WorkbookV3Sheet, edits:readonly WorkbookV3AxisEdit[] = []): readonly WorkbookV3CommentThread[] {
+export function workbookCommentThreads(sheet: WorkbookSheetDescriptor, edits:readonly WorkbookV3AxisEdit[] = []): readonly WorkbookV3CommentThread[] {
     const threads = sheet.commentThreads ?? [];
     if (!threads.length || (sheet.commentAxis ?? 0) === edits.length) return threads;
     return threads.map(thread => {
@@ -87,7 +87,7 @@ function apply(threads:WorkbookV3CommentThread[], edit:WorkbookV3CommentEdit) {
         thread.replies.filter(r=>r!==reply).map(r=>r.parentId===reply.id ? {...r,parentId:reply.parentId ?? thread.root.id} : r);
 }
 
-function contains(area: WorkbookV3Range, t:WorkbookV3CommentThread):boolean {
+function contains(area: WorkbookSheetRange, t:WorkbookV3CommentThread):boolean {
     const at=t.range?.from;
     return !!at && at.row>=area.from.row && at.row<=area.to.row && at.column>=area.from.column && at.column<=area.to.column;
 }
@@ -98,7 +98,7 @@ function duplicate(thread:WorkbookV3CommentThread):WorkbookV3CommentThread {
     const {original:_, ...rest}=thread;
     return {...rest, id:(thread.format==="modern" ? "xlsx-thread-" : "xlsx-note-")+root.id, version:uuid(), root,replies:thread.replies.map(clone)};
 }
-export function cloneWorkbookComments(sheet:WorkbookV3Sheet, axes:readonly WorkbookV3AxisEdit[]):readonly WorkbookV3CommentThread[] {
+export function cloneWorkbookComments(sheet:WorkbookSheetDescriptor, axes:readonly WorkbookV3AxisEdit[]):readonly WorkbookV3CommentThread[] {
     return workbookCommentThreads(sheet,axes).map(duplicate);
 }
 /** Execute at the same transaction boundary as an accompanying cut, clear or paste. */

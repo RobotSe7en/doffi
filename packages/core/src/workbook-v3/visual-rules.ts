@@ -119,7 +119,7 @@ export function validateWorkbookV3VisualRule(rule: WorkbookV3NativeVisualRule): 
 interface CachedRule { readonly revision: number; readonly resolved?: WorkbookV3ResolvedVisualRule; readonly reason?: string }
 /** Revision-bound rule statistics remain Worker-owned. Only numeric endpoints,
  * small icon references and eligible visible coordinates cross the RPC. */
-export class WorkbookV3VisualRules implements WorkbookV3VisualRuleReader {
+export class WorkbookVisualRuleEngine implements WorkbookV3VisualRuleReader {
   private readonly cache = new Map<string, CachedRule>();
   constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaBridge, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>, private readonly scalarRules: (sheetId: string, coordinates: readonly WorkbookCoordinate[]) => Promise<WorkbookRuleReadResponse>) {
     const identities = new Set<string>();

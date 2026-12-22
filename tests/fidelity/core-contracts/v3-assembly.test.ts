@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { openDocument, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles } from "@doffi/core";
+import { decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { assembleWorkbookForRender } from "../../../packages/node/src/v3/assembly.js";
 import { readSemanticChunk } from "../../../packages/node/src/v3/agent-bridge.js";
 import { nativeStore } from "../shared/v3-fixtures.js";

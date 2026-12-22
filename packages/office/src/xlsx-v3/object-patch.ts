@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookChartEdit, WorkbookDrawingChange, WorkbookMetadata, WorkbookV3Sheet, DocumentReadLimits, DeepReadonly } from "@doffi/core";
+import type { WorkbookChartEdit, WorkbookDrawingChange, WorkbookMetadata, WorkbookSheetDescriptor, DocumentReadLimits, DeepReadonly } from "@doffi/core";
 import { A, C, R, attr, child, elements, xml, setXmlAttr } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
@@ -119,7 +119,7 @@ function chartPart(root: XmlNode, edit: WorkbookChartEdit, numericCategories: bo
 }
 
 export function patchWorkbookObjects(files: Map<string, Uint8Array>, part: string,
-    chartPath: (id: string) => string | undefined, sheet: WorkbookV3Sheet,
+    chartPath: (id: string) => string | undefined, sheet: WorkbookSheetDescriptor,
     workbook: DeepReadonly<WorkbookMetadata>, limits: DocumentReadLimits): void {
     const root = xml(files.get(part)!, part, limits, { nodes: 0 });
     const objects = new Map((workbook.objects ?? []).filter(o => o.sheetId === sheet.sheetId).map(o => [o.nativeId, o]));

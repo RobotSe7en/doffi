@@ -1,10 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { createPresentation, openDocument, createPresentationChunkPlan, createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, slideNodeHtml, encodeSyncFrame, decodeChunkManifest, InMemorySyncRelay } from "../../../packages/core/src/index.js";
+import { createPresentationKernelSession, InMemoryChunkStore, encodeChunkSnapshot, slideNodeHtml, encodeSyncFrame, decodeChunkManifest, InMemorySyncRelay } from "../../../packages/core/src/index.js";
+import { createPresentationSource, openDocument, createPresentationChunkPlan } from "../../../packages/core/src/internal.js";
 import type { SyncTransport, OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 import { slideMarksStyle } from "../../../packages/core/src/presentation-v3/slide-projection.js";
 import type { PresentationTextFormat } from "../../../packages/core/src/presentation-v3/index.js";
 async function fixture(imported = false, decorated = false, transport?: SyncTransport, unwrapped = false) {
-  const files = new Map(createPresentation({ documentId: "daily-ppt" }));
+  const files = new Map(createPresentationSource({ documentId: "daily-ppt" }));
   if (imported) { const decoder = new TextDecoder(), encoder = new TextEncoder(), metadata = JSON.parse(decoder.decode(files.get("metadata.json"))); metadata.presentation.objects.push({ kind: "text", nodeId: "imported-text" }); files.set("metadata.json", encoder.encode(JSON.stringify(metadata))); files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")).replace('</section><section', '<div data-node-id="imported-text" data-office-kind="text" data-office-x="20" data-office-y="20" data-office-width="200" data-office-height="100"><p data-node-id="imported-p"><span data-node-id="imported-span" style="font-size:32pt;font-weight:bold;color:#ff0000">ABCDE</span></p></div></section><section'))); }
   if (decorated) { const decoder = new TextDecoder(); files.set("content.html", new TextEncoder().encode(decoder.decode(files.get("content.html")).replace('style="font-size:32pt;', 'style="text-decoration-line:underline line-through;text-decoration-style:dotted;--office-underline:dotted;--office-strike:single;font-size:32pt;').replace('<span data-node-id="imported-span"', '<u data-node-id="imported-span"').replace('</span></p>', '</u></p>'))); }
   if (unwrapped) files.set("content.html", new TextEncoder().encode(new TextDecoder().decode(files.get("content.html")).replace('<p data-node-id="imported-p">', "").replace('</span></p>', '</span>')));

@@ -47,7 +47,7 @@ function officeInlineProperties(style: string): Readonly<Record<string, string>>
   return result;
 }
 /** Object, native text and collaboration UI over the same single-page stage. */
-export class PresentationV3Editor {
+export class PresentationEditorController {
   readonly element: HTMLElement;
   readonly stage: PresentationV3Stage;
   readonly thumbnails: PresentationThumbnailStrip | undefined;
@@ -1075,4 +1075,4 @@ export class PresentationV3Editor {
   }
   dispose(): void { this.previewTextFormat(null); if (this.disposed) return; this.disposed = true; this.cancelAdvance(); this.input?.dispose(); this.input = undefined; this.cancelDrag(); for (const off of this.offs.splice(0)) off(); this.thumbnails?.dispose(); this.stage.dispose(); this.presences.clear(); this.selected.clear(); this.listeners.clear(); this.element.replaceChildren(); this.element.remove(); }
 }
-export function mountPresentationV3Editor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationV3Editor { return new PresentationV3Editor(container, session, options); }
+export function mountPresentationEditor(container: HTMLElement, session: PresentationKernelSession, options?: PresentationV3EditorOptions): PresentationEditorController { return new PresentationEditorController(container, session, options); }

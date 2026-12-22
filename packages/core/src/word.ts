@@ -1,3 +1,7 @@
+import type { ChunkPackageStore } from "./chunk-package/store.js";
+import type { ChunkManifest } from "./chunk-package/schema.js";
+import { initializeChunkPackage } from "./chunk-package/initialize.js";
+import { createWordChunkPlan } from "./word-v3/chunk-model.js";
 import { defaultWordTableStyles, defaultWordTableCss } from "./word-table-defaults.js";
 import { z } from "zod";
 import { IdentifierSchema } from "./contracts/primitives.js";
@@ -23,10 +27,10 @@ export interface CreateWordDocumentOptions {
 import { escapeHtml } from "./internal/html-utils.js";
 const escape = escapeHtml;
 /** Create an isolated Word package; all subsequent edits use the shared session. */
-export function createWordDocument(
+function initialModel(
   input: CreateWordDocumentOptions,
   readOptions: OpenDocumentOptions = {},
-): DocumentPackage {
+) {
   const parsed = optionsSchema.safeParse(input);
   if (!parsed.success)
     throw new DocumentError("InvalidDocument", "Invalid new Word document options.");
@@ -120,5 +124,15 @@ export function createWordDocument(
       ),
     ],
   ]);
-  return openDocument(files, { ...readOptions, kind: "document" }).serialize();
+  return openDocument(files, { ...readOptions, kind: "document" });
+}
+
+export function createWordDocumentSource(options: CreateWordDocumentOptions, readOptions?: OpenDocumentOptions): DocumentPackage {
+  return initialModel(options, readOptions).serialize();
+}
+
+/** Initialize a fresh host store. Publish it only after this promise resolves. */
+export async function createWordDocument(store: ChunkPackageStore, options: CreateWordDocumentOptions): Promise<ChunkManifest> {
+  const model = initialModel(options);
+  return initializeChunkPackage(store, createWordChunkPlan(model));
 }

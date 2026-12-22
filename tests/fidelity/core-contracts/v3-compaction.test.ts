@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, decodeWorkbookTile, encodeWorkbookTile, InMemoryWorkbookChunkStore, createInitialChunkSnapshotBuilder, createDocumentKernel, encodeChunkSnapshot, decodeChunkSnapshot, encodeOpLogFrame, decodeOpLogFrame, decodeChunkManifest, createWorkbookKernelSession, readWorkbookV3Styles, DocumentError } from "@doffi/core";
-import type { WorkbookV3SharedData } from "@doffi/core";
+import type { WorkbookSharedData } from "@doffi/core";
 import * as digest from "../../../packages/core/dist/document/assets.js";
 import { mergeOpLogs, compactChunkSnapshot } from "../../../packages/node/src/v3/compaction.js";
 import { buildOpsFromAgentPatch, readSemanticChunk, readDocumentOutline } from "../../../packages/node/src/v3/agent-bridge.js";
@@ -68,7 +68,7 @@ describe("Node v3 pure merge and confirmed compaction", () => {
         expect(outer).toEqual(original);
     });
     it("compacts multiple workbook tiles with one writeStyles call and no post-commit readChunk when zero operations are retained", async () => {
-        const sheetId = "s", shared: WorkbookV3SharedData = { sheets: [{ sheetId, name: "Sheet1", rowCount: 600, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, engine = new ColumnarWorkbookStore(shared);
+        const sheetId = "s", shared: WorkbookSharedData = { sheets: [{ sheetId, name: "Sheet1", rowCount: 600, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, engine = new ColumnarWorkbookStore(shared);
         engine.setCell(sheetId, 0, 0, { value: "initial-0" });
         engine.setCell(sheetId, 300, 0, { value: "initial-1" });
         const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "multi-tile-compact", kind: "workbook", outline: [], chunkIndex: { "s.t0.0": { snapshotPath: "chunks/s.t0.0.snap.bin" }, "s.t1.0": { snapshotPath: "chunks/s.t1.0.snap.bin" } }, assetIndex: {}, versionVector: {} });

@@ -1,7 +1,7 @@
 import { readWorkbookV3SelectionFormat } from "./format-state.js";
 import type { WorkbookV3SelectionFormat } from "./format-state.js";
 import { containsValidation, workbookRuleVersion, workbookLinkAt, workbookLinkTarget, workbookSeriesUnit, DocumentError, workbookTileId } from "@doffi/core";
-import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookLink, WorkbookSheet, WorkbookAutoFilter, WorkbookCellValue, WorkbookV3Cell, WorkbookV3Range } from "@doffi/core";
+import type { ActorPresence, BranchId, WorkbookKernelSession, WorkbookClearOptions, WorkbookPasteOptions, WorkbookLink, WorkbookSheet, WorkbookAutoFilter, WorkbookCellValue, WorkbookCell, WorkbookSheetRange } from "@doffi/core";
 import { CanvasWorkbookSurface, DecodedWorkbookViewport } from "@doffi/render";
 import type { CanvasWorkbookSurfaceOptions, WorkbookCanvasHit, WorkbookCanvasSelection } from "@doffi/render";
 import { encodeWorkbookHTML, parseWorkbookHTML, encodeWorkbookTSVCell, parseWorkbookTSV } from "./clipboard.js";
@@ -12,7 +12,7 @@ import type { WorkbookV3ClipboardSnapshot } from "./clipboard.js";
 const MAX_PREFETCH_CELLS = 1024;
 const VIEWPORT_READ_ROWS = 256;
 const VIEWPORT_READ_COLS = 128;
-export interface WorkbookV3CellEdit { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookV3Cell }
+export interface WorkbookV3CellEdit { readonly sheetId: string; readonly row: number; readonly column: number; readonly cell: WorkbookCell }
 /** The UI depends on document commands, never mutable tile/geometry storage.
  * Every batch remains one compensating session transaction. */
 export interface WorkbookV3UISession extends WorkbookKernelSession {
@@ -22,8 +22,8 @@ export interface WorkbookV3UISession extends WorkbookKernelSession {
   deleteRows(sheetId: string, at: number, count?: number): Promise<void>;
   insertColumns(sheetId: string, at: number, count?: number, options?: { formatSource?: "before" | "after" | "none" }): Promise<void>;
   deleteColumns(sheetId: string, at: number, count?: number): Promise<void>;
-  mergeCells(range: WorkbookV3Range, options?: { coveredContent?: "reject" | "clear"; center?: boolean }): Promise<void>;
-  unmergeCells(range: WorkbookV3Range, options?: { coveredContent?: "reject" | "clear"; center?: boolean }): Promise<void>;
+  mergeCells(range: WorkbookSheetRange, options?: { coveredContent?: "reject" | "clear"; center?: boolean }): Promise<void>;
+  unmergeCells(range: WorkbookSheetRange, options?: { coveredContent?: "reject" | "clear"; center?: boolean }): Promise<void>;
   setFreeze(sheetId: string, rows: number, columns: number): Promise<void>;
   addSheet(name?: string, options?: { beforeSheetId?: string }): Promise<string>;
   deleteSheet(sheetId: string): Promise<void>;
@@ -46,8 +46,8 @@ export interface WorkbookV3EditorOptions extends CanvasWorkbookSurfaceOptions {
 }
 const ordered = (selection: WorkbookCanvasSelection): WorkbookCanvasSelection => ({ from: { row: Math.min(selection.from.row, selection.to.row), column: Math.min(selection.from.column, selection.to.column) }, to: { row: Math.max(selection.from.row, selection.to.row), column: Math.max(selection.from.column, selection.to.column) } });
 const inputTarget = (target: EventTarget | null): boolean => { const element = target as HTMLElement | null; return !!element && typeof element.closest === "function" && !!element.closest("input,textarea,select,button,[contenteditable=true]"); };
-const cellInput = (value: string): WorkbookV3Cell => value.startsWith("=") ? { value: null, formula: value } : value === "" ? { value: null } : /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.test(value) && Number.isFinite(Number(value)) ? { value: Number(value) } : /^(TRUE|FALSE)$/i.test(value) ? { value: value.toUpperCase() === "TRUE" } : { value };
-export class WorkbookV3Editor {
+const cellInput = (value: string): WorkbookCell => value.startsWith("=") ? { value: null, formula: value } : value === "" ? { value: null } : /^(?:[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)$/i.test(value) && Number.isFinite(Number(value)) ? { value: Number(value) } : /^(TRUE|FALSE)$/i.test(value) ? { value: value.toUpperCase() === "TRUE" } : { value };
+export class WorkbookEditorController {
   defaultFillFormat: "source" | "preserve" | "formatsOnly";
   readonly element: HTMLDivElement; readonly surface: CanvasWorkbookSurface; readonly ready: Promise<void>;
   private readonly session: WorkbookV3UISession; private readonly view: HTMLDivElement; private readonly sheetTabs: HTMLSelectElement | undefined; private readonly review: HTMLDivElement | undefined;
@@ -56,7 +56,7 @@ export class WorkbookV3Editor {
   private mode: "readonly" | "edit"; private floating: FloatingWorkbookEditor | undefined; private editGeneration = 0; private disposed = false;
   private format: WorkbookV3SelectionFormat = { properties: {}, mixed: [] };
   private clipboardError: unknown;
-  private clipboard = ""; private clipboardToken = 0; private selectionRead: Promise<string> = Promise.resolve(""); private cutRange: WorkbookV3Range | undefined;
+  private clipboard = ""; private clipboardToken = 0; private selectionRead: Promise<string> = Promise.resolve(""); private cutRange: WorkbookSheetRange | undefined;
   private lastReview: { mode: string; branches: readonly BranchId[]; hunkId: string; sheetId: string } | undefined; private sheetTabsSnapshot: readonly { sheetId: string; name: string }[] = [];
   private readonly listeners = new Set<(state: WorkbookV3EditorState) => void>();
   private summary: WorkbookV3SelectionSummary = { totalCells: 1, truncated: false, count: 0, numericCount: 0, sum: 0 };
@@ -184,7 +184,7 @@ export class WorkbookV3Editor {
     }
     if(this.validationPrompt.textContent!==message)this.validationPrompt.textContent=message;
   }
-  private async writeInput(sheetId:string,row:number,column:number,value:WorkbookV3Cell):Promise<void>{
+  private async writeInput(sheetId:string,row:number,column:number,value:WorkbookCell):Promise<void>{
     const active=()=>this.session.getStyles().workbook.sheets.find(s=>s.sheetId===sheetId);
     const sheet=active(), rule=sheet && containsValidation(sheet,row,column);
     if(sheet && rule?.showErrorMessage && rule.kind!=="none"){
@@ -223,7 +223,7 @@ export class WorkbookV3Editor {
     await this.session.setCells(cells.map(item => ({ sheetId, row: item.row, column: item.column, cell: { ...item.cell, styleId } })));
     this.surface.invalidate(); await this.surface.settled();
   }
-  private searchAreas(scope: WorkbookV3FindOptions["scope"]): WorkbookV3Range[] {
+  private searchAreas(scope: WorkbookV3FindOptions["scope"]): WorkbookSheetRange[] {
     return this.session.getStyles().workbook.sheets.flatMap(sheet =>
       (scope === "workbook" || sheet.sheetId === this.surface.sheetId) && sheet.rowCount && sheet.columnCount ?
         [{ sheetId: sheet.sheetId, from: { row: 0, column: 0 }, to: { row: sheet.rowCount - 1, column: sheet.columnCount - 1 } }] : []);
@@ -281,7 +281,7 @@ export class WorkbookV3Editor {
   async deleteColumns(at: number = ordered(this.selection).from.column, count: number = ordered(this.selection).to.column - ordered(this.selection).from.column + 1): Promise<void> { await this.change(() => this.session.deleteColumns(this.surface.sheetId, at, count)); }
   async mergeSelection(options: { coveredContent?: "reject" | "clear"; center?: boolean } = {}): Promise<void> { const range = this.bounded(); await this.change(() => this.session.mergeCells({ sheetId: this.surface.sheetId, ...range }, options)); }
   async unmergeSelection(): Promise<void> { const range = this.bounded(); await this.change(() => this.session.unmergeCells({ sheetId: this.surface.sheetId, ...range })); }
-  selectionRanges(): readonly WorkbookV3Range[] { return [{ sheetId: this.surface.sheetId, ...ordered(this.selection) }]; }
+  selectionRanges(): readonly WorkbookSheetRange[] { return [{ sheetId: this.surface.sheetId, ...ordered(this.selection) }]; }
   async formatSelection(properties: Readonly<Record<string, string>>, options?: import("@doffi/core").WorkbookV3FormatOptions): Promise<void> { this.surface.setFormatPreview(undefined); await this.change(() => this.session.formatRanges(this.selectionRanges(), properties, options)); }
   async adjustDecimals(delta: 1 | -1): Promise<void> { await this.change(() => this.session.adjustDecimals(this.selectionRanges(), delta)); }
   async applyNamedCellStyle(styleId: string): Promise<void> { await this.change(() => this.session.applyNamedCellStyle(this.selectionRanges(), styleId)); }
@@ -449,7 +449,7 @@ export class WorkbookV3Editor {
     const sheetId = this.surface.sheetId, range = this.bounded(), text = await this.readSelection(range, () => !this.disposed, undefined, sheetId);
     this.captureClipboard(text, true, range, sheetId); return text;
   }
-  private async readCells(sheetId: string, range: WorkbookCanvasSelection): Promise<readonly { row: number; column: number; cell: WorkbookV3Cell }[]> {
+  private async readCells(sheetId: string, range: WorkbookCanvasSelection): Promise<readonly { row: number; column: number; cell: WorkbookCell }[]> {
     const width = range.to.column - range.from.column + 1;
     if (this.selectionCellCount(range) > MAX_PREFETCH_CELLS) {
       const cells = await this.session.copyRangeCells({ sheetId, ...range });
@@ -457,7 +457,7 @@ export class WorkbookV3Editor {
     }
     const coordinates: { row: number; column: number }[] = [];
     for (let row = range.from.row; row <= range.to.row; row++) for (let column = range.from.column; column <= range.to.column; column++) coordinates.push({ row, column });
-    const cells: { row: number; column: number; cell: WorkbookV3Cell }[] = [];
+    const cells: { row: number; column: number; cell: WorkbookCell }[] = [];
     for (let start = 0; start < coordinates.length; start += 16) {
       if (this.disposed) throw new Error("Workbook editor disposed.");
       const batch = coordinates.slice(start, start + 16), values = await Promise.all(batch.map(at => this.session.getCell(sheetId, at.row, at.column)));
@@ -642,4 +642,4 @@ export class WorkbookV3Editor {
   async settled(): Promise<void> { await this.ready; await this.queue; while (this.inputCommits.size) await Promise.all([...this.inputCommits]); await this.surface.settled(); }
   async dispose(): Promise<void> { if (this.disposed) return; this.disposed = true; this.clipboardToken++; this.clipboard = ""; this.copied = undefined; this.copiedObject = undefined; this.cutRange = undefined; this.cutText = undefined; this.selectionRead = Promise.resolve(""); if (this.presenceTimer !== undefined) { this.element.ownerDocument.defaultView!.clearTimeout(this.presenceTimer); this.presenceTimer = undefined; } this.cancelEdit(); this.cleanup.splice(0).forEach(fn => fn()); this.peers.clear(); this.review?.replaceChildren(); this.listeners.clear(); this.surface.dispose(); this.element.replaceChildren(); this.element.remove(); if (this.options.disposeSession) await this.session.dispose(); }
 }
-export function mountWorkbookV3Editor(container: HTMLElement, session: WorkbookKernelSession, options?: WorkbookV3EditorOptions): WorkbookV3Editor { return new WorkbookV3Editor(container, session, options); }
+export function mountWorkbookEditor(container: HTMLElement, session: WorkbookKernelSession, options?: WorkbookV3EditorOptions): WorkbookEditorController { return new WorkbookEditorController(container, session, options); }

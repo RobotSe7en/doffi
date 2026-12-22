@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { InMemoryChunkStore, createPresentationKernelSession, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, createPresentationKernelSession } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { PresentationKernelSession } from "@doffi/core";
 import { importPptx } from "../../../packages/office/src/pptx-import.js";
 import { importPptxToChunkedPackage, exportChunkedPackageToPptx } from "../../../packages/office/src/pptx-chunk-codec.js";

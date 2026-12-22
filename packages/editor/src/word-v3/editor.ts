@@ -1,3 +1,4 @@
+import { loadWordV3DefaultTemplate } from "./default-template.js";
 import { clipboardRasterTypes } from "./clipboard-images.js";
 import { WordV3LivePreview } from "./live-preview.js";
 import { DocumentError, projectWordRevisionView, type WordRevisionDisplay } from "@doffi/core";
@@ -34,7 +35,8 @@ export interface WordV3EditorOptions {
   readonly onRequest?: (request: "link" | "find" | "replace" | "print" | "goto" | "font" | "paste-special") => void;
 }
 /** One virtual canvas is shared by both modes. The host retains storage, identity and networking. */
-export class WordV3Editor {
+export class WordEditorController {
+  static readonly loadDefaultTemplate: typeof loadWordV3DefaultTemplate = loadWordV3DefaultTemplate;
   readonly canvas: VirtualizedWordCanvas;
   readonly livePreview: WordV3LivePreview;
   readonly selection: WordV3Selection;
@@ -479,4 +481,4 @@ export class WordV3Editor {
     if (this.options.disposeSession) await this.session.dispose();
   }
 }
-export function mountWordV3Editor(host: HTMLElement, options: WordV3EditorOptions): WordV3Editor { return new WordV3Editor(host, options); }
+export function mountWordEditor(host: HTMLElement, options: WordV3EditorOptions): WordEditorController { return new WordEditorController(host, options); }

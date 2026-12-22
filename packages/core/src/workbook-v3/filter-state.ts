@@ -5,7 +5,7 @@ import { select } from "./range-statistics.js";
 import { encodeWords, decodeWords } from "./range-plan.js";
 import { workbookTileId } from "./types.js";
 import type { WorkbookTable, WorkbookNumberFormat } from "../contracts/workbook.js";
-import type { WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSheetDescriptor } from "./types.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType } from "./types.js";
 import { WorkbookAutoFilterSchema } from "../contracts/workbook-tables.js";
@@ -34,7 +34,7 @@ export function decodeFilterRows(text: string, rows: number): BitSet {
     }
     return result;
 }
-export interface WorkbookV3FilterState {
+export interface WorkbookFilterState {
     readonly autoFilter: WorkbookAutoFilter | null;
     readonly fast?: {
         readonly column: number;
@@ -42,16 +42,16 @@ export interface WorkbookV3FilterState {
     };
 }
 export interface WorkbookV3FilterRecord {
-    readonly state: WorkbookV3FilterState;
+    readonly state: WorkbookFilterState;
     readonly opId?: ItemId;
     readonly clock?: number;
 }
 const operators = { eq: "equal", ne: "notEqual", gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", contains: "equal" } as const;
 function valueText(filter: WorkbookV3Filter): string { return filter.operator === "contains" ? "*" + String(filter.value ?? "").replace(/[~*?]/g, value => "~" + value) + "*" : filter.value === null ? "" : typeof filter.value === "boolean" ? filter.value ? "TRUE" : "FALSE" : String(filter.value); }
-export function validateV3FilterState(state: unknown): asserts state is WorkbookV3FilterState {
+export function validateV3FilterState(state: unknown): asserts state is WorkbookFilterState {
     if (!state || typeof state !== "object" || Array.isArray(state) || Object.keys(state).some(key => !["autoFilter", "fast"].includes(key)) || !("autoFilter" in state))
         throw new Error("Invalid filter state.");
-    const value = state as WorkbookV3FilterState;
+    const value = state as WorkbookFilterState;
     if (value.autoFilter !== null)
         WorkbookAutoFilterSchema.parse(value.autoFilter);
     if (value.fast) {
@@ -72,7 +72,7 @@ export function validateV3FilterState(state: unknown): asserts state is Workbook
             throw new Error("Invalid native filter range.");
     }
 }
-export function createV3FilterState(store: ColumnarWorkbookStore, sheetId: string, column: number, filter: WorkbookV3Filter, previous: WorkbookAutoFilter | null): WorkbookV3FilterState {
+export function createV3FilterState(store: ColumnarWorkbookStore, sheetId: string, column: number, filter: WorkbookV3Filter, previous: WorkbookAutoFilter | null): WorkbookFilterState {
     const sheet = store.sheet(sheetId), range = previous?.range ?? { from: { row: 0, column: 0 }, to: { row: Math.max(0, sheet.rowCount - 1), column: Math.max(0, sheet.columnCount - 1, column) } };
     if (column < range.from.column || column > range.to.column)
         throw new Error("Filter column lies outside its worksheet filter range.");
@@ -87,7 +87,7 @@ export function createV3FilterState(store: ColumnarWorkbookStore, sheetId: strin
 }
 const scalar = (value: WorkbookCellValue, error = false): WorkbookValue => value === null ? { type: "blank" } : error ? { type: "error", value: value as "#REF!" } : typeof value === "number" ? { type: "number", value } : typeof value === "boolean" ? { type: "boolean", value } : { type: "text", value };
 /** One LWW worksheet filter value; the bitmap is derived and never serialized as cell nodes. */
-export class WorkbookFilterState {
+export class WorkbookFilterEngine {
     private readonly records = new Map<string, WorkbookV3FilterRecord>();
     constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaBridge) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
@@ -98,13 +98,13 @@ export class WorkbookFilterState {
             this.formulas.updateAutoFilter(sheetId, record.state.autoFilter);
         }
     }
-    snapshotSheet(sheet: WorkbookV3Sheet): WorkbookV3Sheet {
+    snapshotSheet(sheet: WorkbookSheetDescriptor): WorkbookSheetDescriptor {
         return this.records.has(sheet.sheetId) ? { ...sheet, filteredRowMask: encodeFilterRows(this.store.filteredRows.get(sheet.sheetId)!) } : sheet;
     }
-    effective(sheetId: string): WorkbookV3FilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
+    effective(sheetId: string): WorkbookFilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
     record(sheetId: string): WorkbookV3FilterRecord | undefined { const value = this.records.get(sheetId); return value ? ownWorkbookRecord(value) : undefined; }
     snapshot(): Readonly<Record<string, WorkbookV3FilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, ownWorkbookRecord(value)])); }
-    apply(sheetId: string, state: WorkbookV3FilterState, op: OpEnvelope): void {
+    apply(sheetId: string, state: WorkbookFilterState, op: OpEnvelope): void {
         const old = this.records.get(sheetId);
         if (old?.opId && old.clock !== undefined && (old.clock > op.clock || old.clock === op.clock && (old.opId.actor > op.opId.actor || old.opId.actor === op.opId.actor && old.opId.seq >= op.opId.seq)))
             return;
@@ -180,7 +180,7 @@ export class WorkbookFilterState {
         const mean = maximum * total;
         return value => typeof value === "number" && (rule.type === "aboveAverage" ? value > mean : value < mean);
     }
-    async prepare(sheetId: string, state: WorkbookV3FilterState, scan: TileScanner, task: RangeTask, tables?: readonly WorkbookTable[]): Promise<BitSet> {
+    async prepare(sheetId: string, state: WorkbookFilterState, scan: TileScanner, task: RangeTask, tables?: readonly WorkbookTable[]): Promise<BitSet> {
         const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined;
         const bitmap = new BitSet(sheet.rowCount);
         const filters = [state.autoFilter, ...(tables ?? source?.tables ?? []).map(table => table.autoFilter)].filter((item): item is WorkbookAutoFilter => !!item);

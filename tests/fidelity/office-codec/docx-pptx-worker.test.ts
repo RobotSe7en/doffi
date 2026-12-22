@@ -1,3 +1,4 @@
+import * as internal from "@doffi/core/internal";
 import { readFileSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
@@ -90,7 +91,7 @@ for (const format of ["docx", "pptx"] as const) {
       expect(borrowed.byteLength).toBeGreaterThan(0);
       const files = word ? importDocx(output.bytes, { documentId, unsupportedContent: "reject" })
         : importPptx(output.bytes, { documentId, mode: "strict" });
-      expect(core.openDocument(files, { kind }).snapshot().manifest.assets.length).toBeGreaterThan(0);
+      expect(internal.openDocument(files, { kind }).snapshot().manifest.assets.length).toBeGreaterThan(0);
     });
     it("cancels during a store write, isolates slices and releases the superseded worker", async () => {
       const stale = launch(format), controller = new AbortController(), store = empty(kind);
@@ -142,7 +143,7 @@ it("validates only once on each native chunk import and retains public package b
   expect(Object.isFrozen(report)).toBe(true);
   expect(files).toEqual(importDocx(docx, { documentId }));
   expect(() => importPptx(pptx, { documentId, kind: "document" })).toThrow(/kind/);
-  const opened = vi.spyOn(core, "openDocument"), direct = vi.spyOn(core, "openContentModelFromTree");
+  const opened = vi.spyOn(internal, "openDocument"), direct = vi.spyOn(internal, "openContentModelFromTree");
   try {
     const result = await importDocxToChunkedPackage(docx, empty("document"), { documentId });
     expect(result.report).toEqual(report);
@@ -157,9 +158,9 @@ it("validates only once on each native chunk import and retains public package b
 });
 
 async function compareAssembly(files: ReadonlyMap<string, Uint8Array>) {
-  const model = core.openDocument(files, { kind: "document" });
-  const plan = core.createWordChunkPlan(model, { blocksPerChunk: 1 });
-  const stream = core.createWordChunkPlan(model, { blocksPerChunk: 1 }, true);
+  const model = internal.openDocument(files, { kind: "document" });
+  const plan = internal.createWordChunkPlan(model, { blocksPerChunk: 1 });
+  const stream = internal.createWordChunkPlan(model, { blocksPerChunk: 1 }, true);
   const snapshots = [...stream.snapshots];
   expect(snapshots).toEqual(plan.snapshots);
   const views = snapshots.map(snapshot => {
@@ -168,9 +169,9 @@ async function compareAssembly(files: ReadonlyMap<string, Uint8Array>) {
     return core.projectWordChunk(kernel.projectChunk(snapshot.chunkId), stream.styles);
   });
   const before = structuredClone(stream.styles.word.metadata);
-  const sync = core.assembleWordPackage(documentId, stream.styles, views, new Map());
+  const sync = internal.assembleWordPackage(documentId, stream.styles, views, new Map());
   async function* chunks(): AsyncGenerator<WordChunkView> { yield* views; }
-  const assembled = await core.assembleWordPackage(documentId, stream.styles, chunks(), new Map());
+  const assembled = await internal.assembleWordPackage(documentId, stream.styles, chunks(), new Map());
   expect(assembled).toEqual(sync);
   expect(stream.styles.word.metadata).toEqual(before);
   return { styles: stream.styles.word, assembled };
@@ -189,7 +190,7 @@ it("preserves nested table text and direct paragraphs through both assembly path
   const store = empty("document");
   await importDocxToChunkedPackage(bytes, store, options);
   const output = await exportChunkedPackageToDocx(store);
-  const reopened = core.openDocument(importDocx(output.bytes, options), { kind: "document" });
+  const reopened = internal.openDocument(importDocx(output.bytes, options), { kind: "document" });
   const table = reopened.snapshot().metadata.word!.tables[0]!;
   expect(reopened.getNode(table.nodeId)?.text).toBe("表格𠀀");
   expect(reopened.snapshot().html).toContain("before");
@@ -208,7 +209,7 @@ it("indexes linked revisions and multi-chunk comment fragments before releasing 
   const { styles, assembled } = await compareAssembly(files);
   expect(Object.values(styles.revisionChunks)).toEqual([["s0.c2", "s0.c3"], ["s0.c2", "s0.c3"]]);
   expect(Object.values(styles.annotationFragments!)).toContainEqual(["s0.c0", "s0.c1"]);
-  const model = core.openDocument(assembled, { kind: "document" });
+  const model = internal.openDocument(assembled, { kind: "document" });
   const anchor = model.snapshot().annotations[0]!.anchor;
   expect(anchor.kind === "text-set" && anchor.ranges.map(range => range.quote)).toEqual(["第三季度", "完成项目"]);
 });
@@ -217,7 +218,7 @@ it("relays DOCX progress without cloning the callback or abort signal", async ()
   const worker = launch("docx"), controller = new AbortController(), progress = vi.fn();
   const store = empty("document");
   await importDocxInWorker(worker.endpoint, source("docx/03-images.docx"), store, {
-    documentId, streamThresholdBytes: 1, signal: controller.signal, onProgress: progress,
+    documentId, ...{ streamThresholdBytes: 1 }, signal: controller.signal, onProgress: progress,
   });
   expect(progress).toHaveBeenCalledWith(expect.objectContaining({ phase: "content" }));
   await worker.closed();

@@ -1,17 +1,13 @@
-import {
-  createWordDocument,
-  createWordChunkPlan,
-  openDocument,
-  InMemoryChunkStore,
-  encodeChunkSnapshot,
-} from "@doffi/core";
-import type { WordChunkPlan, WordDocumentMetadata } from "@doffi/core";
+import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
+import type { WordDocumentMetadata } from "@doffi/core";
+import type { WordChunkPlan } from "@doffi/core/internal";
 import { createWordV3Browser, wordStoreData } from "./word-browser-harness.mjs";
 
 const enc = new TextEncoder(),
   dec = new TextDecoder();
 export function plan(html: string, capacity = 20, columns = 1, shortPage = false): WordChunkPlan {
-  const files = new Map(createWordDocument({ documentId: "v3-browser" }));
+  const files = new Map(createWordDocumentSource({ documentId: "v3-browser" }));
   files.set(
     "content.html",
     enc.encode(

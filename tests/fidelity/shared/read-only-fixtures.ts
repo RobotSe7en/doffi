@@ -1,6 +1,7 @@
 import { fileURLToPath } from "node:url";
-import { openDocument as readDocument } from "@doffi/core";
-import type { ContentDocumentModel, DocumentPackage, OpenDocumentOptions, ContentDocumentManifest, WordDocumentMetadata, Annotation, ContractName } from "@doffi/core";
+import { openDocument as readDocument } from "@doffi/core/internal";
+import type { DocumentPackage, OpenDocumentOptions, ContentDocumentManifest, WordDocumentMetadata, Annotation, ContractName } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 
 /** Fixed public synthetic sources for the retained read-only codec primitives. */
 const sources: Record<string, Record<string, string>> = {

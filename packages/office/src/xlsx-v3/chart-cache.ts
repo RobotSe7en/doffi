@@ -1,5 +1,6 @@
-import { DocumentError, WorkbookFormulaBridge } from "@doffi/core";
-import type { ColumnarWorkbookStore, WorkbookV3SharedData, WorkbookV3FilterState, WorkbookReferenceLocation, WorkbookChartReference } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { WorkbookFormulaBridge } from "@doffi/core/internal";
+import type { ColumnarWorkbookStore, WorkbookSharedData, WorkbookFilterState, WorkbookReferenceLocation, WorkbookChartReference } from "@doffi/core";
 import { SaxesParser } from "saxes";
 import { openOpcFiles } from "../ooxml/package.js";
 import { C, R, normalizeXmlNamespace } from "../ooxml/xml.js";
@@ -99,7 +100,7 @@ function references(root: XmlNode, budget: ChartDataBudget): WorkbookChartRefere
 const locationKey = (at: WorkbookReferenceLocation): string => JSON.stringify([at.sheetId, at.row, at.column]);
 /** Reuse the existing first-party reference and topological calculation model,
  * then replace only numRef/strRef caches against current columnar values. */
-function readChartSources(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, limits: Limits): ChartSource[] {
+function readChartSources(files: Map<string, Uint8Array>, shared: WorkbookSharedData, limits: Limits): ChartSource[] {
     const metadataLimits = { ...limits.xml, maxFileBytes: limits.native.maxMetadataBytes };
     const opc = openOpcFiles(files, { limits: metadataLimits }, { nodes: 0 }, limits.native.maxRetainedNodes), owners = new Map<string, string>();
     for (const sheet of shared.sheets) {
@@ -136,7 +137,7 @@ function readChartSources(files: Map<string, Uint8Array>, shared: WorkbookV3Shar
     return sources;
 }
 
-export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, session: import("@doffi/core").WorkbookKernelSession, filters: ReadonlyMap<string, WorkbookV3FilterState>, limits: Limits): Promise<WorkbookChartCacheUpdate> {
+export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, shared: WorkbookSharedData, session: import("@doffi/core").WorkbookKernelSession, filters: ReadonlyMap<string, WorkbookFilterState>, limits: Limits): Promise<WorkbookChartCacheUpdate> {
     const sources = readChartSources(files, shared, limits);
     if (!sources.length) return {references:0,points:0,calculatedCells:[]};
     // A chart may name a distant, otherwise cold sheet. Resolve only its data
@@ -162,7 +163,7 @@ export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, s
     } finally { bridge.dispose(); }
 }
 
-export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookV3SharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookV3FilterState>, limits: Limits, sources: ChartSource[] = readChartSources(files,shared,limits), locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
+export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookSharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookFilterState>, limits: Limits, sources: ChartSource[] = readChartSources(files,shared,limits), locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
     if (!sources.length)
         return { references: 0, points: 0, calculatedCells: [] };
     const bridge = new WorkbookFormulaBridge(store);

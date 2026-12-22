@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { DeepReadonly, WorkbookChart, WorkbookChartVector, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookSnapshot, WorkbookValue } from "@doffi/core";
+import type { DeepReadonly, WorkbookChart, WorkbookChartVector, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookValue } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { BasicChartData } from "../chart.js";
 import { checkWindowIdentity } from "./window-source.js";
 import type { WorkbookChartCell, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartReferenceData, WorkbookChartReferenceSlot } from "./chart-source.js";
@@ -45,7 +46,7 @@ const slotKey = (role: Role, seriesId?: string): string => `${role}:${seriesId ?
  * and errors stay distinct; removing a source position retains its original
  * index for point styling. Reference caches are never consulted, including
  * when a current reference is unresolved or a formula result is stale. */
-export function bindWorkbookChartData(snapshot: WorkbookSnapshot, response: WorkbookChartReadResponse, formatter: WorkbookNumberFormatter,
+export function bindWorkbookChartData(snapshot: LegacyWorkbookSnapshot, response: WorkbookChartReadResponse, formatter: WorkbookNumberFormatter,
   input: Partial<WorkbookChartBindingLimits> = {}): readonly WorkbookChartBinding[] {
   checkWindowIdentity(response, snapshot);
   const limits = { maxCharts: 128, maxReferences: 5000, maxPoints: 50_000, maxCodeUnits: 8 * 1024 * 1024, ...input };

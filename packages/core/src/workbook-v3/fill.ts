@@ -1,7 +1,7 @@
 import { DocumentError } from "../errors.js";
 import { WorkbookRangeSchema } from "../contracts/workbook.js";
 import type { WorkbookRange } from "../contracts/workbook.js";
-import type { WorkbookV3Cell } from "./types.js";
+import type { WorkbookCell } from "./types.js";
 import type { KernelAbortSignal } from "../worker/protocol.js";
 import { copyFormula } from "../workbook/formula-rewrite.js";
 export interface WorkbookV3FillOptions { readonly mode: "copy" | "series"; readonly axis: "row" | "column"; readonly format: "source" | "preserve" | "formatsOnly" }
@@ -20,7 +20,7 @@ export function workbookFillSeedCount(range: WorkbookRange, merges: readonly Wor
   for (const merge of intersected) { if (merge.from[axis] > end) break; if (!contains(range, merge)) invalid("填充选区不能截断合并单元格。"); end = Math.max(end, merge.to[axis]); }
   return end - range.from[axis] + 1;
 }
-export async function prepareWorkbookV3Fill(source: WorkbookRange, target: WorkbookRange, merges: readonly WorkbookRange[], options: WorkbookV3FillOptions, read: (row: number, column: number) => Promise<WorkbookV3Cell>, signal?: KernelAbortSignal) {
+export async function prepareWorkbookV3Fill(source: WorkbookRange, target: WorkbookRange, merges: readonly WorkbookRange[], options: WorkbookV3FillOptions, read: (row: number, column: number) => Promise<WorkbookCell>, signal?: KernelAbortSignal) {
   const seeds = WorkbookRangeSchema.parse(source), destination = WorkbookRangeSchema.parse(target);
   if (seeds.from.row > seeds.to.row || seeds.from.column > seeds.to.column || destination.from.row > destination.to.row || destination.from.column > destination.to.column || !["copy", "series"].includes(options.mode) || !["source", "preserve", "formatsOnly"].includes(options.format) || !["row", "column"].includes(options.axis)) invalid("Invalid fill range or mode.");
   const rows = seeds.to.row - seeds.from.row + 1, columns = seeds.to.column - seeds.from.column + 1, total = (destination.to.row - destination.from.row + 1) * (destination.to.column - destination.from.column + 1);
@@ -37,8 +37,8 @@ export async function prepareWorkbookV3Fill(source: WorkbookRange, target: Workb
   }
   const mergeKey = (merge: WorkbookRange): string => [merge.from.row, merge.from.column, merge.to.row, merge.to.column].join(":"), copiedKeys = new Set(copiedMerges.map(mergeKey));
   if (targetMerges.some(merge => !copiedKeys.has(mergeKey(merge)))) invalid("目标合并单元格必须与填充种子大小及位置对应。");
-  let units = 0; const cache = new Map<string, WorkbookV3Cell>();
-  const seed = async (row: number, column: number): Promise<WorkbookV3Cell> => { guard(); const key = row + "." + column; let cell = cache.get(key); if (!cell) { cell = { ...await read(row, column) }; cache.set(key, cell); units += typeof cell.value === "string" ? cell.value.length : 8; units += cell.formula?.length ?? 0; if (units > 32 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "Fill source exceeds its text budget."); } return cell; };
+  let units = 0; const cache = new Map<string, WorkbookCell>();
+  const seed = async (row: number, column: number): Promise<WorkbookCell> => { guard(); const key = row + "." + column; let cell = cache.get(key); if (!cell) { cell = { ...await read(row, column) }; cache.set(key, cell); units += typeof cell.value === "string" ? cell.value.length : 8; units += cell.formula?.length ?? 0; if (units > 32 * 1024 * 1024) throw new DocumentError("ResourceLimitExceeded", "Fill source exceeds its text budget."); } return cell; };
   const axis = options.axis, other = axis === "row" ? "column" : "row", span = axis === "row" ? rows : columns, unit = options.mode === "series" ? workbookSeriesUnit(seeds, sourceMerges, axis) : 1;
   let base = 0, increment = 1;
   if (options.mode === "series") {
@@ -48,12 +48,12 @@ export async function prepareWorkbookV3Fill(source: WorkbookRange, target: Workb
     base = values[0]!; increment = values.length > 1 ? values[1]! - base : 1;
     if (!Number.isFinite(increment) || values.some((value, index) => Math.abs(value - (base + index * increment)) > Number.EPSILON * 16 * Math.max(1, Math.abs(value), Math.abs(base), Math.abs(index * increment)))) invalid("填充种子不构成等差数列。");
   }
-  const modulo = (value: number, size: number): number => (value % size + size) % size, cells: { row: number; column: number; cell: WorkbookV3Cell }[] = []; let completed = 0;
+  const modulo = (value: number, size: number): number => (value % size + size) % size, cells: { row: number; column: number; cell: WorkbookCell }[] = []; let completed = 0;
   for (let row = destination.from.row; row <= destination.to.row; row++) for (let column = destination.from.column; column <= destination.to.column; column++) {
     guard(); const rr = seeds.from.row + modulo(row - seeds.from.row, rows), cc = seeds.from.column + modulo(column - seeds.from.column, columns), original = await seed(rr, cc);
     if (row < seeds.from.row || row > seeds.to.row || column < seeds.from.column || column > seeds.to.column) {
       const previous = options.format !== "source" ? await read(row, column) : undefined;
-      let cell: WorkbookV3Cell = { ...original };
+      let cell: WorkbookCell = { ...original };
       if (options.mode === "series") { const value = base + (axis === "row" ? row - seeds.from.row : column - seeds.from.column) / unit * increment; if (!Number.isFinite(value)) invalid("数列值超过有限数字范围。"); cell = { value: (axis === "row" ? column === seeds.from.column : row === seeds.from.row) && modulo((axis === "row" ? row - seeds.from.row : column - seeds.from.column), unit) === 0 ? value : null, styleId: original.styleId ?? 0 }; }
       else if (original.formula) {
         // Both value and error belong to the seed's old calculation.

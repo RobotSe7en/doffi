@@ -2,13 +2,8 @@ import { createHash } from "node:crypto";
 import { readOnlyFiles } from "../shared/read-only-fixtures.js";
 import { describe, expect, test } from "vitest";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../../../packages/core/src/index.js";
-import {
-  collectDocumentAssets,
-  createAssetDescriptor,
-  DocumentError,
-  openDocument,
-  parseContract,
-} from "@doffi/core";
+import { collectDocumentAssets, createAssetDescriptor, DocumentError, parseContract } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type {
   AssetDescriptor,
   AssetProvider,

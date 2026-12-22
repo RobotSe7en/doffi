@@ -18,7 +18,7 @@ async function fixture(name: string, change: (parts: Record<string, Uint8Array>)
   await browser.install(store);
   await browser.page.evaluate(`(async()=>{
     window.errors=[];window.s=presentationV3.createPresentationKernelSession({actorId:'mac-ppt',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
-    window.e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{mode:'readonly',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+    window.e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{mode:'readonly',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
   })()`);
 }
 async function close(): Promise<void> { await browser.page.evaluate(`(async()=>{await e.dispose();await s.dispose()})()`); }
@@ -386,7 +386,7 @@ await importPptxToChunkedPackage(writeOpcZip(source),store, { documentId: "mac-p
 await browser.install(store);
 const result=await browser.page.evaluate<Record<string, any>>(`(async ()=>{
  const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[];
- const e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout:'document'},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
  // Chromium serializes flex-end as flow-end in newer computed styles.
  const reference=document.createElement("div");
  reference.style.cssText="display:flex;flex-direction:column;justify-content:flex-end";
@@ -431,7 +431,7 @@ await importPptxToChunkedPackage(writeOpcZip(parts),store, { documentId: "mac-pp
  const fonts=[["SimSun",['宋体'],'400',serif],["Microsoft YaHei",['微软雅黑'],'400',sans],["Microsoft YaHei",['微软雅黑'],'700',sans],["Calibri",[],'400',sans],["Calibri",[],'700',sans]].map(([family,aliases,weight,data])=>({family,aliases,weight,equivalentAliases:true,load:async()=>Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer}));
  const s=presentationV3.createPresentationKernelSession({actorId:'review',store:testStore,clientOptions:{inlineFallback:true}});await s.open();const errors=[],results=[];
  for(const layout of ['fit','document']) {
- const e=presentationV3.mountPresentationV3Editor(document.getElementById('host'),s,{stage:{layout,fonts},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
+ const e=presentationV3.mountPresentationEditor(document.getElementById('host'),s,{stage:{layout,fonts},mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();
  const read=root=>[...root.querySelectorAll('.presentation-v3-text')].map(x=>({margin:getComputedStyle(x).marginTop,spans:[...x.querySelectorAll('[data-office-script]')].map(n=>[n.textContent,getComputedStyle(n).fontFamily,n.dataset.sdkSyntheticBold??'',getComputedStyle(n).textShadow])}));
  const before=read(e.stage.slide),diagnostics=e.stage.fonts.map(f=>[f.requestedFamily,f.selectedFamily]);
  const id=Array.from(e.stage.slide.querySelectorAll('.presentation-v3-text')).at(-1).parentElement.dataset.nodeId;
@@ -469,7 +469,7 @@ it.each([false, true])("tracks real fullscreen and restores slide 2 on exit (sha
  const node=root.appendChild(document.createElement("div"));
  node.style.cssText='height:600px;width:1000px';
  window.s=presentationV3.createPresentationKernelSession({actorId:'audit',store:testStore,clientOptions:{inlineFallback:true}});await s.open();
- window.errors=[];window.e=presentationV3.mountPresentationV3Editor(node,s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();await e.showSlide(1);
+ window.errors=[];window.e=presentationV3.mountPresentationEditor(node,s,{mode:'edit',thumbnails:false,onError:error=>errors.push(String(error))});await e.ready;await e.idle();await e.showSlide(1);
  const btn=document.body.appendChild(document.createElement('button'));btn.textContent='Start';btn.id='audit';btn.style.cssText='position:fixed;z-index:500;top:0;left:0';btn.onclick=()=>{window.start=e.startSlideShow(false,btn)};
 
   })(${shadow})`);

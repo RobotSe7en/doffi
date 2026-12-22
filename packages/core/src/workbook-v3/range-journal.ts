@@ -7,7 +7,7 @@ import { covers, decodePlan, indexOf, matcher, widthOf } from "./range-plan.js";
 import type { DecodedPlan } from "./range-plan.js";
 import { readTileCell, tileOffset, writeTileCell } from "./tile.js";
 import { winsCell } from "./tile-replay.js";
-import type { ColumnarTile, WorkbookV3Range, WorkbookV3SharedData } from "./types.js";
+import type { ColumnarTile, WorkbookSheetRange, WorkbookSharedData } from "./types.js";
 import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
@@ -18,7 +18,7 @@ const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
 export const isRange = (op: OpEnvelope): boolean => op.payload.kind === "map-set" && op.payload.key === "range";
 const key = (actor: string, seq: number) => actor + ":" + seq;
-const sameRange = (a: WorkbookV3Range, b: WorkbookV3Range) => a.sheetId === b.sheetId && a.from.column === b.from.column &&
+const sameRange = (a: WorkbookSheetRange, b: WorkbookSheetRange) => a.sheetId === b.sheetId && a.from.column === b.from.column &&
     a.to.column === b.to.column && a.from.row === b.from.row && a.to.row === b.to.row;
 const within = (item: Entry, row: number, column: number): boolean => {
     const { data, order, matches } = item;
@@ -169,7 +169,7 @@ export class WorkbookRangeJournal {
     hasShift(id: string): boolean { return this.axes.has(id); }
     /** Axis layers are a projection of the winning directory, never independent
      * entries in the range log. Replacing it also removes every losing layer. */
-    bind(shared: WorkbookV3SharedData, compose: boolean): void {
+    bind(shared: WorkbookSharedData, compose: boolean): void {
         this.compose = compose;
         for (const id of this.axes.keys()) this.bases.add(id);
         this.axes = new Map();

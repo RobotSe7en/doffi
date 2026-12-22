@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { SourceStyleResolver, WorkbookDisplayFormat, WorkbookNumberDisplay, WorkbookNumberFormatter, WorkbookSnapshot, WorkbookValue } from "@doffi/core";
+import type { SourceStyleResolver, WorkbookDisplayFormat, WorkbookNumberDisplay, WorkbookNumberFormatter, WorkbookValue } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import type { FontProbeCache } from "../font-probe-cache.js";
 import type { WorkbookSourceCell } from "./cell-source.js";
@@ -30,7 +31,7 @@ export interface WorkbookCellTextLayouts {
 }
 /** One display and natural-height pipeline for visible cells and stable row
  * measurement. Both use source styles, numeric/text formats and local fonts. */
-export function layoutWorkbookCellTexts(scope: HTMLElement, snapshot: WorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], formatter: WorkbookNumberFormatter,
+export function layoutWorkbookCellTexts(scope: HTMLElement, snapshot: LegacyWorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], formatter: WorkbookNumberFormatter,
   options: { readonly normalSpaceWidthPx: number }, maxNodes: number, maxTextUnits: number, probes?: FontProbeCache): WorkbookCellTextLayouts {
   const formats = new Map(snapshot.metadata.workbook.numberFormats.map(format => [format.formatId, format]));
   let sourceStyleResolver: SourceStyleResolver | undefined;

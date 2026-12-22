@@ -1,5 +1,5 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, validatePresentationMedia } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import { pptxMain } from "../pptx-import.js";
 import { type OpcPackage } from "../ooxml/package.js";
 import { A, P, R, PKG, attr, child, elements, xml } from "../ooxml/xml.js";

@@ -7,6 +7,7 @@ ${reactWorkbenchTestHelpers}
 window.setReactControlValue = setReactControlValue; window.flushReact=flushSync;
 
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
+import { projectWorkbookV3Preview } from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")};
 import { WorkbookWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
 function mountWorkbookWorkbench(container, session, options = {}) { const adapter = mountReactWorkbench(container, WorkbookWorkbench, { ...options, session }); const handle = adapter.handle; return new Proxy(handle, { get(target, key) { if (key === "update") return next => adapter.update(next); if (key === "refreshReact") return () => adapter.update({}); if (key === "dispose") return () => adapter.dispose(); if (key === "setTab") return id => flushSync(() => target.setTab(id)); if (key === "setAgentRuns") return ids => flushSync(() => target.setAgentRuns(ids)); const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; } }); }
 window.workbookSDK = { core, mountWorkbookWorkbench };
@@ -638,7 +639,7 @@ window.openObjectWorkbook = async (bytes, freeze) => {
  document.getElementById("host").append(host);
  const wb=mountWorkbookWorkbench(host,session,{mode:"edit"});await wb.ready;await wb.settled();
  const editor=wb.editor;editor.surface.setZoom(freeze?1.5:1);await wb.settled();
- const snapshot=()=>core.projectWorkbookV3Preview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
+ const snapshot=()=>projectWorkbookV3Preview(session.getStyles().workbook,"workbook-v3",session.previewRevision,themeCss);
  window.nativeBook={session,wb,editor,sheet,snapshot};
  return snapshot().metadata.workbook.objects[0].nodeId;
 };`;

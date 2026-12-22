@@ -1,6 +1,7 @@
-import { captureWorkbookModel, collectWorkbookFilteredRows, copyWorkbookScalarContext, createWorkbookCalculatedEvaluator, createWorkbookCalculator, createWorkbookNumberFormatter,
-  DocumentError, iterateWorkbookRows, WorkbookRangeSchema } from "@doffi/core";
-import type { DeepReadonly, WorkbookCalculationResult, WorkbookModel, WorkbookRange, WorkbookSheet } from "@doffi/core";
+import { copyWorkbookScalarContext, createWorkbookNumberFormatter, DocumentError, WorkbookRangeSchema } from "@doffi/core";
+import { captureWorkbookModel, collectWorkbookFilteredRows, createWorkbookCalculatedEvaluator, createWorkbookCalculator, iterateWorkbookRows } from "@doffi/core/internal";
+import type { DeepReadonly, WorkbookCalculationResult, WorkbookRange, WorkbookSheet } from "@doffi/core";
+import type { LegacyWorkbookModel } from "@doffi/core/internal";
 import { renderLimits } from "../contracts.js";
 import type { FontResolution, LayoutDiagnostic, RenderLimits, WorkbookPrintedPage, WorkbookPrintReport, WorkbookPrintSettings } from "../contracts.js";
 import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
@@ -68,7 +69,7 @@ function selectSheets(sheets: readonly Sheet[], settings: WorkbookPrintSettings,
   });
 }
 
-async function usedArea(model: WorkbookModel, sheet: Sheet, dimensions: PrintDimensions, signal: AbortSignal): Promise<WorkbookRange> {
+async function usedArea(model: LegacyWorkbookModel, sheet: Sheet, dimensions: PrintDimensions, signal: AbortSignal): Promise<WorkbookRange> {
   const from = { row: 1_048_576, column: 16_384 }, to = { row: -1, column: -1 };
   const include = (r: number, c: number, b: number, e: number): void => {
     from.row = Math.min(from.row, r); from.column = Math.min(from.column, c);
@@ -193,7 +194,7 @@ function renderedFormulaStates(window: WorkbookRenderedWindow, cached: boolean, 
 /** Captures one revision and composes bounded printable pages with the grid's
  * normal cell, text, border, rule and drawing painters. The caller owns the
  * returned view and its image/font leases until PDF or image capture finishes. */
-export async function renderWorkbookPrint(container: HTMLElement, input: WorkbookModel, options: WorkbookPrintOptions = {}): Promise<WorkbookPrintDocument> {
+export async function renderWorkbookPrint(container: HTMLElement, input: LegacyWorkbookModel, options: WorkbookPrintOptions = {}): Promise<WorkbookPrintDocument> {
   if (!container.isConnected || !container.ownerDocument.defaultView || input.kind !== "workbook")
     throw new DocumentError("InvalidOperation", "Workbook printing requires a connected owner and workbook.");
   const document = container.ownerDocument, model = captureWorkbookModel(input), snapshot = model.snapshot(), workbook = snapshot.metadata.workbook;

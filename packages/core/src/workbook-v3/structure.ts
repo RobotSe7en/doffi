@@ -15,7 +15,7 @@ import { validateV3FilterState } from "./filter-state.js";
 import { validateWorkbookV3VisualRule } from "./visual-rules.js";
 import type { ItemId, KernelValue } from "../kernel/types.js";
 import { checkWorkbookCell, checkWorkbookCoordinate } from "./types.js";
-import type { WorkbookV3SharedData, WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSharedData, WorkbookSheetDescriptor } from "./types.js";
 
 export interface WorkbookV3AxisEdit {
   readonly sheetId: string; readonly axis: "row" | "column"; readonly action: "insert" | "delete"; readonly index: number; readonly count: number;
@@ -32,17 +32,17 @@ export interface WorkbookV3AxisEdit {
   readonly drawingOffsets?: Readonly<Record<string, { readonly fromPt: number; readonly toPt: number }>>;
 }
 export interface WorkbookV3Catalog {
-  readonly sheets: readonly WorkbookV3Sheet[];
+  readonly sheets: readonly WorkbookSheetDescriptor[];
   readonly styles?: readonly KernelValue[];
   readonly numberFormats?: KernelValue;
   readonly cellStyles?: import("../contracts/workbook-cell-styles.js").WorkbookCellStyles;
   readonly themeCss?: string;
-  readonly axisSizes: NonNullable<WorkbookV3SharedData["axisSizes"]>;
-  readonly filterOverrides: NonNullable<WorkbookV3SharedData["filterOverrides"]>;
-  readonly formulaIndex: NonNullable<WorkbookV3SharedData["formulaIndex"]>;
+  readonly axisSizes: NonNullable<WorkbookSharedData["axisSizes"]>;
+  readonly filterOverrides: NonNullable<WorkbookSharedData["filterOverrides"]>;
+  readonly formulaIndex: NonNullable<WorkbookSharedData["formulaIndex"]>;
   readonly definedNames: KernelValue;
-  readonly richTextCells: NonNullable<WorkbookV3SharedData["richTextCells"]>;
-  readonly visualRules: NonNullable<WorkbookV3SharedData["visualRules"]>;
+  readonly richTextCells: NonNullable<WorkbookSharedData["richTextCells"]>;
+  readonly visualRules: NonNullable<WorkbookSharedData["visualRules"]>;
   readonly axisEdits: readonly WorkbookV3AxisEdit[];
 }
 export type CatalogPart = "appearance" | "structure";
@@ -58,11 +58,11 @@ export interface CatalogChange extends WorkbookV3Catalog {
   /** Count of cell envelopes committed with this directory, after packing. */
   readonly writeCount?: number;
 }
-export function workbookV3SheetMetadata(sheet: WorkbookV3Sheet): WorkbookSheet {
+export function workbookV3SheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
   const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
   return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
-export function validateWorkbookV3Catalog(value: CatalogChange, shared: WorkbookV3SharedData, sharedThemeCss?: string): void {
+export function validateWorkbookV3Catalog(value: CatalogChange, shared: WorkbookSharedData, sharedThemeCss?: string): void {
   const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount", "axisBase"];
   if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
   if (value.part !== undefined && value.part !== "appearance" && value.part !== "structure") throw new Error("Invalid workbook catalog part.");

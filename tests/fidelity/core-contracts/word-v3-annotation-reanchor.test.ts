@@ -1,6 +1,7 @@
 import { expect,it } from "vitest";
 import { dailyWord } from "../shared/word-v3-parity-fixture.js";
-import { assembleWordPackage,createWordKernelSession,openDocument } from "../../../packages/core/src/index.js";
+import { createWordKernelSession } from "../../../packages/core/src/index.js";
+import { assembleWordPackage, openDocument } from "../../../packages/core/src/internal.js";
 
 it("moves the explicit invalidated thread and live replies to a new source once and persists the new directory",async()=>{
  const {session,store}=await dailyWord();

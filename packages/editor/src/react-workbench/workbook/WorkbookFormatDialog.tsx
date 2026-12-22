@@ -6,7 +6,7 @@ import {
   resolveWorkbookDisplayLocale,
   DocumentError,
 } from "@doffi/core";
-import type { WorkbookCellValue, WorkbookV3SharedData } from "@doffi/core";
+import type { WorkbookCellValue, WorkbookSharedData } from "@doffi/core";
 import type { WordWebFont } from "@doffi/render";
 import type { WorkbookV3SelectionFormat } from "../../workbook-v3/format-state.js";
 import { OfficeDialog } from "../OfficeDialog.js";
@@ -32,7 +32,7 @@ export interface WorkbookFormatDialogProps {
   readonly open: boolean;
   readonly onClose: () => void;
   readonly state: WorkbookV3SelectionFormat;
-  readonly shared: WorkbookV3SharedData;
+  readonly shared: WorkbookSharedData;
   readonly sample?: WorkbookCellValue;
   readonly fonts?: readonly WordWebFont[];
   readonly missingFonts?: readonly string[];

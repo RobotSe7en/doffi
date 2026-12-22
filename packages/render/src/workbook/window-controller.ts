@@ -1,5 +1,6 @@
 import { DEFAULT_WORKBOOK_RULE_LIMITS, DocumentError } from "@doffi/core";
-import type { WorkbookNumberFormatter, WorkbookRuleReadLimits, WorkbookRuleReadResponse, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookNumberFormatter, WorkbookRuleReadLimits, WorkbookRuleReadResponse } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import type { WorkbookAssetSource } from "./assets.js";
 import { projectWorkbookAnnotations } from "./annotation-projection.js";
@@ -77,7 +78,7 @@ export interface WorkbookWindowOwnership { readonly measurements?: ReadonlyMap<s
  * controller owns only its window candidates and auxiliary source index.
  * A slow, failed or cancelled request never replaces the published window. */
 export class WorkbookWindowController {
-  private readonly snapshot: WorkbookSnapshot;
+  private readonly snapshot: LegacyWorkbookSnapshot;
   private readonly content: WorkbookContentSources;
   private readonly options: WorkbookWindowControllerOptions;
   private readonly maxNodes: number;

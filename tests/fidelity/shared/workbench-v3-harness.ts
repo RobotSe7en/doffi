@@ -39,6 +39,7 @@ export async function createWorkbenchV3Browser(options: WorkbenchBrowserOptions)
       { find: /^react\/jsx-dev-runtime$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react/jsx-dev-runtime.js") },
       { find: /^react-dom\/client$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react-dom/client.js") },
       { find: /^react-dom$/, replacement: resolve(workbenchRepository, "apps/playground/node_modules/react-dom/index.js") },
+      { find: "@doffi/core/internal", replacement: resolve(workbenchRepository, "packages/core/src/internal.ts") },
       { find: "@doffi/core", replacement: resolve(workbenchRepository, "packages/core/src/index.ts") },
       { find: "@doffi/render", replacement: resolve(workbenchRepository, "packages/render/src/index.ts") },
     ] }, build: { target: "es2019", minify: false, outDir: resolve(directory, "dist"), lib: { entry, formats: ["es"], fileName: () => "runtime.js" } } });

@@ -1,6 +1,7 @@
 import { importDocx } from "../../../packages/office/src/docx-import.js";
 import { expect, it, vi } from "vitest";
-import { InMemoryChunkStore, createWordKernelSession, openDocument } from "@doffi/core";
+import { InMemoryChunkStore, createWordKernelSession } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "@doffi/office";
 import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
 import * as digest from "../../../packages/core/dist/document/assets.js";

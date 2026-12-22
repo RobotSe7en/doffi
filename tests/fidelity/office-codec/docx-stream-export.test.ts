@@ -1,3 +1,4 @@
+import * as internal from "@doffi/core/internal";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { strFromU8, unzipSync } from "fflate";
@@ -30,6 +31,7 @@ const empty = () =>
 const docx = (blocks: string) =>
   mutateDocx("01-text-numbering.docx", { "word/document.xml": (xml) => body(xml, blocks) });
 const p = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+const referenceExport: import("@doffi/office").DocxChunkExportOptions & { forceAssemble: true } = { forceAssemble: true };
 const options = { documentId, streamThresholdBytes: 1, blocksPerChunk: 1 };
 afterEach(() => vi.restoreAllMocks());
 
@@ -58,8 +60,8 @@ function compare(left: Uint8Array, right: Uint8Array) {
   }
 }
 async function equivalent(store: core.InMemoryChunkStore, fallback?: boolean) {
-  const assemble = vi.spyOn(core, "assembleWordPackage"),
-    model = vi.spyOn(core, "openContentModelFromCas");
+  const assemble = vi.spyOn(internal, "assembleWordPackage"),
+    model = vi.spyOn(internal, "openContentModelFromCas");
   const a = await exportChunkedPackageToDocx(store);
   if (fallback !== undefined) {
     expect(assemble).toHaveBeenCalledTimes(Number(fallback));
@@ -67,7 +69,7 @@ async function equivalent(store: core.InMemoryChunkStore, fallback?: boolean) {
     expect(Object.keys(unzipSync(a.bytes))[0] === "word/document.xml").toBe(!fallback);
   }
   vi.restoreAllMocks();
-  const b = await exportChunkedPackageToDocx(store, { forceAssemble: true });
+  const b = await exportChunkedPackageToDocx(store, { ...referenceExport });
   assert.deepEqual(a.report, b.report);
   compare(a.bytes, b.bytes);
   await load(a.bytes, 64);
@@ -521,7 +523,7 @@ it("writes a foreign namespace locally without repeating the standard declaratio
   );
   const store = await load(bytes),
     a = await exportChunkedPackageToDocx(store),
-    b = await exportChunkedPackageToDocx(store, { forceAssemble: true });
+    b = await exportChunkedPackageToDocx(store, { ...referenceExport });
   const xml = strFromU8(unzipSync(a.bytes)["word/document.xml"]!);
   expect(Object.keys(unzipSync(a.bytes))[0]).toBe("word/document.xml");
   expect(xml.match(/xmlns:w=/g)).toHaveLength(1);
@@ -542,7 +544,7 @@ it("writes a foreign namespace locally without repeating the standard declaratio
     new Map(
       Object.entries(unzipSync(bytes)).map(([path, raw]) => [
         path,
-        path === "word/document.xml" ? expanded(parseXml(raw, path, core.readLimits(), { nodes: 0 })) : raw,
+        path === "word/document.xml" ? expanded(parseXml(raw, path, internal.readLimits(), { nodes: 0 })) : raw,
       ]),
     );
   assert.deepEqual(normalized(a.bytes), normalized(b.bytes));
@@ -816,7 +818,7 @@ it("keeps a revision alias after an interrupted source path in the original ID o
     return { ...view, blocks: [node], nodes: new Map(view.nodes).set(node.nodeId, node) };
   });
   const a = await exportChunkedPackageToDocx(store),
-    b = await exportChunkedPackageToDocx(store, { forceAssemble: true });
+    b = await exportChunkedPackageToDocx(store, { ...referenceExport });
   compare(a.bytes, b.bytes);
   const xml = strFromU8(unzipSync(a.bytes)["word/document.xml"]!);
   expect(xml.match(/<w:ins /g)).toHaveLength(4);
@@ -831,7 +833,7 @@ it("shares the CSS limit across chunks without rebilling comment probes", async 
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
     try {
-      await exportChunkedPackageToDocx(store, { forceAssemble: true, limits: { maxCssNodes: mid } });
+      await exportChunkedPackageToDocx(store, { ...referenceExport, limits: { maxCssNodes: mid } });
       hi = mid;
     } catch (e) {
       expect(e).toMatchObject({ code: "ResourceLimitExceeded" });
@@ -841,7 +843,7 @@ it("shares the CSS limit across chunks without rebilling comment probes", async 
   const limits = { maxCssNodes: hi };
   compare(
     (await exportChunkedPackageToDocx(store, { limits })).bytes,
-    (await exportChunkedPackageToDocx(store, { limits, forceAssemble: true })).bytes,
+    (await exportChunkedPackageToDocx(store, { limits, ...referenceExport })).bytes,
   );
 });
 it("rejects a drawing whose text story recursively owns it", async () => {

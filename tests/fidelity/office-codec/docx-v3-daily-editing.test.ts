@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
 import { unzipSync, strFromU8 } from "fflate";
-import { createWordDocument, openDocument, createWordChunkPlan, createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, wordUnderlineStyles, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
+import { createWordKernelSession, InMemoryChunkStore, encodeChunkSnapshot, wordUnderlineStyles, SourceStyleResolver, DEFAULT_DOCUMENT_READ_LIMITS } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 import { importDocx } from "../../../packages/office/src/docx-import.js";
-async function seed() { const files = new Map(createWordDocument({ documentId: "daily-native" })), encode = (s: string) => new TextEncoder().encode(s); files.set("content.html", encode(new TextDecoder().decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<p data-node-id="p0">Native高级字体𠀀</p><p data-node-id="p1"></p><p data-node-id="p2">list</p>'))); const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots)
+async function seed() { const files = new Map(createWordDocumentSource({ documentId: "daily-native" })), encode = (s: string) => new TextEncoder().encode(s); files.set("content.html", encode(new TextDecoder().decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<p data-node-id="p0">Native高级字体𠀀</p><p data-node-id="p1"></p><p data-node-id="p2">list</p>'))); const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots)
     await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0); const session = createWordKernelSession({ store, actorId: "native-daily", clientOptions: { inlineFallback: true } }); await session.open(); return { session, store }; }
 it("exports/reopens every stage3 character property, all eighteen underlines, paragraph marks and tabs", async () => {
     const { session, store } = await seed();

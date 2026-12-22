@@ -8,7 +8,7 @@ beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ hostname: "doffi.lan", entry: `
 ${reactWorkbenchTestHelpers}
 
-import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
+import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { WordWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/word/WordWorkbench.tsx")};
 import { wordV3SelectionFormat } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/word-v3/state.ts")};
 
@@ -18,7 +18,7 @@ window.wordSDK = { ...core, WordWorkbench, printWordV3Session, wordV3SelectionFo
 window.flushSync = flushSync; window.setReactControlValue = setReactControlValue;
 window.wordMounts = [];
 window.openWordWorkbench = async (options = {}) => {
- const a = window.wordSDK, id = 'word-sdk-' + window.wordMounts.length, enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(a.createWordDocument({documentId:id}));
+ const a = window.wordSDK, id = 'word-sdk-' + window.wordMounts.length, enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(a.createWordDocumentSource({documentId:id}));
  const paragraphs = options.paragraphs ?? ['<span data-node-id="bold-run" style="font-weight:bold">AB</span>CD', 'second alpha', 'cold alpha'];
  files.set('content.html',enc.encode(dec.decode(files.get('content.html')).replace(/<p data-node-id="paragraph-1"[^>]*><\\/p>/,paragraphs.map((text,i)=>'<p data-node-id="p'+i+'">'+text+'</p>').join(''))));
  const plan = a.createWordChunkPlan(a.openDocument(files,{kind:'document'}),{blocksPerChunk:options.blocksPerChunk??1}), store=new a.InMemoryChunkStore(plan.manifest);

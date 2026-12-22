@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 import { createWordV3EditorBrowser, measureWordV3Editor, syntheticWordV3EditorStore } from "../../performance/stress/word-editor-benchmark.mjs";
 it("runs the Word v3 browser input, IME pin, cross-page copy, table drag and two collaboration modes", async () => {
@@ -9,14 +10,14 @@ it("runs the Word v3 browser input, IME pin, cross-page copy, table drag and two
 }, 120000);
 
 it("accepts native input and Chinese composition from an empty paragraph element boundary", async () => {
-  const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "empty-editor" }), { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
+  const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "empty-editor" }), { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
   const harness = await createWordV3EditorBrowser();
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "empty", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const stage = editor.canvas.stage as HTMLElement, p = stage.querySelector("p")!; stage.focus(); const range = document.createRange(); range.setStart(p, 0); range.collapse(true);
       const native = (stage.getRootNode() as ShadowRoot & { getSelection(): Selection }).getSelection(); native.removeAllRanges(); native.addRange(range); const captured = editor.input.capture();
       stage.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType: "insertText", data: "甲" })); await editor.idle();
@@ -31,7 +32,7 @@ it("accepts native input and Chinese composition from an empty paragraph element
 }, 120000);
 
 it("draws dense select-all into one bounded viewport bitmap across scroll, resize and high DPR", async () => {
-  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "dense-selection" }));
+  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "dense-selection" }));
   files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<p data-node-id="dense" style="font-size:10pt;line-height:1">' + Array.from({ length: 1200 }, (_, i) => `<span data-node-id="dense-run-${i}">字</span>`).join("") + '</p>')));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
@@ -40,7 +41,7 @@ it("draws dense select-all into one bounded viewport bitmap across scroll, resiz
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "dense", store: source, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], host = document.getElementById("host")!, editor = w.WordV3Editor.mountWordV3Editor(host, { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const errors: string[] = [], host = document.getElementById("host")!, editor = w.WordEditorController.mountWordEditor(host, { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const viewport = editor.canvas.element as HTMLElement, root = viewport.shadowRoot!, stage = editor.canvas.stage as HTMLElement, canvas = root.querySelector<HTMLCanvasElement>("canvas[data-word-v3-selection]")!;
       const before = root.querySelectorAll("*").length, sourceSpans = stage.querySelectorAll("[data-word-source-node]").length;
       await editor.selection.selectAll(); editor.changedSelection(); await editor.idle();
@@ -75,7 +76,7 @@ it("preserves header tables on body Ctrl+A and keeps scroll-only decoration node
       const w = window as unknown as Record<string, any>, source = await w.wordV3Store(data), relay = new w.wordV3.InMemorySyncRelay();
       const session = w.wordV3.createWordKernelSession({ actorId: "editor", store: source, transport: relay.createTransport(), clientOptions: { inlineFallback: true } }); await session.open();
       const errors: string[] = []; const onError = (event: ErrorEvent): void => { errors.push(event.message); }; window.addEventListener("error", onError);
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const stage = editor.canvas.stage as HTMLElement, viewport = editor.canvas.element as HTMLElement;
       await editor.canvas.measureAll(); await editor.canvas.syncViewport();
       editor.setMode("edit"); await editor.idle();

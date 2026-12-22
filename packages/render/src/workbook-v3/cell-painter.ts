@@ -3,7 +3,7 @@ import { FontProbeCache } from "../font-probe-cache.js";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontFamily } from "../fonts.js";
 import { createWorkbookNumberFormatter, DEFAULT_DOCUMENT_READ_LIMITS, DEFAULT_WORKBOOK_INDEXED_COLORS, SourceStyleResolver } from "@doffi/core";
-import type { SourceStyleMap, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookRange, WorkbookV3SharedData } from "@doffi/core";
+import type { SourceStyleMap, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookRange, WorkbookSharedData } from "@doffi/core";
 import { drawingGradientLine } from "../drawing-gradient.js";
 import { parseStrictCssColor } from "../drawing/color.js";
 import { tintWorkbookColor } from "../workbook/color.js";
@@ -21,7 +21,7 @@ interface CanvasTextStyle {
   readonly rotation: number; readonly wrap: boolean; readonly outlineBase: boolean; readonly outlineAscii: boolean; readonly outlineEastAsia: boolean;
 }
 interface VisualRuleBase { readonly ruleId: string; readonly sheetId: string; readonly ranges: readonly WorkbookRange[]; readonly priority: number; readonly showValue?: boolean }
-export type WorkbookV3VisualRule = VisualRuleBase & (
+export type WorkbookCanvasVisualRule = VisualRuleBase & (
   | { readonly kind: "dataBar"; readonly minimum: number; readonly maximum: number; readonly color: string; readonly negativeColor?: string }
   | { readonly kind: "iconSet"; readonly thresholds: readonly number[]; readonly icons: readonly ("up" | "right" | "down" | "check" | "cross" | "circle")[]; readonly colors?: readonly string[]; readonly reverse?: boolean }
 );
@@ -143,7 +143,7 @@ export class WorkbookCanvasCellPainter {
     const widthStyle = native?.columnWidthFontCssClass ? this.resolver.get({ tag: "span", attrs: { class: native.columnWidthFontCssClass }, parent: root }) : style;
     return JSON.stringify([style, widthStyle].map(face => ["font-family", "font-size", "font-weight", "font-style", "--office-font-ascii", "--office-font-east-asia"].map(key => face[key])));
   }
-  constructor(readonly document: Document, readonly shared: WorkbookV3SharedData, readonly themeCss: string, hostLocale?: string, private readonly fontProbes: FontProbeCache = new FontProbeCache(), private readonly macPointScale = false) {
+  constructor(readonly document: Document, readonly shared: WorkbookSharedData, readonly themeCss: string, hostLocale?: string, private readonly fontProbes: FontProbeCache = new FontProbeCache(), private readonly macPointScale = false) {
     // Spreadsheet cells are single-line unless wrapping is authored. The
     // HTML resolver's normal white-space default otherwise measures every
     // character and wraps cells which have no native wrapText instruction.
@@ -357,7 +357,7 @@ export class WorkbookCanvasCellPainter {
     for (const stroke of profiles) { ctx.lineWidth = stroke.width * 4 / 3; ctx.lineCap = stroke.cap ?? "butt"; ctx.setLineDash(stroke.dash?.map(value => value * 4 / 3) ?? []); ctx.lineDashOffset = (stroke.phasePt ?? 0) * 4 / 3; const offset = stroke.offset * 4 / 3; ctx.beginPath(); ctx.moveTo(x1 + (x1 === x2 ? offset : 0), y1 + (y1 === y2 ? offset : 0)); ctx.lineTo(x2 + (x1 === x2 ? offset : 0), y2 + (y1 === y2 ? offset : 0)); ctx.stroke(); }
     ctx.restore(); return Math.max(0, ...profiles.map(profile => profile.width));
   }
-  visual(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, value: number, rule: WorkbookV3VisualRule): void {
+  visual(ctx: CanvasRenderingContext2D, box: WorkbookCanvasRect, value: number, rule: WorkbookCanvasVisualRule): void {
     if (rule.kind === "dataBar") {
       const range = rule.maximum - rule.minimum, ratio = range > 0 ? Math.max(0, Math.min(1, (value - rule.minimum) / range)) : 1, zero = range > 0 ? Math.max(0, Math.min(1, -rule.minimum / range)) : 0;
       const from = box.x + 2 + (box.width - 4) * Math.min(zero, ratio), width = (box.width - 4) * Math.abs(ratio - zero);

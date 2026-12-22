@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/core";
+import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@doffi/core/internal";
 import type { WordChunkView, WordNodeView, WordStyles } from "@doffi/core";
 import { wordChunkNumberingStarts, wordTableRowSlice, validateWordChunkRecord, WordLanguageProjectionCache } from "../../../packages/render/src/word-v3/chunk-dom.js";
 import { loadWordFontProbe, releaseWordFontProbe } from "../../../packages/render/src/word-font-probe.js";
@@ -31,7 +31,7 @@ describe("chunk-local Word bridge", () => {
     expect(clearTimeout).toHaveBeenCalledWith(2);
   });
   it("continues explicit and style-linked numbering without mutating the descriptor seed", () => {
-    const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "numbering" }), { kind: "document" }));
+    const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "numbering" }), { kind: "document" }));
     const styles: WordStyles = { ...plan.styles, word: { ...plan.styles.word, metadata: { ...plan.styles.word.metadata, word: { ...plan.styles.word.metadata.word!, numbering: [{ numberingId: "n", levels: [{ level: 0, start: 1, format: "decimal", text: "%1.", suffix: "space", cssClass: "marker", pStyle: "List" }] }] } } } };
     const blocks = [node("p0", "p", { "data-word-numbering": "n" }), node("p1", "p", { "data-word-style": "List" }), node("p2", "p", { "data-word-style": "List" })];
     const view: WordChunkView = { chunkId: "one", blocks, nodes: new Map(blocks.map(n => [n.nodeId, n])), records: [], annotations: [], suggestions: [], headings: [] };

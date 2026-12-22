@@ -20,7 +20,7 @@ it.each([2000, 3000])("Wave 0 preserves input, focus, IME and selection across t
       const human = await create("person"), first = await create("one", "suggestion_overlay"), second = await create("two", "direct_commit");
       const sessions = [human, first, second];
       const settle = async () => { for (let pass = 0; pass < 3; pass++) await Promise.all(sessions.map(s => s.idle())); };
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: human, mode: "edit",
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: human, mode: "edit",
         canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
       await editor.ready;
       await editor.canvas.jumpToNode("p0", "s0.c0"); await editor.idle(); await settle();

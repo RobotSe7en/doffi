@@ -1,6 +1,7 @@
 import { encodeUtf8 } from "../ooxml/codecs.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, PresentationMetadata } from "@doffi/core";
+import type { DeepReadonly, PresentationMetadata } from "@doffi/core";
+import type { ContentDocumentModel } from "@doffi/core/internal";
 import type { PptxExportOptions } from "../pptx-export.js";
 import { A, P, R, PKG, attr, child, elements, setXmlAttr, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";

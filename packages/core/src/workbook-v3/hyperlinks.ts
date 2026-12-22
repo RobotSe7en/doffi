@@ -8,7 +8,7 @@ import { WorkbookReferences } from "../workbook/reference.js";
 import { containsPoint, subtract } from "./range-content.js";
 import { workbookV3SheetMetadata } from "./structure.js";
 import type { WorkbookV3Catalog } from "./structure.js";
-import type { WorkbookV3Range, WorkbookV3SharedData, WorkbookV3Sheet } from "./types.js";
+import type { WorkbookSheetRange, WorkbookSharedData, WorkbookSheetDescriptor } from "./types.js";
 
 const cell = WorkbookHyperlinkSchema.omit({ range: true });
 const object = WorkbookObjectHyperlinkSchema.omit({ nodeId: true });
@@ -20,13 +20,13 @@ export const hyperlinkEditSchema = z.discriminatedUnion("kind", [
 export type WorkbookHyperlinkEdit = z.infer<typeof hyperlinkEditSchema>;
 export type WorkbookLink = WorkbookHyperlink | WorkbookObjectHyperlink;
 
-export function workbookObjectLinks(shared: WorkbookV3SharedData, sheet: WorkbookV3Sheet): readonly WorkbookObjectHyperlink[] {
+export function workbookObjectLinks(shared: WorkbookSharedData, sheet: WorkbookSheetDescriptor): readonly WorkbookObjectHyperlink[] {
     if (sheet.objectHyperlinks) return sheet.objectHyperlinks;
     const native = shared.nativeMetadata as unknown as Partial<WorkbookMetadata> | undefined;
     const ids = new Set(native?.objects?.filter(o => o.sheetId === sheet.sheetId).map(o => o.nodeId));
     return native?.objectHyperlinks?.filter(link => ids.has(link.nodeId)) ?? [];
 }
-export function workbookLinkAt(shared: WorkbookV3SharedData, sheetId: string,
+export function workbookLinkAt(shared: WorkbookSharedData, sheetId: string,
     target: { readonly row: number; readonly column: number } | { readonly nodeId: string }): WorkbookLink | undefined {
     const sheet = shared.sheets.find(item => item.sheetId === sheetId);
     if (!sheet) return;
@@ -35,12 +35,12 @@ export function workbookLinkAt(shared: WorkbookV3SharedData, sheetId: string,
     if (link) validateWorkbookHyperlink(link);
     return link;
 }
-export function workbookLinkTarget(shared: WorkbookV3SharedData, sheetId: string, location: string): WorkbookV3Range | undefined {
+export function workbookLinkTarget(shared: WorkbookSharedData, sheetId: string, location: string): WorkbookSheetRange | undefined {
     const references = new WorkbookReferences({ sheets: shared.sheets.map(workbookV3SheetMetadata), names: shared.definedNames } as unknown as WorkbookMetadata);
     const target = references.resolve("=" + location, { sheetId, row: 0, column: 0 });
     return target.kind === "ranges" ? target.areas[0] : undefined;
 }
-export function editWorkbookLink(catalog: WorkbookV3Catalog, shared: WorkbookV3SharedData, sheetId: string, edit: WorkbookHyperlinkEdit): WorkbookV3Catalog {
+export function editWorkbookLink(catalog: WorkbookV3Catalog, shared: WorkbookSharedData, sheetId: string, edit: WorkbookHyperlinkEdit): WorkbookV3Catalog {
     const sheet = catalog.sheets.find(item => item.sheetId === sheetId);
     if (!sheet) throw new DocumentError("RevisionConflict", "超链接的工作表已删除。");
     const link = edit.link;

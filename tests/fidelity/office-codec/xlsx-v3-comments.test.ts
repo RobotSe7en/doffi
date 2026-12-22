@@ -135,7 +135,7 @@ it("retains mentions and an existing person for mixed-case v3 message and author
     const book = await open(zipSync(parts));
     await book.session.dispose();
     const {tokens,themeCss} = await book.store.readStyles();
-    const workbook = tokens.workbook!.data as unknown as import("@doffi/core").WorkbookV3SharedData;
+    const workbook = tokens.workbook!.data as unknown as import("@doffi/core").WorkbookSharedData;
     const root = workbook.sheets[0]!.commentThreads![0]!.root;
     Object.assign(root, {id:root.id.toLowerCase(), personId:root.personId!.toLowerCase()});
     await book.store.writeStyles(tokens, themeCss);

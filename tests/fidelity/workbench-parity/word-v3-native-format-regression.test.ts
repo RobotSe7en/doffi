@@ -1,9 +1,10 @@
 import { expect, it } from "vitest";
-import { createWordDocument, createWordChunkPlan, openDocument, InMemoryChunkStore, encodeChunkSnapshot, createWordKernelSession } from "../../../packages/core/src/index.js";
+import { InMemoryChunkStore, encodeChunkSnapshot, createWordKernelSession } from "../../../packages/core/src/index.js";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "../../../packages/core/src/internal.js";
 import { exportChunkedPackageToDocx, importDocxToChunkedPackage } from "../../../packages/office/src/docx-chunk-codec.js";
 
 it("keeps native run shading and highlight distinct through DOCX export and reopen", async () => {
-  const files = new Map(createWordDocument({ documentId: "shading-highlight" })), plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
+  const files = new Map(createWordDocumentSource({ documentId: "shading-highlight" })), plan = createWordChunkPlan(openDocument(files, { kind: "document" })), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
   for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, encodeChunkSnapshot(snapshot), 0);
   const session = createWordKernelSession({ store, actorId: "shading-native", clientOptions: { inlineFallback: true } }); await session.open();

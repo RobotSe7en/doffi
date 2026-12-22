@@ -8,7 +8,8 @@ import { createWordDrawingResize } from "./word-drawing-resize.js";
 import type { PreviewSource } from "./source-index.js";
 import { renderWordChart } from "./word-chart.js";
 import { DocumentError, evaluatePresentationPreset } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, WordDrawing } from "@doffi/core";
+import type { DeepReadonly, WordDrawing } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits, RenderedPage, LayoutDiagnostic } from "./contracts.js";
 import { createDrawingGeometryView } from "./drawing-geometry.js";
 import { cloneViewTree } from "./view-clone.js";
@@ -23,7 +24,7 @@ const style = (node: HTMLElement, values: Readonly<Record<string, string>>): voi
  * characters and text stories stay intact; paint and instances are derived. */
 export function composeWordDrawings(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   source: PreviewSource,
 ): {

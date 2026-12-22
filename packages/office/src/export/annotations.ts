@@ -1,3 +1,5 @@
+import type { UnexportedAnnotation } from "../native-contracts.js";
+export type { UnexportedAnnotation } from "../native-contracts.js";
 import { DocumentError } from "@doffi/core";
 import type { Annotation, AnnotationReply, WordMetadata, DeepReadonly } from "@doffi/core";
 import type { SourceElement, SourceNode, SourceText, SourceTree } from "./source.js";
@@ -5,10 +7,6 @@ import { element } from "./source.js";
 import { empty } from "./xml.js";
 import type { NativeCommentBinding } from "../docx-native-comments.js";
 
-export interface UnexportedAnnotation {
-  readonly annotationId: string;
-  readonly reason: "region" | "needs_reanchor" | "disjoint" | "cross_story" | "unrepresentable";
-}
 export interface ExportComment {
   readonly id: string;
   readonly annotation: DeepReadonly<Annotation>;

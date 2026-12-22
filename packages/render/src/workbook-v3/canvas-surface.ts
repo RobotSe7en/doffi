@@ -2,9 +2,9 @@ import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
 import { WORKBOOK_GRID_PAINT } from "../workbook/grid-projection.js";
 import { FontProbeCache } from "../font-probe-cache.js";
-import type { ActorPresence, OpEnvelope, SourceStyleMap, WorkbookRuleReadResponse, WorkbookAxisWindow, WorkbookKernelSession, WorkbookRange, WorkbookSheet, WorkbookSheetAxisMetrics, WorkbookV3Sheet } from "@doffi/core";
+import type { ActorPresence, OpEnvelope, SourceStyleMap, WorkbookRuleReadResponse, WorkbookAxisWindow, WorkbookKernelSession, WorkbookRange, WorkbookSheet, WorkbookSheetAxisMetrics, WorkbookSheetDescriptor } from "@doffi/core";
 import { WorkbookCanvasCellPainter, inWorkbookRange } from "./cell-painter.js";
-import type { WorkbookCanvasRect, WorkbookV3VisualRule } from "./cell-painter.js";
+import type { WorkbookCanvasRect, WorkbookCanvasVisualRule } from "./cell-painter.js";
 import { paintWorkbookNativeVisual } from "./native-visual-rules.js";
 import type { WorkbookCanvasNativeVisualRule, WorkbookCanvasVisualRulesResponse } from "./native-visual-rules.js";
 import { DecodedWorkbookViewport } from "./viewport-decoder.js";
@@ -20,7 +20,7 @@ export interface CanvasWorkbookSurfaceOptions {
   /** Display one worksheet point per CSS pixel, as on the Mac desktop. */
   readonly macPointScale?: boolean;
   readonly fonts?: readonly WordWebFont[];
-  readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookV3VisualRule[];
+  readonly sheetId?: string; readonly hostLocale?: string; readonly inertia?: boolean; readonly visualRules?: readonly WorkbookCanvasVisualRule[];
   readonly drawingInteraction?: import("./drawing-controls.js").WorkbookDrawingInteraction;
   readonly onFrame?: (info: { readonly durationMs: number; readonly cells: number; readonly dropped: number }) => void;
   readonly onDiagnostic?: (issue: { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }) => void;
@@ -49,7 +49,7 @@ export class CanvasWorkbookSurface {
   private painter!: WorkbookCanvasCellPainter;
   private painterThemeCss = "";
   private previewProperties: Readonly<Record<string, string>> | undefined;
-  private metrics!: WorkbookSheetAxisMetrics; private sheet!: WorkbookV3Sheet; private metadata: Partial<WorkbookSheet> = {};
+  private metrics!: WorkbookSheetAxisMetrics; private sheet!: WorkbookSheetDescriptor; private metadata: Partial<WorkbookSheet> = {};
   private rows: AxisItem[] = []; private cols: AxisItem[] = []; private frames: DecodedWorkbookViewport[] = [];
   private readonly cellCache = new Map<string, WorkbookViewportCell>();
   private richText = new Map<string, { readonly text: string; readonly runs: readonly { readonly text: string; readonly cssClass?: string }[] }>();
@@ -373,7 +373,7 @@ export class CanvasWorkbookSurface {
   private styleFor(row: number, column: number, styleId: number): SourceStyleMap { const base = this.painter.style(styleId, this.metadata.defaultCssClass), patch = this.conditional.get(`${row}.${column}`); const style = patch ? { ...base, ...patch } : base; const selected = this.selection; return this.previewProperties && row >= Math.min(selected.from.row, selected.to.row) && row <= Math.max(selected.from.row, selected.to.row) && column >= Math.min(selected.from.column, selected.to.column) && column <= Math.max(selected.from.column, selected.to.column) ? { ...style, ...this.previewProperties } : style; }
   private paint(): void {
     const ctx = this.grid; ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); ctx.clearRect(0, 0, this.width, this.height); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, this.width, this.height);
-    const stored = (this.session.getStyles().workbook as unknown as { visualRules?: readonly (WorkbookV3VisualRule & { dialect?: string })[] }).visualRules ?? [];
+    const stored = (this.session.getStyles().workbook as unknown as { visualRules?: readonly (WorkbookCanvasVisualRule & { dialect?: string })[] }).visualRules ?? [];
     const rules = (this.options.visualRules ?? stored.filter(rule => rule.dialect !== "legacy" && rule.dialect !== "x14")).filter(rule => rule.sheetId === this.sheetId).slice().sort((a, b) => b.priority - a.priority);
     const mergeRanges = [...this.mergeBoxes.keys()];
     for (const pane of this.panes()) {

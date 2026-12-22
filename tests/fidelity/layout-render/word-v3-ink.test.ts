@@ -28,7 +28,7 @@ it("uses native baselines and reserves the empty anchor line below a floating ru
       await session.open();
       const host = document.getElementById("host")!;
       host.style.color = "rgb(41, 41, 41)";
-      const editor = w.WordV3Editor.mountWordV3Editor(host, {session, mode:"readonly", canvas:{background:false}});
+      const editor = w.WordEditorController.mountWordEditor(host, {session, mode:"readonly", canvas:{background:false}});
       await editor.ready;
       await editor.canvas.measureAll();
       const print = await w.wordV3.renderWordV3Print(session);
@@ -129,7 +129,7 @@ it("uses a synthetic Chinese face and the host's bold Latin face in one native r
       // A fixed open-source fixture makes face availability deterministic on CI.
       const fonts = [["SimHei","400"],["LatinPair","400"],["LatinPair","700"]].map(([family,weight]) =>
         ({family,aliases:[],weight,style:"normal",load:w.wordV3Fonts[0].load}));
-      const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), {
+      const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), {
         session, mode:"readonly",canvas:{background:false,fonts},
       });
       await editor.ready;

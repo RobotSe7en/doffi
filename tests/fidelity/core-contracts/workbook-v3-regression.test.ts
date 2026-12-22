@@ -1,13 +1,13 @@
 import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookV3VisualRules, StyleTable } from "../../../packages/core/src/workbook-v3/index.js";
-import type { WorkbookV3NativeVisualRule, WorkbookV3SharedData } from "../../../packages/core/src/workbook-v3/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook-v3/index.js";
+import type { WorkbookV3NativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook-v3/index.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
 import * as codec from "../../../packages/core/src/workbook-v3/codec.js";
 import { InMemorySyncRelay } from "../../../packages/core/src/chunk-package/memory-store.js";
 import { encodeSyncFrame, decodeSyncFrame } from "../../../packages/core/src/chunk-package/sync-codec.js";
 async function fixture() {
-    const shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 600, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, engine = new ColumnarWorkbookStore(shared);
+    const shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 600, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, engine = new ColumnarWorkbookStore(shared);
     engine.setCell("s", 0, 0, { value: 1 });
     engine.setCell("s", 300, 0, { value: 2 });
     const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "regression", kind: "workbook", outline: [], chunkIndex: { "s.t0.0": { snapshotPath: "chunks/s.t0.0.snap.bin" }, "s.t1.0": { snapshotPath: "chunks/s.t1.0.snap.bin" } }, assetIndex: {}, versionVector: {} });
@@ -19,7 +19,7 @@ async function fixture() {
 it("cold load decodes once with no encode or digest; new Tile edits survive reopen", async () => { const store = await fixture(), sha = vi.spyOn(digest, "assetDigest"), encode = vi.spyOn(codec, "encodeWorkbookTile"), decode = vi.spyOn(codec, "decodeWorkbookTile"), session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await session.open(); decode.mockClear(); await session.ensureChunksLoaded(["s.t1.0"]); expect(decode).toHaveBeenCalledTimes(1); expect(encode).not.toHaveBeenCalled(); expect(sha).not.toHaveBeenCalled(); await session.setCell("s", 1, 40, { value: "new tile" }); expect(sha).not.toHaveBeenCalled(); await session.flush(); expect(sha).toHaveBeenCalledTimes(1); await session.dispose(); const next = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await next.open(); expect((await next.getCell("s", 1, 40)).value).toBe("new tile"); expect(next.getStyles().workbook.sheets[0]!.tileIds).toContain("s.t0.1"); await next.dispose(); vi.restoreAllMocks(); });
 it("replays persisted formulas with fresh dependent caches", async () => { const store = await fixture(), first = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await first.open(); await first.setCell("s", 0, 1, { value: null, formula: "=A301*3" }); await first.setCell("s", 300, 0, { value: 5 }); await first.flush(); await first.dispose(); const second = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await second.open(); expect((await second.getCell("s", 0, 1)).value).toBe(15); await second.dispose(); });
 it("uses topological results through a chain deeper than the scalar recursion limit", () => {
-    const count = 200, shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: count + 1, columnCount: 1, tileIds: ["s.t0.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared), bridge = new WorkbookFormulaBridge(store);
+    const count = 200, shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: count + 1, columnCount: 1, tileIds: ["s.t0.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared), bridge = new WorkbookFormulaBridge(store);
     store.setCell("s", 0, 0, { value: 1 });
     for (let row = 1; row <= count; row++) {
         const formula = `=A${row}+1`;
@@ -30,7 +30,7 @@ it("uses topological results through a chain deeper than the scalar recursion li
     expect(store.getCell("s", count, 0).value).toBe(count + 1);
     bridge.dispose();
 });
-it("initializes hidden/fixed axes and measures automatic rows using unhidden column widths", () => { const shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 10, columnCount: 5, tileIds: [], metadata: { defaultColumnWidth: 8, defaultColumnWidthUnit: "baseCharacters", rowDimensions: [{ from: 1, to: 1, heightPt: 30 }, { from: 2, to: 2, hidden: true }], columnDimensions: [{ from: 1, to: 1, width: 10, hidden: true }], defaultRowHeightCustom: false } as never }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared, 7); expect(store.rowHeights.get("s")!.get(1)).toBe(40); expect(store.rowHeights.get("s")!.get(2)).toBe(0); expect(store.hiddenRows.get("s")!.get(2)).toBe(true); expect(store.columnWidths.get("s")!.get(0)).toBe(61); expect(store.columnWidths.get("s")!.get(1)).toBe(0); expect(store.measurementColumnWidths.get("s")!.get(1)).toBe(70); store.setMeasuredRowHeight("s", 0, 55); store.setMeasuredRowHeight("s", 1, 55); expect(store.rowHeights.get("s")!.get(0)).toBe(55); expect(store.rowHeights.get("s")!.get(1)).toBe(40); });
+it("initializes hidden/fixed axes and measures automatic rows using unhidden column widths", () => { const shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 10, columnCount: 5, tileIds: [], metadata: { defaultColumnWidth: 8, defaultColumnWidthUnit: "baseCharacters", rowDimensions: [{ from: 1, to: 1, heightPt: 30 }, { from: 2, to: 2, hidden: true }], columnDimensions: [{ from: 1, to: 1, width: 10, hidden: true }], defaultRowHeightCustom: false } as never }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared, 7); expect(store.rowHeights.get("s")!.get(1)).toBe(40); expect(store.rowHeights.get("s")!.get(2)).toBe(0); expect(store.hiddenRows.get("s")!.get(2)).toBe(true); expect(store.columnWidths.get("s")!.get(0)).toBe(61); expect(store.columnWidths.get("s")!.get(1)).toBe(0); expect(store.measurementColumnWidths.get("s")!.get(1)).toBe(70); store.setMeasuredRowHeight("s", 0, 55); store.setMeasuredRowHeight("s", 1, 55); expect(store.rowHeights.get("s")!.get(0)).toBe(55); expect(store.rowHeights.get("s")!.get(1)).toBe(40); });
 it("answers an up-to-date handshake without resending operation history", async () => { const relay = new InMemorySyncRelay(), ta = relay.createTransport(), tb = relay.createTransport(), send = vi.spyOn(ta, "sendSyncFrame"), a = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "a", store: await fixture(), transport: ta }), b = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "b", store: await fixture(), transport: tb }); await a.open(); await b.open(); await a.setCell("s", 0, 0, { value: 3 }); await new Promise(resolve => setTimeout(resolve, 10)); send.mockClear(); tb.sendSyncFrame(encodeSyncFrame({ kind: "stateVector", versionVector: { a: 1 } })); await new Promise(resolve => setTimeout(resolve, 10)); expect(send.mock.calls.map(([frame]) => decodeSyncFrame(frame)).filter(frame => frame.kind === "opBatch")).toEqual([]); await a.dispose(); await b.dispose(); });
 it("rejects invalid formula batches before replacing earlier valid cell values", async () => { const session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store: await fixture() }); await session.open(); const base = { clock: 1, chunkId: "s.t0.0", branchId: "main" as const, actorKind: "human" as const }; await expect(session.applyRemoteOps([{ ...base, opId: { actor: "r", seq: 1 }, payload: { kind: "map-set", nodeId: "0.0", key: "cell", value: { sheetId: "s", row: 0, column: 0, cell: { value: 99 } } } }, { ...base, clock: 2, opId: { actor: "r", seq: 2 }, payload: { kind: "map-set", nodeId: "0.1", key: "cell", value: { sheetId: "s", row: 0, column: 1, cell: { value: null, formula: "=SUM(" } } } }])).rejects.toThrow(); expect((await session.getCell("s", 0, 0)).value).toBe(1); await session.dispose(); });
 it("owns and freezes deduplicated style values across host mutations", () => {
@@ -48,7 +48,7 @@ it("owns and freezes deduplicated style values across host mutations", () => {
     expect(styles.snapshot()[id]).toBe(stored);
 });
 it("uses Office mixed-type sort order, stable errors, blanks last and locale text", async () => {
-    const values = [null, 4, "10", "a", "A", "a-b", "ab", "'a", "é", "e\u0301", "中", "国", false, true, "#REF!", "#DIV/0!"], shared: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: values.length, columnCount: 1, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900", locale: "zh-CN" }, store = new ColumnarWorkbookStore(shared);
+    const values = [null, 4, "10", "a", "A", "a-b", "ab", "'a", "é", "e\u0301", "中", "国", false, true, "#REF!", "#DIV/0!"], shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: values.length, columnCount: 1, tileIds: [] }], strings: [""], styles: [null], dateSystem: "1900", locale: "zh-CN" }, store = new ColumnarWorkbookStore(shared);
     for (const [row, value] of values.entries())
         store.setCell("s", row, 0, { value: value!, ...row >= 14 ? { error: true } : {} });
     // Fixed mixed-type Office order, retaining zh-CN text collation and stable ties.
@@ -78,7 +78,7 @@ it("sends exactly one opBatch and no vector echoes for an online one-cell edit",
 
 it("filters and restores 100,000 styled rows without dimension scans or no-op Fenwick writes", () => {
   const rowDimensions = Array.from({ length: 2000 }, (_, i) => ({ from: i * 50, to: i * 50 + 49, heightPt: 15 + i % 20, hidden: i % 17 === 0 }));
-  const data: WorkbookV3SharedData = { sheets: [{ sheetId: "s", name: "Sheet", rowCount: 100000, columnCount: 1, tileIds: [], metadata: { defaultColumnWidth: 8, rowDimensions, columnDimensions: [] } as never }], strings: [""], styles: [null], dateSystem: "1900" };
+  const data: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet", rowCount: 100000, columnCount: 1, tileIds: [], metadata: { defaultColumnWidth: 8, rowDimensions, columnDimensions: [] } as never }], strings: [""], styles: [null], dateSystem: "1900" };
   const store = new ColumnarWorkbookStore(data), heights = store.rowHeights.get("s")!;
   const before = Float64Array.from({ length: 100000 }, (_, row) => heights.get(row));
   const find = vi.spyOn(rowDimensions, "find");
@@ -156,7 +156,7 @@ it("resolves visual rules with single prepare, cached revision hit and stopIfTru
     thresholds: [{ gte: true, type: "min" }, { gte: true, type: "max" }]
   };
   const makeEngine = (conditionalRules: unknown[]) => {
-    const shared: WorkbookV3SharedData = {
+    const shared: WorkbookSharedData = {
       sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 4, columnCount: 2, tileIds: ["s.t0.0"], metadata: { defaultColumnWidth: 8, rowDimensions: [], columnDimensions: [], conditionalRules } as never }],
       strings: [""], styles: [null], dateSystem: "1900", visualRules: [rule]
     };
@@ -164,7 +164,7 @@ it("resolves visual rules with single prepare, cached revision hit and stopIfTru
     store.setCell("s", 0, 0, { value: 10 });
     store.setCell("s", 1, 0, { value: 30 });
     const bridge = new WorkbookFormulaBridge(store), loadAreas = vi.fn(async () => { }), scalarRules = vi.fn(async () => ({ documentId: "regression", revision: 0, sheetId: "s", cells: [], steps: 0, readCells: 0, evaluatedCells: 0 }));
-    return { store, bridge, loadAreas, scalarRules, rules: new WorkbookV3VisualRules(store, bridge, loadAreas, scalarRules) };
+    return { store, bridge, loadAreas, scalarRules, rules: new WorkbookVisualRuleEngine(store, bridge, loadAreas, scalarRules) };
   };
   const noPreceding = makeEngine([{ ruleId: "cf-after", priority: 5, stopIfTrue: true, ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], kind: "expression", formula: "=A1>0", style: {} }]);
   try {

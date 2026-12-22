@@ -1,6 +1,5 @@
 import { WorkbookErrorValueSchema } from "../contracts/workbook.js";
 import type { KernelValue } from "../kernel/types.js";
-import type { ChunkManifest, ChunkStyleTokens } from "../chunk-package/schema.js";
 import type { ChunkPackageStore } from "../chunk-package/store.js";
 export const TILE_ROWS = 256;
 export const TILE_COLS = 32;
@@ -14,7 +13,7 @@ export enum CellValueType {
     Formula = 5
 }
 export type WorkbookCellValue = number | string | boolean | null;
-export interface WorkbookV3Cell {
+export interface WorkbookCell {
     readonly value: WorkbookCellValue;
     readonly formula?: string;
     readonly error?: boolean;
@@ -39,7 +38,7 @@ export interface ColumnarTile {
 }
 /** An undo has its own LWW receipt, but restores the earlier physical layer. */
 export type WorkbookCellSource = readonly [clock: number, actor: string, seq: number] | null;
-export interface WorkbookV3Sheet {
+export interface WorkbookSheetDescriptor {
     readonly rulesChanged?: boolean;
     readonly ruleVersions?: Readonly<Record<string,string>>;
     readonly hyperlinksChanged?: boolean;
@@ -73,12 +72,12 @@ export interface WorkbookV3Sheet {
     readonly defaultColumnWidth?: number;
     readonly metadata?: KernelValue;
 }
-export interface WorkbookV3Asset {
+export interface WorkbookAssetReference {
     readonly sha256: string;
     readonly byteLength: number;
     readonly mimeType: string;
 }
-export interface WorkbookV3SharedData {
+export interface WorkbookSharedData {
     /** Only the operation-log owners, never the permutation or cell data. */
     readonly rangeChunks?: readonly string[];
     /** Original identities remain stable even when a proposal crosses a tile. */
@@ -92,11 +91,11 @@ export interface WorkbookV3SharedData {
     readonly retiredAgentStyles?: readonly string[];
     readonly catalogStamp?: import("./structure.js").WorkbookV3CatalogStamp;
     readonly axisEdits?: readonly import("./structure.js").WorkbookV3AxisEdit[];
-    readonly sheets: readonly WorkbookV3Sheet[];
+    readonly sheets: readonly WorkbookSheetDescriptor[];
     readonly strings: readonly string[];
     readonly styles: readonly KernelValue[];
     readonly cellStyles?: import("../contracts/workbook-cell-styles.js").WorkbookCellStyles;
-    readonly assets?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly assets?: Readonly<Record<string, WorkbookAssetReference>>;
     readonly visualRules?: readonly import("./visual-rules.js").WorkbookV3NativeVisualRule[];
     readonly richTextCells?: readonly WorkbookV3RichTextCell[];
     readonly axisSizes?: readonly WorkbookV3AxisSize[];
@@ -113,19 +112,12 @@ export interface WorkbookV3SharedData {
         readonly column: number;
         readonly expression: string;
     }[];
-    readonly nativeParts?: Readonly<Record<string, WorkbookV3Asset>>;
+    readonly nativeParts?: Readonly<Record<string, WorkbookAssetReference>>;
     readonly locale?: string;
     readonly iterationEnabled?: true;
     readonly dateSystem: "1900" | "1904";
 }
-export interface WorkbookV3Plan {
-    readonly manifest: ChunkManifest;
-    readonly tokens: ChunkStyleTokens;
-    readonly themeCss: string;
-    readonly workbook: WorkbookV3SharedData;
-    readonly tiles: ReadonlyMap<string, ColumnarTile>;
-}
-export interface WorkbookV3PackageStore extends ChunkPackageStore {
+export interface WorkbookPackageStore extends ChunkPackageStore {
     /** Optional complete set of tiles changed since native import. Omit to replay all. */
     changedChunkIds?(): Promise<readonly string[] | undefined>;
 }
@@ -178,7 +170,7 @@ export function checkWorkbookCoordinate(row: number, column: number): void {
 }
 const workbookErrors = new Set<string>(WorkbookErrorValueSchema.options);
 export const isWorkbookV3ErrorValue = (value: unknown): value is string => typeof value === "string" && workbookErrors.has(value);
-export function checkWorkbookCell(cell: WorkbookV3Cell): void {
+export function checkWorkbookCell(cell: WorkbookCell): void {
     if (!cell || typeof cell !== "object" || Array.isArray(cell) || Object.keys(cell).some(key => !["value", "formula", "error", "styleId"].includes(key)) || cell.value === undefined || !(cell.value === null || typeof cell.value === "string" && cell.value.length <= 32767 || typeof cell.value === "number" && Number.isFinite(cell.value) || typeof cell.value === "boolean") || cell.formula !== undefined && (typeof cell.formula !== "string" || !cell.formula.startsWith("=") || cell.formula.length > 8192) || cell.styleId !== undefined && (!Number.isSafeInteger(cell.styleId) || cell.styleId < 0 || cell.styleId > 0xffffffff) || cell.error !== undefined && typeof cell.error !== "boolean" || cell.error === true && !isWorkbookV3ErrorValue(cell.value))
         throw new Error("Invalid workbook cell value.");
 }
@@ -186,7 +178,7 @@ export interface WorkbookV3Filter {
     readonly operator: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "contains";
     readonly value: WorkbookCellValue;
 }
-export interface WorkbookV3Range {
+export interface WorkbookSheetRange {
     readonly sheetId: string;
     readonly from: {
         readonly row: number;

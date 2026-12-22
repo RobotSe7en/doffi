@@ -2,15 +2,14 @@ import { DocumentError, planWordFieldRefresh, tocOptions } from "@doffi/core";
 import type { WordChunkView, WordDirectoryLine, WordKernelSession, WordNodeView, WordSourceElement, WordSourceNode, WordStyles } from "@doffi/core";
 import { OffscreenMeasurePool, WordLayoutIndex, wordV3NodePage, wordV3PageLabel, parseXeInstruction, formatIndexField, parseTaInstruction, formatToaField, evaluateBibliographyField, tokenizeWordFieldArgs } from "@doffi/render";
 import type { VirtualizedWordCanvas, WordDomData } from "@doffi/render";
-import { createWordV3TocResult, planWordV3TocRefresh } from "./toc-plan.js";
-import type { WordV3TocEntry, WordV3TocField, WordV3TocPlan } from "./toc-plan.js";
-export type { WordV3TocEntry } from "./toc-plan.js";
-interface WordTocSession extends WordKernelSession { refreshTocField(fieldNodeId: string, entries: readonly WordV3TocEntry[]): Promise<void> }
-export function projectWordV3TocCandidate(view: WordChunkView, fieldNodeId: string, entries: readonly WordV3TocEntry[]): WordChunkView {
+import { createWordTocResult, planWordTocRefresh } from "@doffi/core";
+import type { WordTocEntry, WordTocField, WordTocPlan } from "@doffi/core";
+interface WordTocSession extends WordKernelSession { refreshTocField(fieldNodeId: string, entries: readonly WordTocEntry[]): Promise<void> }
+export function projectWordTocCandidate(view: WordChunkView, fieldNodeId: string, entries: readonly WordTocEntry[]): WordChunkView {
   let changed = false;
   const source = (value: WordSourceNode): WordSourceNode => {
     if (value.kind !== "element") return value;
-    if (value.attributes["data-node-id"] === fieldNodeId) { changed = true; return createWordV3TocResult(value, entries); }
+    if (value.attributes["data-node-id"] === fieldNodeId) { changed = true; return createWordTocResult(value, entries); }
     const children = value.children.map(source); return children.some((child, index) => child !== value.children[index]) ? { ...value, children } : value;
   };
   const nodes = new Map(view.nodes);
@@ -38,7 +37,7 @@ export class WordV3Fields {
     await this.canvas.measureAll();
     const styles = this.session.getStyles(), views = this.canvas.layout.chunkIds.map(id => this.session.getChunk(id)!);
     const records = this.session.loadedChunkIds.flatMap(id => this.session.getChunk(id)!.records), removed = new Set(records.filter(record => record.field === "fieldRemovals").flatMap(record => record.value as readonly string[]));
-    const definitions = new Map<string, WordV3TocField>([...(styles.word.metadata.word?.fields ?? []), ...records.filter(record => record.field === "fields").map(record => record.value as unknown as WordV3TocField)].filter(field => !removed.has(field.nodeId)).map(field => [field.nodeId, field]));
+    const definitions = new Map<string, WordTocField>([...(styles.word.metadata.word?.fields ?? []), ...records.filter(record => record.field === "fields").map(record => record.value as unknown as WordTocField)].filter(field => !removed.has(field.nodeId)).map(field => [field.nodeId, field]));
     const field = definitions.get(fieldNodeId), tokens = tokenizeWordFieldArgs(field?.instruction ?? ""), kind = tokens[0]?.toUpperCase(), captionAt = tokens.findIndex(token => token.toLowerCase() === "\\c"), caption = kind === "TOC" && captionAt >= 0 ? tokens[captionAt + 1] : undefined;
     if (!field || !caption && !["INDEX", "TOA", "BIBLIOGRAPHY"].includes(kind ?? "")) throw new DocumentError("InvalidOperation", "The target is not a figure, index, authorities or bibliography directory field.");
     const display=tocOptions(field.instruction);
@@ -93,22 +92,22 @@ export class WordV3Fields {
       commit: lines => this.session.refreshDirectoryField(fieldNodeId, lines), name: "Directory",
     });
   }
-  async refreshToc(fieldNodeId: string): Promise<readonly WordV3TocEntry[]> {
+  async refreshToc(fieldNodeId: string): Promise<readonly WordTocEntry[]> {
     if (!(this.session as Partial<WordTocSession>).refreshTocField) throw new DocumentError("UnsupportedFeature", "The session needs its atomic TOC command.");
     await this.canvas.measureAll();
     const styles = this.session.getStyles(), views = this.canvas.layout.chunkIds.map(id => this.session.getChunk(id)!);
     const removed = new Set(views.flatMap(view => view.records.filter(record => record.field === "fieldRemovals").flatMap(record => record.value as readonly string[])));
-    const definitions = new Map<string, WordV3TocField>([...(styles.word.metadata.word?.fields ?? []), ...views.flatMap(view => view.records.filter(record => record.field === "fields").map(record => record.value as unknown as WordV3TocField))].filter(field => !removed.has(field.nodeId)).map(field => [field.nodeId, field]));
+    const definitions = new Map<string, WordTocField>([...(styles.word.metadata.word?.fields ?? []), ...views.flatMap(view => view.records.filter(record => record.field === "fields").map(record => record.value as unknown as WordTocField))].filter(field => !removed.has(field.nodeId)).map(field => [field.nodeId, field]));
     const field = definitions.get(fieldNodeId);
     if (!field || !/^\s*TOC(?:\s|$)/i.test(field.instruction)) throw new DocumentError("InvalidOperation", "The target is not a TOC field.");
     const outlineRange = /\\o\s+(?:"(\d+)-(\d+)"|(\d+)-(\d+))/i.exec(field.instruction), firstLevel = Number(outlineRange?.[1] ?? outlineRange?.[3] ?? 1), lastLevel = Number(outlineRange?.[2] ?? outlineRange?.[4] ?? 9);
     const display=tocOptions(field.instruction);
     const headings = this.session.readOutline().filter(entry => entry.level >= firstLevel && entry.level <= lastLevel);
-    const entries = (layout: WordLayoutIndex): WordV3TocEntry[] => headings.map(entry => ({ targetNodeId: entry.nodeId, text: entry.title, level: entry.level,
+    const entries = (layout: WordLayoutIndex): WordTocEntry[] => headings.map(entry => ({ targetNodeId: entry.nodeId, text: entry.title, level: entry.level,
       leader:display.leader, pageLabel: display.showPageNumbers ? wordV3PageLabel(this.session, layout, wordV3NodePage(layout, entry.chunkId, entry.nodeId)) : "" }));
-    let proposed = entries(this.canvas.layout), plan = planWordV3TocRefresh(views, field, proposed);
+    let proposed = entries(this.canvas.layout), plan = planWordTocRefresh(views, field, proposed);
     return this.runIsolatedRefresh({ styles, views, proposed, plan,
-      entries: layout => entries(layout), createPlan: lines => planWordV3TocRefresh(views, field, lines),
+      entries: layout => entries(layout), createPlan: lines => planWordTocRefresh(views, field, lines),
       candidateStyles: current => ({ ...styles, word: { ...styles.word, metadata: { ...styles.word.metadata, word: { ...styles.word.metadata.word!, fields: [...definitions.values()].filter(value => value.nodeId !== fieldNodeId && !current.removedFieldIds.includes(value.nodeId)).concat(current.field) } } } }),
       converged: (final, previous) => final.length === previous.length && final.every((entry, index) => entry.pageLabel === previous[index]!.pageLabel),
       commit: lines => (this.session as WordTocSession).refreshTocField(fieldNodeId, lines), name: "TOC", fieldNodeId,
@@ -116,10 +115,10 @@ export class WordV3Fields {
     });
   }
   private async runIsolatedRefresh<T>(options: {
-    readonly styles: WordStyles; readonly views: readonly WordChunkView[]; readonly proposed: readonly T[]; readonly plan: WordV3TocPlan;
+    readonly styles: WordStyles; readonly views: readonly WordChunkView[]; readonly proposed: readonly T[]; readonly plan: WordTocPlan;
     readonly entries: (layout: WordLayoutIndex, pool: OffscreenMeasurePool) => readonly T[];
-    readonly createPlan: (lines: readonly T[]) => WordV3TocPlan;
-    readonly candidateStyles: (plan: WordV3TocPlan) => WordStyles;
+    readonly createPlan: (lines: readonly T[]) => WordTocPlan;
+    readonly candidateStyles: (plan: WordTocPlan) => WordStyles;
     readonly converged: (final: readonly T[], previous: readonly T[]) => boolean;
     readonly commit: (lines: readonly T[]) => Promise<void>;
     readonly name: "Directory" | "TOC"; readonly fieldNodeId?: string;

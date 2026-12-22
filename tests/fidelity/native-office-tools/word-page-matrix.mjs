@@ -40,7 +40,7 @@ try {
         await session.open();
         const host = document.getElementById("host"),
           errors = [];
-        const editor = w.WordV3Editor.mountWordV3Editor(host, {
+        const editor = w.WordEditorController.mountWordEditor(host, {
           session,
           mode: "readonly",
           canvas: { background: false, fonts },

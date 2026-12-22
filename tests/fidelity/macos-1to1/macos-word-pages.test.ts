@@ -13,7 +13,7 @@ it("MAC-PAGES preserves every paragraph and the inline manual page break in prev
     const result = await h.page.evaluate(async data => {
       const w = window as any, s = w.wordV3.createWordKernelSession({ actorId: "pages", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
       await s.open();
-      const fonts = w.wordV3Fonts, editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session:s, mode:"readonly", canvas:{background:false,fonts} });
+      const fonts = w.wordV3Fonts, editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session:s, mode:"readonly", canvas:{background:false,fonts} });
       await editor.ready;
       await editor.canvas.measureAll();
       const pages = async () => {

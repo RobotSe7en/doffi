@@ -1,6 +1,7 @@
 import { DetachedChunkStore } from "./detached-store.js";
-import { DocumentError, projectWorkbookV3Preview, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
-import type { ChunkPackageStore, DocumentPackage, WorkbookDocumentMetadata, WorkbookSheet, WorkbookV3SharedData, KernelValue, WorkbookV3Cell, AssetDescriptor, WorkbookChunkDescriptor } from "@doffi/core";
+import { DocumentError, createWorkbookKernelSession, assetDigest, CellValueType } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import type { ChunkPackageStore, DocumentPackage, WorkbookDocumentMetadata, WorkbookSheet, WorkbookSharedData, KernelValue, WorkbookCell, AssetDescriptor, WorkbookChunkDescriptor } from "@doffi/core";
 const bytes = (value: string): Uint8Array => new TextEncoder().encode(value);
 const escape = (value: string): string => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/\r/g, "&#13;");
 export interface AssemblyOptions {
@@ -49,7 +50,7 @@ function replaceDimension<T extends { from: number; to: number }>(runs: readonly
     if (cursor <= value.to) output.push({ ...value, from: cursor });
     return output.sort((a, b) => a.from - b.from);
 }
-function cellHtml(column: number, cell: WorkbookV3Cell, shared: WorkbookV3SharedData, rich?: readonly {
+function cellHtml(column: number, cell: WorkbookCell, shared: WorkbookSharedData, rich?: readonly {
     text: string;
     cssClass?: string;
 }[]): string {
@@ -91,7 +92,7 @@ export async function assembleWorkbookForRenderSession(store: ChunkPackageStore,
                 sheet.columnDimensions = replaceDimension(sheet.columnDimensions, { unit: "characters", from: size.index, to: size.index, width: Math.round((size.pixels === 0 ? session.store.measurementColumnWidths.get(size.sheetId)!.get(size.index) : size.pixels) / 7 * 256) / 256, hidden: size.pixels === 0 });
         }
         const metadata: WorkbookDocumentMetadata = { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { ...extra, ...typeof extra.themeCssClass === "string" ? { themeCssClass: extra.themeCssClass } : /\.xlsx-theme\s*\{/.test(session.getStyles().themeCss) ? { themeCssClass: "xlsx-theme" } : {}, dateSystem: shared.dateSystem, calculationMode: extra.calculationMode === "manual" ? "manual" : "auto", activeSheetId: typeof extra.activeSheetId === "string" && sheets.some(sheet => sheet.sheetId === extra.activeSheetId) ? extra.activeSheetId : sheets[0]?.sheetId ?? "sheet-1", numberFormats: (shared.numberFormats ?? [{ formatId: "general", code: "General" }]) as unknown as WorkbookDocumentMetadata["workbook"]["numberFormats"], sheets, ...shared.definedNames ? { names: shared.definedNames as unknown as NonNullable<WorkbookDocumentMetadata["workbook"]["names"]> } : {} } };
-        const richText = (shared as WorkbookV3SharedData & {
+        const richText = (shared as WorkbookSharedData & {
             richTextCells?: readonly {
                 sheetId: string;
                 row: number;

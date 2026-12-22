@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookCell, WorkbookRuleReadResponse, WorkbookSnapshot } from "@doffi/core";
+import type { WorkbookRuleReadResponse } from "@doffi/core";
+import type { LegacyWorkbookCell, LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { markViewNode } from "../view-nodes.js";
 import { workbookCellFormat } from "./cell-format.js";
 import type { WorkbookSourceCell } from "./cell-format.js";
@@ -20,7 +21,7 @@ export class WorkbookCellSources {
   private readonly root: HTMLElement;
   private readonly cells = new Map<number, WorkbookSourceCell>();
   private disposed = false;
-  constructor(scope: HTMLElement, snapshot: WorkbookSnapshot, frame: Pick<WorkbookWindowFrame, "documentId" | "revision" | "sheetId" | "sourceCoordinates" | "getCell">, maxNodes = 50_000, rules?: WorkbookRuleReadResponse, scalarPrototypes = false) {
+  constructor(scope: HTMLElement, snapshot: LegacyWorkbookSnapshot, frame: Pick<WorkbookWindowFrame, "documentId" | "revision" | "sheetId" | "sourceCoordinates" | "getCell">, maxNodes = 50_000, rules?: WorkbookRuleReadResponse, scalarPrototypes = false) {
     const document = scope.ownerDocument, sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
     if (!sheet || snapshot.manifest.documentId !== frame.documentId || snapshot.manifest.revision !== frame.revision) throw new DocumentError("RevisionConflict", "Cell source styles require the same workbook revision as their window.");
     if (!scope.isConnected || !document.defaultView || !Number.isSafeInteger(maxNodes) || maxNodes < 1) throw new DocumentError("InvalidOperation", "Cell source measurement requires a connected surface and a positive node budget.");
@@ -85,7 +86,7 @@ export class WorkbookCellSources {
   dispose(): void { this.root.remove(); this.root.replaceChildren(); this.cells.clear(); this.disposed = true; }
 }
 
-function sourceCell(document: Document, source: WorkbookCell, account: (amount: number) => void): HTMLTableCellElement {
+function sourceCell(document: Document, source: LegacyWorkbookCell, account: (amount: number) => void): HTMLTableCellElement {
   const attributes = checkedPlainWorkbookAttributes(source);
   if (attributes) {
     account(1 + Number(source.text.length > 0)); const cell = document.createElement("td");

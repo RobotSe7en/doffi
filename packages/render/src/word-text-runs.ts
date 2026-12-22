@@ -1,5 +1,6 @@
 import { DocumentError } from "@doffi/core";
-import type { ContentDocumentModel, SourceStyleNode } from "@doffi/core";
+import type { SourceStyleNode } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { createSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewAttribute, ownViewStyle, viewStyleSource } from "./view-nodes.js";
@@ -9,7 +10,7 @@ import { markViewNode, ownViewAttribute, ownViewStyle, viewStyleSource } from ".
  * Project only affected paragraphs; source wrappers and identities stay put. */
 export function composeWordTextRuns(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   scope?: HTMLElement,
 ): void {

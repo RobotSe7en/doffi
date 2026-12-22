@@ -8,7 +8,7 @@ import type {KernelValue} from "../kernel/types.js";
 import {workbookV3SheetMetadata} from "./structure.js";
 import type {WorkbookV3Catalog} from "./structure.js";
 import type {WorkbookV3NativeVisualRule} from "./visual-rules.js";
-import type {WorkbookV3Sheet} from "./types.js";
+import type {WorkbookSheetDescriptor} from "./types.js";
 
 const color = z.string().regex(/^#[\da-f]{6}$/i);
 const version = z.string().min(1).nullable();
@@ -23,11 +23,11 @@ export const ruleEditSchema = z.discriminatedUnion("kind", [
 ]);
 export type WorkbookRuleEdit = z.infer<typeof ruleEditSchema>;
 type Rule = WorkbookConditionalRule | WorkbookDataValidation | WorkbookV3NativeVisualRule;
-export function workbookRuleVersion(sheet:WorkbookV3Sheet,id:string):string {
+export function workbookRuleVersion(sheet:WorkbookSheetDescriptor,id:string):string {
     return sheet.ruleVersions?.[id] ?? id;
 }
 function error(message:string):never { throw new DocumentError("InvalidOperation",message); }
-export function containsValidation(sheet:WorkbookV3Sheet,row:number,column:number) {
+export function containsValidation(sheet:WorkbookSheetDescriptor,row:number,column:number) {
     const rules=(sheet.metadata as unknown as {dataValidations?:WorkbookDataValidation[]})?.dataValidations;
     return rules?.find(rule=>rule.ranges.some(r=>row>=r.from.row && row<=r.to.row && column>=r.from.column && column<=r.to.column));
 }

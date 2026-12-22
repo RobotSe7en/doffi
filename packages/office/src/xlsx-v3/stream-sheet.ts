@@ -1,5 +1,5 @@
 import { CellValueType, decodeWorkbookTile, encodeWorkbookTile, DocumentError, type ColumnarTile } from "@doffi/core";
-import type { ColumnarWorkbookStore, WorkbookV3PackageStore, WorkbookV3Sheet, DocumentReadLimits, WorkbookV3Cell, WorkbookV3AxisSize, WorkbookV3FilterState, WorkbookKernelSession } from "@doffi/core";
+import type { ColumnarWorkbookStore, WorkbookPackageStore, WorkbookSheetDescriptor, DocumentReadLimits, WorkbookCell, WorkbookV3AxisSize, WorkbookFilterState, WorkbookKernelSession } from "@doffi/core";
 import { deflateSync, inflateSync, Inflate } from "fflate/browser";
 import { SaxesParser } from "saxes";
 import { createXmlStreamDecoder, encodeUtf8 } from "../ooxml/codecs.js";
@@ -17,7 +17,7 @@ export interface TileScratch {
   commit(id: string): Promise<void>;
 }
 
-export function localScratch(store: WorkbookV3PackageStore): TileScratch {
+export function localScratch(store: WorkbookPackageStore): TileScratch {
   const pending = new Map<string, Uint8Array>();
   const take = async (id: string) => {
     const frame = pending.get(id);
@@ -69,7 +69,7 @@ export interface NativeRowStream extends RowIndex {
   method: number;
   crc: number;
 }
-export interface StreamingSheet extends WorkbookV3Sheet {
+export interface StreamingSheet extends WorkbookSheetDescriptor {
   readonly nativeRows?: NativeRowStream;
   /** Packed 20-bit row / 14-bit column addresses, only for native shared groups. */
   readonly sharedFormulaGroups?: readonly (readonly number[])[];
@@ -265,8 +265,8 @@ async function* rewrittenRows(source: ReturnType<typeof rowWindows>, options: St
 interface StreamOutput {
   rewriteRows: ((part:string,xml:string,first:number)=>string) | undefined;
   calculated: readonly {row:number;column:number}[];
-  store: WorkbookV3PackageStore;
-  sheet: WorkbookV3Sheet;
+  store: WorkbookPackageStore;
+  sheet: WorkbookSheetDescriptor;
   index: NativeRowStream;
   session: WorkbookKernelSession;
   plainStrings: ReadonlyMap<string, number>;
@@ -275,7 +275,7 @@ interface StreamOutput {
   maxZipBytes: number;
   touched: ReadonlySet<string> | undefined;
   sizes: readonly WorkbookV3AxisSize[];
-  filter: WorkbookV3FilterState | undefined;
+  filter: WorkbookFilterState | undefined;
   onEdits(count: number): void;
   check(): void;
 }
@@ -364,7 +364,7 @@ export async function* streamPatchedSheet(options: StreamOutput): AsyncGenerator
     for (let band = 0; band < last; band++) {
       options.check();
       const native = !current.done && current.value.band === band ? current.value : undefined;
-      const edits = new Map<string, WorkbookV3Cell>();
+      const edits = new Map<string, WorkbookCell>();
       const tiles = ids.get(band) ?? [];
       let dense: ReturnType<typeof denseBand>;
       if (tiles.length) {

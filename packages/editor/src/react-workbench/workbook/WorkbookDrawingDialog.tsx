@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
-import { DocumentError, projectWorkbookV3Preview } from "@doffi/core";
+import { DocumentError } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
 import type { WorkbookDrawingEdit, WorkbookChartEdit } from "@doffi/core";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";

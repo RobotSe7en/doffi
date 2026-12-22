@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { tinyPng } from "../shared/tiny-png.js";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { decodeText, encode } from "../../../packages/core/src/document/package.js";
 import { decodeChunkManifest, decodeChunkSnapshot, encodeChunkSnapshot, encodeStyleTokens } from "../../../packages/core/src/chunk-package/codec.js";
@@ -12,7 +12,7 @@ import {
 } from "../../../packages/core/src/word-v3/index.js";
 
 function plan(html = '<p data-node-id="p0">first</p><p data-node-id="p1">second</p>') {
-  const files = new Map(createWordDocument({ documentId: "word-checkpoints" }));
+  const files = new Map(createWordDocumentSource({ documentId: "word-checkpoints" }));
   files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   return createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 });
 }
@@ -29,7 +29,7 @@ async function settle(...sessions: WordKernelSession[]) {
 
 describe("Word v3 initial snapshots and compact directories", () => {
   it("resolves the first section owner and all descendant IDs before streaming any snapshots", () => {
-    const files = new Map(createWordDocument({ documentId: "stream" }));
+    const files = new Map(createWordDocumentSource({ documentId: "stream" }));
     const body = Array.from({ length: 8 }, (_, i) => `<p data-node-id="p${i}"><span data-node-id="run${i}">text</span></p>`).join("");
     files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, body)));
     const source = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }, true);

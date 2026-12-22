@@ -1,3 +1,5 @@
+import type { DocxExportOptions, DocxExportReport, DocxExportResult } from "./native-contracts.js";
+export type { DocxExportOptions, DocxExportReport, DocxExportResult } from "./native-contracts.js";
 import type { NativeCommentBinding } from "./docx-native-comments.js";
 import { writeWordEmptyContinuation } from "./docx-table-continuation.js";
 import { writeWordRowGapWidths } from "./docx-row-gaps.js";
@@ -15,31 +17,15 @@ import { WordChartWriter } from "./docx-chart-export.js";
 import { writeWordControlProperties } from "./docx-control.js";
 import { writeNoteOptions } from "./docx-note-options.js";
 import { writeWordMath } from "./docx-math.js";
-import {
-  DEFAULT_DOCUMENT_READ_LIMITS,
-  DocumentError,
-  captureContentModel,
-} from "@doffi/core";
-import type {
-  DeepReadonly,
-  ContentDocumentModel,
-  DocumentPackage,
-  DocumentReadLimits,
-  DocumentSection,
-  ContentDocumentSnapshot,
-  PageSetup,
-  WordMetadata,
-  WordLocalRecords,
-  WordCasReference,
-  WordDocumentMetadata,
-  WordDrawing,
-} from "@doffi/core";
-import type { DocumentZipOptions } from "./document-zip.js";
+import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
+import { captureContentModel } from "@doffi/core/internal";
+import type { DeepReadonly, DocumentPackage, DocumentReadLimits, DocumentSection, PageSetup, WordMetadata, WordCasReference, WordDocumentMetadata, WordDrawing } from "@doffi/core";
+import type { ContentDocumentModel, ContentDocumentSnapshot, WordLocalRecords } from "@doffi/core/internal";
 import { writeOpcZip } from "./document-zip.js";
 import { validateXml, xml } from "./ooxml/xml.js";
 import type { XmlNode } from "./ooxml/xml.js";
 import { ExportAnnotations } from "./export/annotations.js";
-import type { ExportComment, UnexportedAnnotation } from "./export/annotations.js";
+import type { ExportComment } from "./export/annotations.js";
 import { ExportCss } from "./export/css.js";
 import type { Css } from "./export/css.js";
 import { contentType, OutputOpc } from "./export/opc.js";
@@ -88,21 +74,6 @@ const PARAGRAPH_MARK_RUN_KEYS: readonly string[] = runKeys.filter(
 );
 const emptyCss: Css = Object.freeze({});
 
-export interface DocxExportOptions extends DocumentZipOptions {}
-export interface DocxExportReport {
-  readonly documentId: string;
-  readonly revision: number;
-  readonly exportedAnnotationIds: readonly string[];
-  readonly preservedNativeIds?: readonly string[];
-  readonly unexportedAnnotations: readonly UnexportedAnnotation[];
-  /** Opaque blocks whose complete insertion cannot be represented with native
-   * paragraph/run/row marks retain their content and report that revision. */
-  readonly unexportedNativeRevisionIds?: readonly string[];
-}
-export interface DocxExportResult {
-  readonly bytes: Uint8Array;
-  readonly report: DocxExportReport;
-}
 interface Buffer {
   add(value: string): void;
   finish(): void;

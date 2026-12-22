@@ -19,7 +19,7 @@ describe("presentation v3 native background and textbox fit", () => {
     const result = await harness.page.evaluate(`(async () => {
       const p = window.presentationV3, s = p.createPresentationKernelSession({actorId:'show',store:testStore,clientOptions:{inlineFallback:true}});
       await s.open();
-      const e = p.mountPresentationV3Editor(document.getElementById('host'), s);
+      const e = p.mountPresentationEditor(document.getElementById('host'), s);
       const stage = e.stage, old = () => stage.root.querySelector('.presentation-v3-outgoing');
       try {
         await e.ready;
@@ -92,7 +92,7 @@ it("animates incoming and outgoing layers, cancels a preview and advances after 
     const slides=s.getSlides().map(x=>x.chunkId);
     await s.setSlideTransition(slides[1],{...base,effect:{kind:"push",dir:"u"},durationMs:800,advanceAfterMs:60});
     await s.setSlideTransition(slides[2],{...base,effect:{kind:"split",dir:"in",orient:"horz"},advanceAfterMs:90});
-    const e=p.mountPresentationV3Editor(document.getElementById("host"),s), stage=e.stage;
+    const e=p.mountPresentationEditor(document.getElementById("host"),s), stage=e.stage;
     const old=()=>stage.root.querySelector(".presentation-v3-outgoing");
     try {
       await e.ready;

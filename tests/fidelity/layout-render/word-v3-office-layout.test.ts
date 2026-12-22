@@ -37,7 +37,7 @@ async function inspect(bytes: Uint8Array, tableRowsPerChunk = 128, tight = false
   await importDocxToChunkedPackage(bytes, store, { documentId: "office-layout", blocksPerChunk: 16, tableRowsPerChunk });
   return harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "layout", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) });
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (e: Error) => errors.push(e.message) });
     await editor.ready; await editor.canvas.measureAll(); await editor.idle();
     const canvas = editor.canvas as import("../../../packages/render/src/word-v3/virtualized-canvas.js").VirtualizedWordCanvas, stage = canvas.stage;
     const snapshot = () => [...stage.querySelectorAll<HTMLElement>(".word-v3-fragment")].map(node => {
@@ -154,7 +154,7 @@ async function nativeFlow(body: string, height = 8000, blocksPerChunk = 128) {
     const session = w.wordV3.createWordKernelSession({ actorId: "native-flow", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } });
     await session.open();
     const fonts = w.wordV3Fonts;
-    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts } });
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { background: false, fonts } });
     await editor.ready;
     await editor.canvas.measureAll();
     const print = await w.wordV3.renderWordV3Print(session, { fonts });

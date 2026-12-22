@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore } from "../../../packages/core/src/workbook-v3/columnar-store.js";
-import type { WorkbookV3SharedData } from "../../../packages/core/src/workbook-v3/types.js";
+import type { WorkbookSharedData } from "../../../packages/core/src/workbook-v3/types.js";
 
 function store(rows = 1048576): ColumnarWorkbookStore {
-  return new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: rows, columnCount: 16384, tileIds: [], defaultRowHeight: 20, defaultColumnWidth: 64, metadata: { frozen: { rows: 2, columns: 1 }, rowDimensions: [], columnDimensions: [] } }], strings: [""], styles: [null], dateSystem: "1900" } as WorkbookV3SharedData);
+  return new ColumnarWorkbookStore({ sheets: [{ sheetId: "s", name: "S", rowCount: rows, columnCount: 16384, tileIds: [], defaultRowHeight: 20, defaultColumnWidth: 64, metadata: { frozen: { rows: 2, columns: 1 }, rowDimensions: [], columnDimensions: [] } }], strings: [""], styles: [null], dateSystem: "1900" } as WorkbookSharedData);
 }
 describe("Worker-owned axis projections", () => {
   it("reaches the last millionth row without transferring full axis arrays", () => {
@@ -98,7 +98,7 @@ it("preserves edited dimensions across measurement, history, flush and reopen", 
 });
 
 it("reprojects measured font axes without touching tiles, explicit sizes, hidden axes or filters",()=>{
- const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",defaultRowsHidden:false,rowDimensions:[{from:1,to:1,hidden:true},{from:2,to:2,heightPt:30}],columnDimensions:[{from:1,to:1,hidden:true}],frozen:{rows:0,columns:0}}}],strings:[""],styles:[null],dateSystem:"1900",axisSizes:[{sheetId:"s",axis:"column",index:2,pixels:111,opId:{actor:"view",seq:1},clock:1}]};
+ const shared:WorkbookSharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",defaultRowsHidden:false,rowDimensions:[{from:1,to:1,hidden:true},{from:2,to:2,heightPt:30}],columnDimensions:[{from:1,to:1,hidden:true}],frozen:{rows:0,columns:0}}}],strings:[""],styles:[null],dateSystem:"1900",axisSizes:[{sheetId:"s",axis:"column",index:2,pixels:111,opId:{actor:"view",seq:1},clock:1}]};
  const engine=new ColumnarWorkbookStore(shared),tiles=engine.tiles;
  engine.setLayoutMetrics(8.7,24);
  expect(engine.queryAxisPosition("s",0,0)).toEqual({top:0,left:0,width:104,height:24});
@@ -109,7 +109,7 @@ it("reprojects measured font axes without touching tiles, explicit sizes, hidden
 
 it("skips native column projection when only row metrics change and reprojects once digit width changes", () => {
   let nativeReads=0;
-  const shared:WorkbookV3SharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",rowDimensions:[],get columnDimensions(){nativeReads++;return [{from:1,to:1,width:10},{from:3,to:3,width:9,hidden:true}];}}}],strings:[""],styles:[null],dateSystem:"1900"};
+  const shared:WorkbookSharedData={sheets:[{sheetId:"s",name:"S",rowCount:5,columnCount:4,tileIds:[],defaultRowHeight:20,metadata:{defaultColumnWidth:12,defaultColumnWidthUnit:"characters",rowDimensions:[],get columnDimensions(){nativeReads++;return [{from:1,to:1,width:10},{from:3,to:3,width:9,hidden:true}];}}}],strings:[""],styles:[null],dateSystem:"1900"};
   const engine=new ColumnarWorkbookStore(shared),widths=engine.measurementColumnWidths.get("s")!,columns=engine.columnWidths.get("s")!;
   engine.setAxisSize("s","column",2,111);
   const project=vi.spyOn(widths,"setDefaultSize"),write=vi.spyOn(columns,"set");nativeReads=0;

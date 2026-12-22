@@ -1,14 +1,14 @@
 import { escapeHtmlLines } from "../internal/html-utils.js";
 import type { Annotation } from "../contracts/annotations.js";
 import type { WorkbookComment, WorkbookMetadata } from "../contracts/workbook.js";
-import type { WorkbookV3SharedData } from "./types.js";
+import type { WorkbookSharedData } from "./types.js";
 import { workbookCommentThreads } from "./comments.js";
 import type { WorkbookV3CommentThread } from "./comments.js";
 
 /** Reconcile edited V3 threads at the read-only print/preview boundary. Native
  * shapes and untouched rich bodies keep their original markup and identities. */
 export function projectCommentStories(
-  shared: WorkbookV3SharedData, documentId: string, revision: number,
+  shared: WorkbookSharedData, documentId: string, revision: number,
   source: readonly Annotation[], comments: readonly WorkbookComment[], metadata: Partial<WorkbookMetadata>,
 ) {
   const sheets = new Set(shared.sheets.map(s => s.sheetId));

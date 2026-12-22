@@ -18,8 +18,8 @@ import { DocumentError } from "@doffi/core";
 import type { WordChunkView } from "@doffi/core";
 import { tokenizeWordFieldArgs } from "@doffi/render";
 import { WordV3DrawingInteraction } from "../../word-v3/drawing-interaction.js";
-import { mountWordV3Editor } from "../../word-v3/editor.js";
-import type { WordV3Editor } from "../../word-v3/editor.js";
+import { mountWordEditor } from "../../word-v3/editor.js";
+import type { WordEditorController } from "../../word-v3/editor.js";
 import { wordV3TableCells, wordV3TableContext } from "../../word-v3/state.js";
 import type { WordV3EditorState } from "../../word-v3/state.js";
 import { createWorkbenchCommandRegistry } from "../command-registry.js";
@@ -61,7 +61,7 @@ export type {
   WordV3WorkbenchInstance,
 } from "../contracts.js";
 export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
-  readonly editor: WordV3Editor;
+  readonly editor: WordEditorController;
   readonly ready: Promise<void>;
   readonly drawing: WordV3DrawingInteraction;
   readonly registry: WorkbenchCommandRegistry;
@@ -122,7 +122,7 @@ export class WordWorkbenchRuntime implements WordV3WorkbenchInstance {
     this.activeTab = options.activeTab ?? "home";
     this.imageInput = imageInput;
     this.fileInput = fileInput;
-    this.editor = mountWordV3Editor(hostElement, {
+    this.editor = mountWordEditor(hostElement, {
       ...options,
       canvas: {
         ...options.canvas,

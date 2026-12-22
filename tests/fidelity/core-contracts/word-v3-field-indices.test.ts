@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { encode, decodeText } from "../../../packages/core/src/document/package.js";
 import { createWordChunkPlan, createWordKernelSession, readWordStyles, setWordStyles, createWordFieldLinesResult, planWordFieldRefresh } from "../../../packages/core/src/word-v3/index.js";
@@ -7,7 +7,7 @@ import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/mem
 import { encodeChunkSnapshot } from "../../../packages/core/src/chunk-package/codec.js";
 import type { WordMetadata } from "../../../packages/core/src/contracts/word.js";
 async function source(html: string, fields: WordMetadata["fields"], bookmarks: WordMetadata["bookmarks"] = []) {
-  const files = new Map(createWordDocument({ documentId: "field-indices" })), metadata = JSON.parse(decodeText(files.get("metadata.json")!));
+  const files = new Map(createWordDocumentSource({ documentId: "field-indices" })), metadata = JSON.parse(decodeText(files.get("metadata.json")!));
   metadata.word.fields = fields; metadata.word.bookmarks = bookmarks;
   files.set("metadata.json", encode(JSON.stringify(metadata))); files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, html)));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }), store = new InMemoryChunkStore(plan.manifest);

@@ -23,7 +23,7 @@ try {
     const read=store.readChunk.bind(store),range=store.readRange.bind(store);store.readChunk=async id=>{reads.push(id);return read(id)};store.readRange=async(...args)=>{ranges.push(args);return range(...args)};
     store.resolvePlayableUrl=async(sha,mime)=>{playable.push({sha,mime});return mime.startsWith('video/')?'/media/video.webm':mime.startsWith('audio/')?'/media/audio.wav':undefined};
     window.__presentationV3DigestCalls=0;const start=performance.now();window.session=p.createPresentationKernelSession({actorId:'benchmark',allowDirectCommit:true,store,clientOptions:{inlineFallback:true}});await session.open();
-    window.editor=p.mountPresentationV3Editor(document.getElementById('host'),session,{onError:error=>{window.presentationBenchmarkError=String(error)}});await editor.ready;await editor.stage.settled();await new Promise(requestAnimationFrame);const coldOpenMs=performance.now()-start;
+    window.editor=p.mountPresentationEditor(document.getElementById('host'),session,{onError:error=>{window.presentationBenchmarkError=String(error)}});await editor.ready;await editor.stage.settled();await new Promise(requestAnimationFrame);const coldOpenMs=performance.now()-start;
     const coldReads=reads.slice(),coldMediaReads=ranges.slice(),coldPlayable=playable.slice(),firstThumbs=editor.thumbnails.mountedCount,firstDom=editor.element.querySelectorAll('*').length+editor.stage.root.querySelectorAll('*').length;
     const bytes=()=>editor.stage.media.residentBytes+editor.thumbnails.cache.residentBytes+[...editor.thumbnails.element.querySelectorAll('canvas')].reduce((sum,canvas)=>sum+canvas.width*canvas.height*4,0);
     let peakBytes=bytes(),peakThumbs=editor.thumbnails.cache.size,peakThumbDom=editor.thumbnails.mountedCount,sampling=true;

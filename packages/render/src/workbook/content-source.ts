@@ -1,5 +1,5 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { WorkbookSnapshot } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { packagePath } from "../preview-package.js";
 import { markViewNode } from "../view-nodes.js";
 import { workbookDrawingOrientation } from "./drawing-view.js";
@@ -33,7 +33,7 @@ export class WorkbookContentSources {
   private readonly active = new Set<WorkbookContentProjection>();
   private readonly themeCssClass: string;
   private disposed = false;
-  constructor(private readonly document: Document, snapshot: WorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
+  constructor(private readonly document: Document, snapshot: LegacyWorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
     this.version = { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision };
     this.themeCssClass = snapshot.metadata.workbook.themeCssClass ?? "";
     if (![maxNodes, maxCodeUnits].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Auxiliary source budgets must be positive safe integers.");

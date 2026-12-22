@@ -4,12 +4,12 @@ import { decodeSyncFrame, encodeSyncFrame } from "../../../packages/core/src/chu
 import type { KernelValue, OpEnvelope } from "../../../packages/core/src/kernel/types.js";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
-    type WorkbookV3SharedData,
+    type WorkbookSharedData,
 } from "../../../packages/core/src/workbook-v3/index.js";
 
 const range = (row: number, column: number) => ({ sheetId: "s", from: { row: 0, column: 0 }, to: { row, column } });
 const sheet = (rowCount: number, columnCount: number) => ({ sheetId: "s", name: "Source", rowCount, columnCount, tileIds: [] });
-function source(rows = 4, columns = 2, extra: Partial<WorkbookV3SharedData> = {}) {
+function source(rows = 4, columns = 2, extra: Partial<WorkbookSharedData> = {}) {
     return new ColumnarWorkbookStore({ sheets: [sheet(rows, columns)], styles: [null, { color: "#123456" }],
         strings: [""], dateSystem: "1900", ...extra });
 }

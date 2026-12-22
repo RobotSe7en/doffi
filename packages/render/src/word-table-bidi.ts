@@ -1,11 +1,11 @@
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { ownViewStyle, ownViewAttribute } from "./view-nodes.js";
 import { wordTablePropertyResolver } from "./word-table-properties.js";
 
 /** bidiVisual mirrors table geometry and logical sides, while paragraphs keep
  * their own writing direction and UTF-16 order. All changes are view-owned. */
-export function composeWordTableBidi(document: Document, model: ContentDocumentModel, scope?: HTMLTableElement): void {
+export function composeWordTableBidi(document: Document, model: LayoutSource, scope?: HTMLTableElement): void {
   const word = model.snapshot().metadata.word;
   if (!word?.tables.length) return;
   const css = createModelSourceStyleResolver(model),

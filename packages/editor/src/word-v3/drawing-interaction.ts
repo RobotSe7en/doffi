@@ -1,7 +1,7 @@
 import { WordDrawingCanvas } from "./drawing-canvas.js";
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WordDrawing, WordDrawingChanges, WordDrawingMeasurements } from "@doffi/core";
-import type { WordV3Editor } from "./editor.js";
+import type { WordEditorController } from "./editor.js";
 import { wordV3DomPoint } from "./selection.js";
 
 // The dragged corner moves in page coordinates. Keep its opposite corner
@@ -40,7 +40,7 @@ export class WordV3DrawingInteraction {
   private disposed = false;
   private readonly observer: MutationObserver;
   private readonly offs: (() => void)[] = [];
-  constructor(readonly editor: WordV3Editor, readonly changed: (ids: readonly string[]) => void) {
+  constructor(readonly editor: WordEditorController, readonly changed: (ids: readonly string[]) => void) {
     const {canvas}=editor,document=canvas.stage.ownerDocument,view=document.defaultView!;
     this.tools=new WordDrawingCanvas(editor,()=>this.selected,id=>this.frame(id),ids=>this.select(ids));
     this.element=document.createElement("div");this.element.dataset.wordV3DrawingSelection="";this.element.contentEditable="false";this.element.style.cssText="position:absolute;inset:0;pointer-events:none;z-index:8";canvas.element.shadowRoot!.append(this.element);

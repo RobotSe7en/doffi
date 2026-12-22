@@ -1,4 +1,5 @@
-import type { WorkbookChangeImpact, WorkbookModel } from "@doffi/core";
+import type { WorkbookChangeImpact } from "@doffi/core";
+import type { LegacyWorkbookModel } from "@doffi/core/internal";
 import type { WorkbookWindowSource } from "./window-source.js";
 import type { WorkbookAssetSource } from "./assets.js";
 import type { WorkbookChartSource } from "./chart-source.js";
@@ -17,4 +18,4 @@ export interface WorkbookPreviewSource {
    * completed calculations. Metadata/style compatibility is checked separately. */
   readonly impact?: WorkbookChangeImpact;
 }
-export type WorkbookPreviewInput = WorkbookModel | WorkbookPreviewSource;
+export type WorkbookPreviewInput = LegacyWorkbookModel | WorkbookPreviewSource;

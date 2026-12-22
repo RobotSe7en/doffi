@@ -6,7 +6,7 @@ import { DocumentError } from "../errors.js";
 import { compileNumberFormat } from "../workbook/number-format.js";
 import type { KernelValue } from "../kernel/types.js";
 import type { WorkbookStyleApplication, WorkbookCellStyles } from "../contracts/workbook-cell-styles.js";
-import type { WorkbookV3SharedData } from "./types.js";
+import type { WorkbookSharedData } from "./types.js";
 export type WorkbookV3StyleGroup = keyof WorkbookStyleApplication;
 export type WorkbookNamedCellStyleDefinition = WorkbookCellStyles["definitions"][number];
 export type WorkbookNamedCellStyleName = WorkbookCellStyles["names"][number];
@@ -66,7 +66,7 @@ export function normalizeWorkbookProperties(input: Readonly<Record<string, strin
   return properties;
 }
 export const workbookCssDeclarations = (properties: Readonly<Record<string, string>>): string => Object.entries(properties).map(([key, value]) => key + ":" + value).join(";");
-export function workbookRawStyle(shared: WorkbookV3SharedData, themeCss: string, styleId: number, resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set())): Record<string, string> {
+export function workbookRawStyle(shared: WorkbookSharedData, themeCss: string, styleId: number, resolver = new SourceStyleResolver([themeCss], DEFAULT_DOCUMENT_READ_LIMITS, new Set())): Record<string, string> {
   const raw = shared.styles[styleId], entry = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as { cssClass?: string; css?: string } : {};
   return { ...resolver.specified({ tag: "td", attrs: { class: entry.cssClass ?? "", style: entry.css ?? "" }, parent: undefined }) };
 }

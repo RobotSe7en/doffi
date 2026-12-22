@@ -12,7 +12,7 @@ it("retains every awaited refresh measurement as a native TOC changes the visibl
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "refresh-retention", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
+      const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) });
       const canvas = editor.canvas, pool = canvas.measurePool, cancelled: { step: string; id: string; duringRetention: boolean; awaited: boolean }[] = [];
       let step = "first frame", duringRetention = false, failure: string | undefined, entries = 0, revisionsAfter = -1, anchorStable = false;
       const cancel = pool.cancel.bind(pool), retain = pool.retainWindow.bind(pool);

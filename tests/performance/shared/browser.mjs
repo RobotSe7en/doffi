@@ -18,7 +18,7 @@ export async function serve(outDir) {
         name: "daily-measurements",
         enforce: "pre",
         transform(code, id) {
-          // React owns the thumbnail strip outside PresentationV3Editor.
+          // React owns the thumbnail strip outside PresentationEditorController.
           if (id.endsWith("/presentation-v3/thumbnail-strip.js")) {
             const ready = "this.ready = this.refresh();";
             if (!code.includes(ready)) throw Error("Missing thumbnail strip probe");

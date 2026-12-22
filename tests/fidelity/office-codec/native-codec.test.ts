@@ -1,3 +1,4 @@
+import * as internal from "@doffi/core/internal";
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { afterEach, expect, it, vi } from "vitest";
@@ -58,12 +59,12 @@ it("reports ExportFailed when a new chart series needs a missing embedded workbo
 });
 
 it("rejects malformed content tree nodes with InvalidDocument", () => {
-  const direct = vi.spyOn(core, "openContentModelFromTree");
+  const direct = vi.spyOn(internal, "openContentModelFromTree");
   importDocxModel(docx(p("text")), options, true);
   const input = direct.mock.calls[0]![0];
   for (const root of [null, { ...input.root, tag: 1 }, { ...input.root, attrs: null },
     { ...input.root, attrs: [] }, { ...input.root, children: {} }, { tag: "table", attrs: {}, children: [null] }]) {
-    expect(() => core.openContentModelFromTree({ ...input, root: root as core.ContentTreeNode }))
+    expect(() => internal.openContentModelFromTree({ ...input, root: root as internal.ContentTreeNode }))
       .toThrow(expect.objectContaining({ name: "DocumentError", code: "InvalidDocument", message: "Invalid HTML node." }));
   }
 });
@@ -92,11 +93,11 @@ it.each(["maxNodes", "maxDepth", "maxCssNodes", "maxFileBytes", "maxPackageBytes
 });
 
 it("checks exact normalized byte budgets and isolates visitor data and asset buffers", () => {
-  const direct = vi.spyOn(core, "openContentModelFromTree");
+  const direct = vi.spyOn(internal, "openContentModelFromTree");
   const { model } = importDocxModel(read("docx/03-images.docx"), options, true);
   const source = direct.mock.calls[0]![0], files = model.serialize();
   const assets = new Map(source.manifest.assets.map(asset => [asset.path, files.get(asset.path)!]));
-  const open = (maxPackageBytes: number) => core.openContentModelFromTree({ ...source, assets }, { limits: { maxPackageBytes } });
+  const open = (maxPackageBytes: number) => internal.openContentModelFromTree({ ...source, assets }, { limits: { maxPackageBytes } });
   const size = [...files.values()].reduce((sum, bytes) => sum + bytes.length, 0);
   expect(open(size).serialize()).toEqual(files);
   expect(() => open(size - 1)).toThrow(/maxPackageBytes/);
@@ -104,7 +105,7 @@ it("checks exact normalized byte budgets and isolates visitor data and asset buf
   first[25] = first[25]! ^ 1;
   expect(() => open(size)).toThrow(/SHA-256/);
   const before = model.snapshot().html;
-  core.walkContentDocumentTree(model, { enter(_, attrs) { Reflect.set(attrs, "title", "changed"); },
+  internal.walkContentDocumentTree(model, { enter(_, attrs) { Reflect.set(attrs, "title", "changed"); },
     text() {}, other() {}, leave() {} });
   const actual = sourceTreeFromModel(model, core.DEFAULT_DOCUMENT_READ_LIMITS);
   const expected = parseSource(before, core.DEFAULT_DOCUMENT_READ_LIMITS);
@@ -118,10 +119,10 @@ it.each(["document", "presentation"] as const)("uses one digest per %s descripto
   const word = kind === "document", store = empty(kind);
   const parse = vi.spyOn(parser, "parseHtmlTree"), serialize = vi.spyOn(parser, "serializeHtmlTree");
   const second = parse5.parse, sha = vi.spyOn(digest, "assetDigest");
-  const create = vi.spyOn(core, "createTreeAssetDescriptor");
+  const create = vi.spyOn(internal, "createTreeAssetDescriptor");
   const materialize = vi.spyOn(state, "materializeDocumentFiles");
-  const direct = core.openContentModelFromTree;
-  vi.spyOn(core, "openContentModelFromTree").mockImplementation((input, opts) => {
+  const direct = internal.openContentModelFromTree;
+  vi.spyOn(internal, "openContentModelFromTree").mockImplementation((input, opts) => {
     const model = direct(input, opts);
     expect(sha).toHaveBeenCalledTimes(input.manifest.assets.length);
     expect(create).toHaveBeenCalledTimes(input.manifest.assets.length);
@@ -233,7 +234,7 @@ it.each(["bookmark", "moveFromRange"])("restarts once for a cross-block %s insid
   expect(boundaries[0]!.rangeId).toBe(boundaries[1]!.rangeId);
   init.mockClear();
   const store = empty();
-  await importDocxToChunkedPackage(bytes, store, { ...options, streamThresholdBytes: 1, blocksPerChunk: 1 });
+  await importDocxToChunkedPackage(bytes, store, { ...options, ...{ streamThresholdBytes: 1 }, blocksPerChunk: 1 });
   expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, true, false]);
   expect(strFromU8(unzipSync((await exportChunkedPackageToDocx(store)).bytes)["word/document.xml"]!)).toContain(family + "End");
 });
@@ -257,7 +258,7 @@ it("falls back for a connector whose target in another paragraph has been degrad
     expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, false]);
     expect(model.snapshot().metadata.word!.nativeContent!.fragments.length).toBeGreaterThan(1);
     init.mockClear();
-    const result = await importDocxToChunkedPackage(zipSync(files), empty(), { ...options, streamThresholdBytes: 1 });
+    const result = await importDocxToChunkedPackage(zipSync(files), empty(), { ...options, ...{ streamThresholdBytes: 1 } });
     expect(init.mock.instances.map(value => (value as DocxNativeImport).local)).toEqual([true, true, false]);
     expect(result.report.preserved.length).toBeGreaterThan(1);
   } finally { await session.dispose(); }

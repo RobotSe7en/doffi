@@ -3,7 +3,7 @@ import type { KernelAbortSignal } from "../worker/protocol.js";
 import { createColumnarSortComparison } from "./sort-order.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType, checkWorkbookCoordinate, workbookTileId } from "./types.js";
-import type { WorkbookV3Range, ColumnarTile } from "./types.js";
+import type { WorkbookSheetRange, ColumnarTile } from "./types.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 
 const host = globalThis as unknown as {
@@ -14,12 +14,12 @@ const host = globalThis as unknown as {
 };
 const now = () => host.performance?.now() ?? Date.now();
 
-export function intersects(a: WorkbookV3Range, b: WorkbookV3Range): boolean {
+export function intersects(a: WorkbookSheetRange, b: WorkbookSheetRange): boolean {
     return a.sheetId === b.sheetId && a.from.row <= b.to.row && b.from.row <= a.to.row &&
         a.from.column <= b.to.column && b.from.column <= a.to.column;
 }
 
-export function checkRange(store: ColumnarWorkbookStore, input: WorkbookV3Range, allowExtended = false, bounds?: { rowCount: number; columnCount: number }): WorkbookV3Range {
+export function checkRange(store: ColumnarWorkbookStore, input: WorkbookSheetRange, allowExtended = false, bounds?: { rowCount: number; columnCount: number }): WorkbookSheetRange {
     const sheet = bounds ?? store.sheet(input.sheetId);
     checkWorkbookCoordinate(input.from.row, input.from.column);
     checkWorkbookCoordinate(input.to.row, input.to.column);
@@ -34,11 +34,11 @@ export function checkRange(store: ColumnarWorkbookStore, input: WorkbookV3Range,
 export class RangeTask {
     private deadline = now() + 5;
     private invalidated = false;
-    private watched: readonly WorkbookV3Range[] = [];
-    watch(areas: readonly WorkbookV3Range[]): void { this.watched = areas; }
-    constructor(readonly areas: readonly WorkbookV3Range[], private readonly signal: KernelAbortSignal | undefined,
+    private watched: readonly WorkbookSheetRange[] = [];
+    watch(areas: readonly WorkbookSheetRange[]): void { this.watched = areas; }
+    constructor(readonly areas: readonly WorkbookSheetRange[], private readonly signal: KernelAbortSignal | undefined,
         private readonly check: () => void) {}
-    invalidate(area?: WorkbookV3Range): void {
+    invalidate(area?: WorkbookSheetRange): void {
         if (!area || this.areas.some(input => intersects(input, area)) || this.watched.some(input => intersects(input, area))) this.invalidated = true;
     }
     guard(): void {
@@ -65,11 +65,11 @@ export interface TileSlice {
     readonly column: number;
     readonly endColumn: number;
 }
-export type TileScanner = (area: WorkbookV3Range, task: RangeTask, start?: number) => AsyncIterable<TileSlice>;
+export type TileScanner = (area: WorkbookSheetRange, task: RangeTask, start?: number) => AsyncIterable<TileSlice>;
 
 /** Request disjoint batches. Hold references to the current batch only, so a
  * foreground viewport can retire those same cache entries during a yield. */
-export async function* scanTiles(store: ColumnarWorkbookStore, area: WorkbookV3Range, task: RangeTask,
+export async function* scanTiles(store: ColumnarWorkbookStore, area: WorkbookSheetRange, task: RangeTask,
     available: (id: string) => boolean, load: (ids: readonly string[]) => Promise<void>, start = 0): AsyncGenerator<TileSlice> {
     const r0 = area.from.row >>> 8, c0 = area.from.column >>> 5;
     const width = (area.to.column >>> 5) - c0 + 1, total = ((area.to.row >>> 8) - r0 + 1) * width;
@@ -177,7 +177,7 @@ async function integerOrder(order: Uint32Array, keys: readonly { types: Uint8Arr
 }
 
 export interface SortColumn { readonly column: number; readonly descending?: boolean }
-export async function rowPermutation(store: ColumnarWorkbookStore, range: WorkbookV3Range, keys: readonly SortColumn[],
+export async function rowPermutation(store: ColumnarWorkbookStore, range: WorkbookSheetRange, keys: readonly SortColumn[],
     stride: number, scan: TileScanner, task: RangeTask, locale: string): Promise<Uint32Array> {
     const first = range.from.row, count = range.to.row - first + 1, records = count / stride;
     if (!Number.isInteger(records) || !keys.length || keys.length > 64 ||

@@ -17,7 +17,7 @@ it("repaginates four revision views, keeps visible permanent endpoints and lazil
       const w=window as unknown as Record<string,any>;
       const session=w.wordV3.createWordKernelSession({actorId:"display",store:await w.wordV3Store(data),clientOptions:{inlineFallback:true}});
       await session.open();
-      const editor=w.WordV3Editor.mountWordV3Editor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
+      const editor=w.WordEditorController.mountWordEditor(document.getElementById("host"),{session,mode:"edit",canvas:{background:false,fonts:w.wordV3Fonts}});
       try{
         await editor.ready;
         const canvas=editor.canvas,stage=canvas.stage as HTMLElement,id="s0.c0";

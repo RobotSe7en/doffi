@@ -2,7 +2,8 @@ import { includeMacWordFaces } from "../word-mac-fonts.js";
 import { noteDirectory } from "./note-directory.js";
 import { wordMarkCssEntries, wordDecorationRun, wordHasDecorationOverride } from "@doffi/core";
 import { DocumentError, encodeThemeCss, wordChunkAssetReferences, WordMetadataSchema } from "@doffi/core";
-import type { ContentDocumentModel, DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
+import type { DeepReadonly, WordChunkDescriptor, WordChunkView, WordInlineRun, WordMetadata, WordNodeView, WordSourceElement, WordSourceNode, WordStyles, WordRecord } from "@doffi/core";
+import type { LayoutNode, LayoutSource } from "../layout-source.js";
 import { composeWordV3ChunkFields } from "./field-eval.js";
 import { wordV3FieldsFromRecords } from "./field-records.js";
 import { abortableWordRead } from "./cancel.js";
@@ -434,7 +435,7 @@ export function validateWordChunkRecord(record: WordRecord): void {
   if (value && typeof value === "object") { const fields = validatedRecords.get(value) ?? new Set<string>(); fields.add(record.field); validatedRecords.set(value, fields); }
 }
 const modelSheets = new WeakMap<WordStyles, { path: string; css: string }[]>();
-function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordChunkDescriptor, storyViews: readonly WordChunkView[] = [], blocks: readonly WordNodeView[] = view.blocks): { model: ContentDocumentModel; metadata: WordStyles["word"]["metadata"]; setHtml(html: () => string): void } {
+function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordChunkDescriptor, storyViews: readonly WordChunkView[] = [], blocks: readonly WordNodeView[] = view.blocks): { model: LayoutSource; metadata: WordStyles["word"]["metadata"]; setHtml(html: () => string): void } {
   const metadata = styles.word.metadata, section = metadata.sections[descriptor.sectionIndex ?? 0]!;
   const records = [...view.records, ...storyViews.flatMap(v => v.records)];
   const fields: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
@@ -471,19 +472,18 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   let sheets = modelSheets.get(styles); if (!sheets) { sheets = [{ path: "theme.css", css: styles.themeCss }]; modelSheets.set(styles, sheets); }
   let html: (() => string) | undefined, serialized: string | undefined;
   const snapshot = { metadata: scoped, get html() { return serialized ??= html?.() ?? ""; }, styles: sheets };
-  type LayoutNode = { readonly nodeId: string; readonly tagName: string; readonly attributes: Readonly<Record<string, string>>; readonly text: string; readonly parentNodeId?: string };
   const allNodes = new Map<string, LayoutNode>(); let anonymous = 0;
   const sourceText = (source: WordSourceNode): string => source.kind === "text" ? source.text : source.kind === "chunks" ? "" : source.tagName === "img" ? "\ufffc" : source.tagName === "br" ? "\n" : source.children.map(sourceText).join("");
   const sourceNode = (source: WordSourceNode, parentNodeId?: string): string | undefined => {
     if (source.kind !== "element") return undefined;
     const id = source.attributes["data-node-id"] ?? "word-v3-context-" + anonymous++;
-    allNodes.set(id, { nodeId: id, tagName: source.tagName, attributes: source.attributes, text: sourceText(source), ...(parentNodeId ? { parentNodeId } : {}) });
+    allNodes.set(id, { nodeId: id, tagName: source.tagName, attributes: source.attributes, text: sourceText(source), parentNodeId: parentNodeId ?? null });
     for (const child of source.children) sourceNode(child, id);
     return id;
   };
   const structuralNode = (node: WordNodeView, parentNodeId?: string): void => {
     const text = node.runs ? node.runs.map(run => run.embed ? sourceText(run.embed.source) : run.text).join("") : node.text ?? "";
-    allNodes.set(node.nodeId, { ...node, text, ...(parentNodeId ? { parentNodeId } : {}) });
+    allNodes.set(node.nodeId, { ...node, text, parentNodeId: parentNodeId ?? null });
     for (const run of node.runs ?? []) {
       let parent = node.nodeId;
       for (const path of run.path) parent = sourceNode(path, parent) ?? parent;
@@ -504,7 +504,7 @@ function layoutModel(styles: WordStyles, view: WordChunkView, descriptor: WordCh
   }
   for (const part of storyViews) { const definition = styles.word.chunks.find(d => d.chunkId === part.chunkId); if (definition) addView(part, part.blocks, definition); }
 
-  const model = { snapshot: () => snapshot, getNode: (id: string) => allNodes.get(id) } as unknown as ContentDocumentModel;
+  const model: LayoutSource = { snapshot: () => snapshot, getNode: id => allNodes.get(id) };
   return { model, metadata: scoped, setHtml(value) { html = value; serialized = undefined; } };
 }
 export async function createWordChunkDom(document: Document, parent: HTMLElement, view: WordChunkView, styles: WordStyles, descriptor: WordChunkDescriptor, options: WordChunkDomOptions): Promise<WordChunkDom> {

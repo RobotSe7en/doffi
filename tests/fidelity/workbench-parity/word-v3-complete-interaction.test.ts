@@ -15,7 +15,7 @@ it("atomically refreshes a native cross-chunk TOC, retaining exact candidate pag
   const store = await source(completeDocxV3Fixture({ headings: 42, revisions: 0, tableRows: 2, complexToc: true, tocRows: 12, tocSharedText: true }));
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, session = w.wordV3.createWordKernelSession({ actorId: "toc-ui", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await session.open();
-    const errors: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready; await editor.canvas.measureAll();
+    const errors: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onError: (error: Error) => errors.push(error.message) }); await editor.ready; await editor.canvas.measureAll();
     const views = () => editor.canvas.layout.chunkIds.map((id: string) => session.getChunk(id)), original = JSON.stringify(views().map((view: any) => view.blocks));
     const fields = [...session.getStyles().word.metadata.word.fields, ...views().flatMap((view: any) => view.records.filter((record: any) => record.field === "fields").map((record: any) => record.value))], field = fields.find((field: any) => /^\s*TOC\b/i.test(field.instruction));
     w.__wordV3DigestCalls = 0; let commits = 0; const off = session.subscribe(() => { commits++; });
@@ -45,7 +45,7 @@ it("atomically refreshes a native cross-chunk TOC, retaining exact candidate pag
 it("lazily shows imported rich comment bodies and replies, then retains a new reply and permanent anchor across virtual unload", async () => {
   const result = await harness.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "thread-ui", store, clientOptions: { inlineFallback: true } }); await session.open();
-    const editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
+    const editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
     const original = session.getAnnotations()[0], originalAnchor = JSON.stringify(original.anchor), reply = original.original.replies[0], bodyChunk = session.getStyles().word.nodeChunks[reply.bodyNodeId];
     const replyWasCold = !session.getChunk(bodyChunk); w.__wordV3DigestCalls = 0;
     await editor.annotations.open(original.annotationId); await editor.idle();

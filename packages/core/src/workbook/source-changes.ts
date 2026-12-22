@@ -1,4 +1,4 @@
-import type { ChangeMapping, DocumentNodeChange, WorkbookModel, WorkbookRangeChange } from "../runtime.js";
+import type { ChangeMapping, DocumentNodeChange, LegacyWorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import { freeze, invalid } from "../document/validation.js";
 import { readonlyMap, samePlainValue } from "../internal/plain.js";
 import { workbookSource } from "./source.js";
@@ -21,17 +21,17 @@ const EMPTY_WORKBOOK_DIFF: WorkbookSourceDiff = freeze({
   changedAnnotationIds: [],
   mapping: { nodes: EMPTY_NODES_MAP, textEdits: [], workbook: [] },
 });
-const comparisons = new WeakMap<WorkbookModel, WeakMap<WorkbookModel, WorkbookSourceDiff>>();
+const comparisons = new WeakMap<LegacyWorkbookModel, WeakMap<LegacyWorkbookModel, WorkbookSourceDiff>>();
 const calculationImpacts = new WeakMap<WorkbookSourceDiff, readonly WorkbookRangeChange[]>();
-export function workbookCalculationChanges(before: WorkbookModel, after: WorkbookModel): readonly WorkbookRangeChange[] {
+export function workbookCalculationChanges(before: LegacyWorkbookModel, after: LegacyWorkbookModel): readonly WorkbookRangeChange[] {
   const diff = compareWorkbooks(before, after);
   return calculationImpacts.get(diff) ?? diff.changedRanges;
 }
-export function compareWorkbooks(before: WorkbookModel, after: WorkbookModel, mapping?: ChangeMapping): WorkbookSourceDiff {
+export function compareWorkbooks(before: LegacyWorkbookModel, after: LegacyWorkbookModel, mapping?: ChangeMapping): WorkbookSourceDiff {
   const steps = compareWorkbookSteps(before, after, mapping);
   for (;;) { const next = steps.next(); if (next.done) return next.value ?? invalid("Workbook comparison did not complete."); }
 }
-export function* compareWorkbookSteps(before: WorkbookModel, after: WorkbookModel, mapping?: ChangeMapping): Generator<{ completed: number; total: number }, WorkbookSourceDiff | undefined> {
+export function* compareWorkbookSteps(before: LegacyWorkbookModel, after: LegacyWorkbookModel, mapping?: ChangeMapping): Generator<{ completed: number; total: number }, WorkbookSourceDiff | undefined> {
   if (before === after) {
     return mapping === undefined
       ? EMPTY_WORKBOOK_DIFF

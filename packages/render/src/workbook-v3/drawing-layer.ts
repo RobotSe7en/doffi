@@ -1,6 +1,8 @@
 import { WorkbookDrawingControls, type WorkbookDrawingInteraction } from "./drawing-controls.js";
-import { createWorkbookNumberFormatter, DocumentError, projectWorkbookV3Preview } from "@doffi/core";
-import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, WorkbookKernelSession, WorkbookSheetAxisMetrics, WorkbookSnapshot } from "@doffi/core";
+import { createWorkbookNumberFormatter, DocumentError } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
+import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, WorkbookKernelSession, WorkbookSheetAxisMetrics } from "@doffi/core";
+import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import { WorkbookContentSources } from "../workbook/content-source.js";
 import { workbookDrawingRect } from "../workbook/drawing.js";
 import type { WorkbookDrawingDimensions } from "../workbook/drawing.js";
@@ -22,7 +24,7 @@ export class WorkbookV3DrawingLayer {
   private readonly probes = new FontProbeCache();
   private readonly assets = new WorkbookV3DrawingAssets();
   private sources: WorkbookContentSources | undefined;
-  private snapshot: WorkbookSnapshot | undefined;
+  private snapshot: LegacyWorkbookSnapshot | undefined;
   private dimensions: WorkbookDrawingDimensions | undefined;
   private active: WorkbookDrawingLayout | undefined;
   private controller: AbortController | undefined;
@@ -61,7 +63,7 @@ export class WorkbookV3DrawingLayer {
     const shared = this.session.getStyles().workbook;
     if (shared !== this.contentShared) {
       this.contentSheets.clear(); this.contentShared = shared;
-      const native = shared.nativeMetadata as unknown as Partial<WorkbookSnapshot["metadata"]["workbook"]> & { annotations?: WorkbookSnapshot["annotations"] } | undefined;
+      const native = shared.nativeMetadata as unknown as Partial<LegacyWorkbookSnapshot["metadata"]["workbook"]> & { annotations?: LegacyWorkbookSnapshot["annotations"] } | undefined;
       for (const object of native?.objects ?? []) this.contentSheets.add(object.sheetId);
       for (const sheet of shared.sheets) if (sheet.drawingCopies?.length) this.contentSheets.add(sheet.sheetId);
       const notes = new Set((native?.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
@@ -143,7 +145,7 @@ export class WorkbookV3DrawingLayer {
         if (this.disposed || controller.signal.aborted || this.snapshot !== snapshot) { candidate.dispose(); return; }
         candidate.element.style.pointerEvents = "none";
         for (const fragment of candidate.element.querySelectorAll<HTMLElement>('[style*="pointer-events"]')) fragment.style.pointerEvents = "none";
-        this.controls?.attach(candidate.element, snapshot, sheetId);
+        this.controls?.attach(candidate.element, snapshot.metadata.workbook, sheetId);
         const previous = this.active; this.view.replaceChildren(candidate.element); this.active = candidate; previous?.dispose();
         this.extent = { width: candidate.extent.widthPt / .75, height: candidate.extent.heightPt / .75 };
         for (const issue of candidate.diagnostics) this.diagnostic?.(issue);

@@ -9,7 +9,7 @@ declare global { interface Window { setReactControlValue(element:HTMLInputElemen
 let harness: WorkbenchBrowser;
 beforeAll(async () => {
   harness = await createWorkbenchV3Browser({ entry: `
-import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
+import * as sdk from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")}; import * as source from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")}; const core = { ...sdk, ...source };
 import { PresentationWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/presentation/PresentationWorkbench.tsx")};
 ${reactWorkbenchTestHelpers}
 function mountPresentationWorkbench(host, session, options) {
@@ -26,7 +26,7 @@ import * as native from ${JSON.stringify(workbenchRepository + "/packages/office
 window.presentationWorkbenchOffice = native;
 window.presentationWorkbenchAPI = { ...core, createElement };
 window.createPresentationWorkbench = async (host = document.getElementById("host"), options = {}) => {
- const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentation({documentId}), {kind:"presentation"})), store = options.sourceStore ?? new core.InMemoryChunkStore(plan.manifest);
+ const documentId = core.createOpaqueId(), plan = core.createPresentationChunkPlan(core.openDocument(core.createPresentationSource({documentId}), {kind:"presentation"})), store = options.sourceStore ?? new core.InMemoryChunkStore(plan.manifest);
  if (!options.sourceStore) { await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
  for(const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId,core.encodeChunkSnapshot(snapshot),Math.max(0,...snapshot.operations.map(op=>op.clock))); }
  const relay = new core.InMemorySyncRelay(), session = core.createPresentationKernelSession({actorId:"browser-human",store,transport:relay.createTransport(),clientOptions:{inlineFallback:true}});await session.open();
@@ -327,7 +327,7 @@ it("preserves 1.15 paragraph spacing when the dialog changes only alignment and 
 
 it("turns off imported ancestor underline/strike only on the selected fragment in canvas and native DrawingML, retaining adjacent runs", async () => {
   const result = await harness.page.evaluate(async () => {
-    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, files = new Map<string, Uint8Array>(api.createPresentation({ documentId: "ancestor-decoration" })), decoder = new TextDecoder(), encoder = new TextEncoder(), metadata = JSON.parse(decoder.decode(files.get("metadata.json")));
+    const global = window as unknown as Record<string, any>, api = global.presentationWorkbenchAPI, files = new Map<string, Uint8Array>(api.createPresentationSource({ documentId: "ancestor-decoration" })), decoder = new TextDecoder(), encoder = new TextEncoder(), metadata = JSON.parse(decoder.decode(files.get("metadata.json")));
     metadata.presentation.objects.push({ kind: "text", nodeId: "ancestor-text" }); files.set("metadata.json", encoder.encode(JSON.stringify(metadata))); files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")).replace('</section><section', '<div data-node-id="ancestor-text" data-office-kind="text" data-office-x="20" data-office-y="20" data-office-width="300" data-office-height="100"><p data-node-id="ancestor-p"><span data-node-id="ancestor-run" style="font-size:24pt;text-decoration-line:underline line-through;text-decoration-style:dotted;--office-underline:dotted;--office-strike:single">ABCDE</span></p></div></section><section')));
     const plan = api.createPresentationChunkPlan(api.openDocument(files, { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
     const { instance: wb, session: s, failures } = await global.createPresentationWorkbench(undefined, { sourceStore: store }), e = wb.editor, chunk = e.stage.activeChunkId; await e.beginTextEdit("ancestor-text"); const surface = e.stage.slide.querySelector('[contenteditable=true]'), text = surface.querySelector('[data-office-font-role]').firstChild, range = document.createRange(); range.setStart(text, 1); range.setEnd(text, 4); const selection = e.stage.root.getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range);
@@ -338,7 +338,7 @@ it("turns off imported ancestor underline/strike only on the selected fragment i
 });
 
 it("reads retained point/pixel string font-size marks as exact numeric format state", async () => {
-  const api = await import("@doffi/core"), plan = api.createPresentationChunkPlan(api.openDocument(api.createPresentation({ documentId: "string-format-state" }), { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
+  const api = { ...await import("@doffi/core"), ...await import("@doffi/core/internal") }, plan = api.createPresentationChunkPlan(api.openDocument(api.createPresentationSource({ documentId: "string-format-state" }), { kind: "presentation" })), store = new api.InMemoryChunkStore(plan.manifest); await store.writeStyles(plan.styles.tokens, plan.styles.themeCss); for (const snapshot of plan.snapshots) await store.commitChunkSnapshot(snapshot.chunkId, api.encodeChunkSnapshot(snapshot), 0);
   const session = api.createPresentationKernelSession({ actorId: "string-state", store, clientOptions: { inlineFallback: true } }); await session.open();
   try { const chunkId = session.loadedChunkIds[0]!, nodeId = await session.insertTextBox(chunkId, "AB", { x: 0, y: 0, width: 100, height: 40 }), view = session.getSlide(chunkId)!, leaf = [...view.nodes.values()].find(node => node.tagName === "#text" && node.text === "AB")!;
     for (const [value, expected] of [["24px", 18], ["24.5pt", 24.5]] as const) expect(presentationV3ReadTextFormat({ ...view, projection: { ...view.projection, marks: [{ key: "fontSize", value, from: leaf.from!, to: leaf.to! }] } }, nodeId, 0, 2).fontSize).toBe(expected);

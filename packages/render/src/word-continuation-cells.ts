@@ -1,6 +1,6 @@
 import { wordRowExceptionBounds, wordRowGeometryProperties } from "./word-row-exceptions.js";
 import { DocumentError, wordTableCellProperties } from "@doffi/core";
-import type { ContentDocumentModel } from "@doffi/core";
+import type { LayoutSource } from "./layout-source.js";
 import type { RenderLimits } from "./contracts.js";
 import { createModelNodeProjector, createModelSourceStyleResolver } from "./source-style-probe.js";
 import { markViewNode, ownViewStyle } from "./view-nodes.js";
@@ -10,7 +10,7 @@ import type { WordRowSpacingView } from "./word-row-spacing.js";
  * tree. Recalculate row bounds after pagination and font/layout changes. */
 export function composeWordContinuationCells(
   document: Document,
-  model: ContentDocumentModel,
+  model: LayoutSource,
   limits: Readonly<RenderLimits>,
   rowSpacing: ReadonlyMap<string, WordRowSpacingView> = new Map(),
   rowOffset = 0,

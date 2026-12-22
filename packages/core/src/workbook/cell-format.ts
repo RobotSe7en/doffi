@@ -1,5 +1,5 @@
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, WorkbookCell } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookCell } from "../runtime.js";
 import type { WorkbookCoordinate, WorkbookSheet } from "../contracts/workbook.js";
 
 export interface WorkbookCellFormat { readonly cssClass: string; readonly numberFormatId?: string }
@@ -11,7 +11,7 @@ function at(dimensions: readonly Dimension[], coordinate: number): Dimension | u
 }
 /** Resolve source format identities without evaluating CSS or expanding sparse
  * dimensions. Class order remains governed by the stylesheet cascade. */
-export function resolveWorkbookCellFormat(sheet: DeepReadonly<WorkbookSheet>, coordinate: WorkbookCoordinate, cell?: WorkbookCell): WorkbookCellFormat {
+export function resolveWorkbookCellFormat(sheet: DeepReadonly<WorkbookSheet>, coordinate: WorkbookCoordinate, cell?: LegacyWorkbookCell): WorkbookCellFormat {
   const { row, column } = coordinate;
   if (!Number.isSafeInteger(row) || row < 0 || row >= 1_048_576 || !Number.isSafeInteger(column) || column < 0 || column >= 16_384
     || cell && (cell.sheetId !== sheet.sheetId || cell.row !== row || cell.column !== column)) throw new DocumentError("InvalidOperation", "Cell format resolution requires a matching worksheet coordinate.");

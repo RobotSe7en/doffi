@@ -2,7 +2,7 @@ import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { reviewWordTableStructures } from "../../../packages/core/src/word-v3/table-review.js";
 import { tinyPng } from "../shared/tiny-png.js";
 import { describe, expect, it, vi } from "vitest";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { encode, decodeText } from "../../../packages/core/src/document/package.js";
 import { createWordChunkPlan, createWordKernelSession, assembleWordPackage } from "../../../packages/core/src/word-v3/index.js";
@@ -16,7 +16,7 @@ import { createKernelWorkerServer } from "../../../packages/core/src/worker/kern
 import type { KernelMessageEndpoint } from "../../../packages/core/src/worker/protocol.js";
 import type { WordChunkPlan, WordKernelSession, WordNodeView } from "../../../packages/core/src/word-v3/index.js";
 function plan(count = 3, capacity = 64): WordChunkPlan {
-  const files = new Map(createWordDocument({ documentId: "word-v3" }));
+  const files = new Map(createWordDocumentSource({ documentId: "word-v3" }));
   const html = decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: count }, (_, i) => `<p data-node-id="p${i}" data-word-style="Normal" class="word-normal" style="break-before:page"><span data-node-id="r${i}">中文ABC𠀀-${i}</span></p>`).join(""));
   files.set("content.html", encode(html));
   return createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: capacity });
@@ -391,7 +391,7 @@ it("bounds the sync resend window while retaining exact out-of-order identity in
 });
 
 async function nativeTableSession(rows: string, grid: number[], revisions: import("../../../packages/core/src/contracts/word-revision.js").WordRevision[], continuationFormats: import("../../../packages/core/src/contracts/word.js").WordMetadata["tables"][number]["continuationFormats"] = [], extraTables: import("../../../packages/core/src/contracts/word.js").WordMetadata["tables"] = [], positions: Readonly<Record<string, string>> = {}) {
-  const files = new Map(createWordDocument({ documentId: "table-review-v3" }));
+  const files = new Map(createWordDocumentSource({ documentId: "table-review-v3" }));
   files.set("content.html", encode(decodeText(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, '<table data-node-id="t"><tbody data-node-id="body">' + rows + '</tbody></table>')));
   const metadata = JSON.parse(decodeText(files.get("metadata.json")!));
   metadata.word.tables = [{ nodeId: "t", grid, continuationFormats }, ...extraTables]; metadata.word.revisions = revisions;

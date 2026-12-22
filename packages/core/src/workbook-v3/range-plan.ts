@@ -2,7 +2,7 @@ import { decodeText } from "../document/package.js";
 import { z } from "zod";
 import { DocumentError } from "../errors.js";
 import { parseFormula } from "../workbook/formula.js";
-import type { WorkbookV3Cell, WorkbookV3Range, ColumnarTile } from "./types.js";
+import type { WorkbookCell, WorkbookSheetRange, ColumnarTile } from "./types.js";
 import { checkWorkbookCell, CellValueType } from "./types.js";
 import type { WorkbookV3FillOptions } from "./fill.js";
 import { checkRange } from "./range-task.js";
@@ -51,7 +51,7 @@ export interface WorkbookFindPage {
     /** Pairs of zero-based row and column numbers in tile order. */
     readonly coordinates: Uint32Array;
     readonly next?: number;
-    readonly values?: readonly WorkbookV3Cell["value"][];
+    readonly values?: readonly WorkbookCell["value"][];
 }
 export interface WorkbookFindOptions { readonly start?: number; readonly limit?: number; readonly includeValues?: boolean }
 const fillOptions = z.strictObject({ axis: z.enum(["row", "column"]), format: z.enum(["source", "preserve", "formatsOnly"]), mode: z.enum(["copy", "series"]) });
@@ -63,15 +63,15 @@ const plan = z.discriminatedUnion("kind", [
     z.strictObject({ context, kind: z.literal("sort"), range, rows: z.string() }),
     z.strictObject({ context, kind: z.literal("replace"), range, query, replacement: z.string().max(32767), matches: z.string() }),
     z.strictObject({ context, kind: z.literal("fill"), range, source: range, options: fillOptions,
-        seeds: z.array(z.custom<WorkbookV3Cell>()).max(65536) }),
+        seeds: z.array(z.custom<WorkbookCell>()).max(65536) }),
     z.strictObject({ context, kind: z.literal("toggle"), range, target: z.number().int().positive(), active: z.boolean() }),
 ]);
 export type RangePlan = z.infer<typeof plan>;
-export const widthOf = (area: WorkbookV3Range): number => area.to.column - area.from.column + 1;
-export const sizeOf = (area: WorkbookV3Range): number => widthOf(area) * (area.to.row - area.from.row + 1);
-export const indexOf = (area: WorkbookV3Range, row: number, column: number): number =>
+export const widthOf = (area: WorkbookSheetRange): number => area.to.column - area.from.column + 1;
+export const sizeOf = (area: WorkbookSheetRange): number => widthOf(area) * (area.to.row - area.from.row + 1);
+export const indexOf = (area: WorkbookSheetRange, row: number, column: number): number =>
     (row - area.from.row) * widthOf(area) + column - area.from.column;
-export const covers = (area: WorkbookV3Range, row: number, column: number): boolean =>
+export const covers = (area: WorkbookSheetRange, row: number, column: number): boolean =>
     row >= area.from.row && row <= area.to.row && column >= area.from.column && column <= area.to.column;
 
 export function decodePlan(store: ColumnarWorkbookStore, value: unknown, persisted = false) {
@@ -130,10 +130,10 @@ export function decodePlan(store: ColumnarWorkbookStore, value: unknown, persist
 }
 export type DecodedPlan = ReturnType<typeof decodePlan>;
 
-export async function prepareFill(store: ColumnarWorkbookStore, source: WorkbookV3Range, target: WorkbookV3Range, options: WorkbookV3FillOptions,
+export async function prepareFill(store: ColumnarWorkbookStore, source: WorkbookSheetRange, target: WorkbookSheetRange, options: WorkbookV3FillOptions,
     scan: TileScanner, task: RangeTask): Promise<RangePlan> {
     if (sizeOf(source) > 65536) throw new DocumentError("ResourceLimitExceeded", "Fill template exceeds its compact seed budget.");
-    const seeds = new Array<WorkbookV3Cell>(sizeOf(source));
+    const seeds = new Array<WorkbookCell>(sizeOf(source));
     for await (const part of scan(source, task)) {
         for (let row = part.row; row < part.endRow; row++)
             for (let column = part.column; column < part.endColumn; column++)
@@ -169,7 +169,7 @@ export function matcher(input: WorkbookFindQuery) {
         }
         return result;
     }
-    function replace(cell: WorkbookV3Cell, replacement: string): WorkbookV3Cell {
+    function replace(cell: WorkbookCell, replacement: string): WorkbookCell {
         const formula = search.in === "formulas";
         const original = formula ? cell.formula : typeof cell.value === "boolean" ? cell.value ? "TRUE" : "FALSE" : String(cell.value ?? "");
         if (!original || !matches(original)) return cell;
@@ -188,7 +188,7 @@ export function matcher(input: WorkbookFindQuery) {
     return { test, replace };
 }
 
-export async function scanMatches(store: ColumnarWorkbookStore, area: WorkbookV3Range, input: WorkbookFindQuery, options: WorkbookFindOptions,
+export async function scanMatches(store: ColumnarWorkbookStore, area: WorkbookSheetRange, input: WorkbookFindQuery, options: WorkbookFindOptions,
     task: RangeTask, scan: TileScanner, replacement?: string): Promise<{ page: WorkbookFindPage; count: number; plan?: RangePlan }> {
     const match = matcher(input), start = options.start ?? 0, limit = options.limit ?? 1024;
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isInteger(limit) || limit < 1 || limit > 65536) throw new Error("Invalid find cursor.");
@@ -196,7 +196,7 @@ export async function scanMatches(store: ColumnarWorkbookStore, area: WorkbookV3
     if (replacing && sizeOf(area) > 100_000_000) throw new DocumentError("ResourceLimitExceeded", "Replacement mask exceeds its frame budget.");
     const words = replacing ? new Uint32Array(Math.ceil(sizeOf(area) / 24)) : undefined;
     const coordinates = new Uint32Array(replacing ? 0 : limit * 2);
-    const values = options.includeValues && !replacing ? new Array<WorkbookV3Cell["value"]>() : undefined;
+    const values = options.includeValues && !replacing ? new Array<WorkbookCell["value"]>() : undefined;
     let characters = 0;
     let count = 0, tileIndex = Math.floor(start / 8192);
     for await (const part of scan(area, task, tileIndex)) {

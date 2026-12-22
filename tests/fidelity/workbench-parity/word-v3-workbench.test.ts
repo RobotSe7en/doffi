@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { SourceStyleResolver, createWordDocument, createWordChunkPlan, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore, openDocument } from "@doffi/core";
+import { SourceStyleResolver, createWordKernelSession, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
+import { createWordDocumentSource, createWordChunkPlan, openDocument } from "@doffi/core/internal";
 import type { KernelOpPayload, WordKernelSession } from "@doffi/core";
 import { WordV3Find } from "../../../packages/editor/src/word-v3/find.js";
 import { WordV3Commands } from "../../../packages/editor/src/word-v3/commands.js";
@@ -9,7 +10,7 @@ import { createWordV3EditorBrowser } from "../../performance/stress/word-editor-
 import { wordStoreData } from "../shared/word-browser-harness.mjs";
 
 async function fixture(paragraphs: readonly string[], continuation = false) {
-  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocument({ documentId: "workbench" }));
+  const encoder = new TextEncoder(), decoder = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "workbench" }));
   files.set("content.html", encoder.encode(decoder.decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, paragraphs.map((text, i) => `<p data-node-id="p${i}">${text}</p>`).join(""))));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
@@ -130,7 +131,7 @@ it("publishes cold-safe state, performs atomic replaceAll and preserves LAN nati
   try {
     const result = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.wordV3.createWordKernelSession({ actorId: "browser", store, clientOptions: { inlineFallback: true } }); await session.open();
-      const errors: string[] = [], requests: string[] = [], editor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onRequest: (kind: string) => requests.push(kind), onError: (error: Error) => errors.push(error.message) }); await editor.ready;
+      const errors: string[] = [], requests: string[] = [], editor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts }, onRequest: (kind: string) => requests.push(kind), onError: (error: Error) => errors.push(error.message) }); await editor.ready;
       const snapshots: any[] = [], unsubscribe = editor.subscribe((value: any) => snapshots.push(value)); const stage = editor.canvas.stage as HTMLElement;
       editor.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 0 }, { chunkId: "s0.c0", nodeId: "p0", offset: 5 }); editor.changedSelection();
       const authored = editor.getState().selection.bold;
@@ -159,7 +160,7 @@ it("applies pending caret formatting to native typing in one undo without changi
   try {
     const before = await harness.page.evaluate(async data => {
       const w = window as unknown as Record<string, any>, store = await w.wordV3Store(data), session = w.__typingSession = w.wordV3.createWordKernelSession({ actorId: "typing", store, clientOptions: { inlineFallback: true } }); await session.open();
-      const editor = w.__typingEditor = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
+      const editor = w.__typingEditor = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "edit", canvas: { background: false, fonts: w.wordV3Fonts } }); await editor.ready;
       editor.selection.set({ chunkId: "s0.c0", nodeId: "p0", offset: 4 }); editor.changedSelection(); editor.canvas.stage.focus(); editor.input.restore();
       await editor.commands.toggleMark("bold"); await editor.commands.setHighlightColor("#ffff00");
       return { bold: editor.getState().selection.bold, before: (await session.readParagraph("p0")).text, canUndo: session.canUndo };

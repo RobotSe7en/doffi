@@ -1,6 +1,6 @@
 import { SaxesParser } from "saxes";
 import { parseWorkbookFormula, printWorkbookFormula } from "@doffi/core";
-import type { WorkbookV3Cell } from "@doffi/core";
+import type { WorkbookCell } from "@doffi/core";
 const escape = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 function address(row: number, column: number): string {
     let name = "";
@@ -15,7 +15,7 @@ export function nativeFormula(expression:string,row:number,column:number):string
     const origin={row,column};
     return printWorkbookFormula(parseWorkbookFormula(expression,origin),origin).slice(1);
 }
-function cellXml(row: number, column: number, cell: WorkbookV3Cell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(nativeFormula(cell.formula,row,column))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
+function cellXml(row: number, column: number, cell: WorkbookCell, prefix: string): string { const q = (name: string) => prefix + name, v = cell.value, formula = cell.formula ? `<${q("f")}>${escape(nativeFormula(cell.formula,row,column))}</${q("f")}>` : "", type = cell.error ? ' t="e"' : typeof v === "string" ? cell.formula ? ' t="str"' : ' t="inlineStr"' : typeof v === "boolean" ? ' t="b"' : "", style = cell.styleId ? ` s="${cell.styleId}"` : ""; return `<${q("c")} r="${address(row, column)}"${type}${style}>${formula}${typeof v === "string" && !cell.formula ? `<${q("is")}><${q("t")} xml:space="preserve">${escape(v)}</${q("t")}></${q("is")}>` : v === null ? "" : `<${q("v")}>${escape(typeof v === "boolean" ? v ? "1" : "0" : String(v))}</${q("v")}>`}</${q("c")}>`; }
 function preserveCellResidual(original: string, replacement: string): string {
     const parser = new SaxesParser({ xmlns: false, position: true });
     let depth = 0, openEnd = 0, start = -1;
@@ -44,8 +44,8 @@ function preserveCellResidual(original: string, replacement: string): string {
 }
 /** Patch only changed cell records. Native row attributes, namespaces, rich strings,
  * tables, rules, extensions and drawing/comment links remain byte-for-byte. */
-export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookV3Cell>, firstRow = 0): string {
-    const byRow = new Map<number, Map<number, WorkbookV3Cell>>();
+export function patchWorksheetCells(source: string, edits: ReadonlyMap<string, WorkbookCell>, firstRow = 0): string {
+    const byRow = new Map<number, Map<number, WorkbookCell>>();
     for (const [id, cell] of edits) {
         const [r, c] = id.split(".").map(Number), row = byRow.get(r!) ?? new Map();
         row.set(c!, cell);

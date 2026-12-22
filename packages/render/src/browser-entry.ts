@@ -1,6 +1,7 @@
 import { readWordV3PageBoundary } from "./word-v3/page-projection.js";
 import { paintWorkbookV3PrintVisuals } from "./workbook-v3/print-visuals.js";
-import { DocumentError, openDocument, createWordKernelSession, createPresentationKernelSession, decodeChunkManifest } from "@doffi/core";
+import { DocumentError, createWordKernelSession, createPresentationKernelSession, decodeChunkManifest } from "@doffi/core";
+import { openDocument } from "@doffi/core/internal";
 import type { WordKernelSession, WordPackageStore, PresentationKernelSession } from "@doffi/core";
 import { renderWordV3Print } from "./word-v3/print-v3.js";
 import type { WordV3PrintDocument } from "./word-v3/print-v3.js";

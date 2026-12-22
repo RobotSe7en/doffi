@@ -1,3 +1,56 @@
-export * from "./word-v3/index.js";
-export * from "./workbook-v3/index.js";
-export * from "./presentation-v3/index.js";
+export { WordEditorController, mountWordEditor } from "./word-v3/index.js";
+export type {
+  WordV3ChromeOptions,
+  WordV3EditorOptions,
+  WordV3EditorMode,
+  WordV3Selection,
+  WordV3Point,
+  WordV3Range,
+  WordV3TextPart,
+  WordV3Commands,
+  WordV3Resize,
+  WordV3Annotations,
+  WordV3Fields,
+  WordV3Review,
+  WordV3PasteData,
+  WordV3EditorState,
+  WordV3SelectionFormat,
+  WordV3OutlineItem,
+  WordV3NumberingOption,
+  WordV3TableCellContext,
+  WordV3FindMatch,
+  WordV3FindOptions,
+  WordV3FindResult,
+  WordV3DefaultTemplate,
+  WordV3TemplateStorage,
+  WordV3AutoTextEntry,
+} from "./word-v3/index.js";
+export { WorkbookEditorController, mountWorkbookEditor } from "./workbook-v3/index.js";
+export type {
+  WorkbookV3EditorOptions,
+  WorkbookV3CellEdit,
+  WorkbookV3UISession,
+  FloatingWorkbookEditor,
+  FloatingWorkbookEditorOptions,
+  WorkbookV3EditorState,
+  WorkbookV3ChromeOptions,
+  WorkbookV3SelectionSummary,
+  WorkbookV3FindMatch,
+  WorkbookV3FindOptions,
+  WorkbookV3ActiveCellSnapshot,
+  WorkbookV3ClipboardSnapshot,
+  WorkbookV3SelectionFormat,
+} from "./workbook-v3/index.js";
+export { PresentationEditorController, mountPresentationEditor } from "./presentation-v3/index.js";
+export type {
+  PresentationV3EditorOptions,
+  PresentationTextInputOptions,
+  PresentationTextSelection,
+  PresentationV3ChromeOptions,
+  PresentationV3EditorState,
+  PresentationV3ObjectStylePatch,
+  PresentationV3ObjectSummary,
+  PresentationV3TableCellRef,
+  PresentationV3TextFormatState,
+  PresentationV3TextFormatValues,
+} from "./presentation-v3/index.js";

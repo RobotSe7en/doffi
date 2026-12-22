@@ -1,13 +1,14 @@
 import { resolveLocalBrowserExecutable } from "../../../scripts/playwright.mjs";
 import { describe, expect, it } from "vitest";
 import { renderToPdfPng } from "../../../packages/node/src/v3/render-pdf-png.js";
-import { createWordDocument, openDocument, createWordChunkPlan, encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
+import { encodeChunkSnapshot, InMemoryChunkStore } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { nativeStore, nativeVisualStore, pngColorCount } from "../shared/v3-fixtures.js";
 const browserExecutable = resolveLocalBrowserExecutable();
 const settings = { ...(browserExecutable ? { browserExecutable } : {}), timeoutMs: 30000, maxPixels: 256 * 1024 * 1024 };
 function physicalPdfPages(bytes: Uint8Array): number { return Buffer.from(bytes).toString("latin1").match(/\/Type\s*\/Page\b/g)?.length ?? 0; }
 async function threePageWord(): Promise<InMemoryChunkStore> {
-    const files = new Map(createWordDocument({ documentId: "node-pages" }));
+    const files = new Map(createWordDocumentSource({ documentId: "node-pages" }));
     files.set("content.html", new TextEncoder().encode(new TextDecoder().decode(files.get("content.html")!).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: 3 }, (_, i) => `<p data-node-id="p${i}" style="${i ? "break-before:page;" : ""}font-size:12pt">Physical page ${i + 1} 中文</p>`).join(""))));
     const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 1 }), store = new InMemoryChunkStore(plan.manifest);
     await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);

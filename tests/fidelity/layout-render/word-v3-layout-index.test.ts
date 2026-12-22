@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createWordChunkPlan, createWordDocument, openDocument } from "@doffi/core";
+import { createWordChunkPlan, createWordDocumentSource, openDocument } from "@doffi/core/internal";
 import { wordV3NodePage } from "../../../packages/render/src/word-v3/page-projection.js";
 import { WordLayoutIndex } from "../../../packages/render/src/word-v3/layout-index.js";
 
 function index(count = 100): WordLayoutIndex {
-  const shared = createWordChunkPlan(openDocument(createWordDocument({ documentId: "layout" }), { kind: "document" })).styles.word;
+  const shared = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "layout" }), { kind: "document" })).styles.word;
   return new WordLayoutIndex({ ...shared, chunks: Array.from({ length: count }, (_, i) => ({ chunkId: `c${i}`, rootNodeId: `root${i}`, ownerNodeId: "section-1", topNodeIds: ["p" + i], sectionIndex: 0, storyIds: ["main"], numberingStart: {} })) });
 }
 const exact = (heightPx: number, pageCount: number) => ({ heightPx, pageCount, estimated: false, blocks: [] });

@@ -15,7 +15,7 @@ it("MAC-WORD-DRAFT measures viewport-width continuous virtual bands while retain
   await importDocxToChunkedPackage(macosWordDocx(body, { section: '<w:cols w:num="2" w:space="720"/>' }), store, { documentId: "mac-draft", blocksPerChunk: 4 });
   await browser.page.evaluate(async data => {
     const w = window as unknown as Record<string, any>, s = w.wordV3.createWordKernelSession({ actorId: "draft", store: await w.wordV3Store(data), clientOptions: { inlineFallback: true } }); await s.open();
-    const errors: string[] = [], e = w.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session: s, mode: "readonly", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) }); await e.ready; await e.canvas.measureAll(); await e.idle();
+    const errors: string[] = [], e = w.WordEditorController.mountWordEditor(document.getElementById("host"), { session: s, mode: "readonly", canvas: { fonts: w.wordV3Fonts, background: false }, onError: (error: Error) => errors.push(error.message) }); await e.ready; await e.canvas.measureAll(); await e.idle();
     w.draftTest = { s, e, errors };
   }, await wordStoreData(store));
   try {

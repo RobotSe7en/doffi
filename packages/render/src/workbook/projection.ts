@@ -1,6 +1,7 @@
 import { DocumentError, WorkbookRegionIndex as WorkbookMergeIndex } from "@doffi/core";
 export { WorkbookRegionIndex as WorkbookMergeIndex } from "@doffi/core";
-import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookWindow } from "@doffi/core";
+import type { DeepReadonly, WorkbookCoordinate, WorkbookRange } from "@doffi/core";
+import type { LegacyWorkbookWindow } from "@doffi/core/internal";
 import type { AxisDimensions } from "./dimensions.js";
 import type { WorkbookPane, WorkbookViewportLayout } from "./viewport.js";
 
@@ -46,7 +47,7 @@ export function projectWorkbookCells(dimensions: { readonly rows: AxisDimensions
 
 /** Query each displayed source anchor once, including hidden/offscreen merge
  * origins. Adjacent anchors share windows; covered cells are not read. */
-export function projectionWindows(sheetId: string, cells: readonly Readonly<WorkbookCoordinate>[]): readonly WorkbookWindow[] {
+export function projectionWindows(sheetId: string, cells: readonly Readonly<WorkbookCoordinate>[]): readonly LegacyWorkbookWindow[] {
   const byRow = new Map<number, Set<number>>();
   for (const cell of cells) {
     let columns = byRow.get(cell.row); if (!columns) { columns = new Set(); byRow.set(cell.row, columns); }

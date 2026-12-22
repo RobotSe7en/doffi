@@ -1,5 +1,5 @@
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, WorkbookCell, WorkbookModel } from "../runtime.js";
+import type { DeepReadonly, LegacyWorkbookCell, LegacyWorkbookModel } from "../runtime.js";
 import type { WorkbookDefinedName } from "../contracts/workbook.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { parseFormula } from "./formula.js";
@@ -79,7 +79,7 @@ export function copyWorkbookScalarContext(context: WorkbookScalarContext = {}): 
   return Object.freeze({ ...(context.now ? { now: Object.freeze({ ...context.now }) } : {}), ...(context.locale ? { locale: context.locale } : {}) });
 }
 const defaults: WorkbookScalarLimits = Object.freeze({ maxSteps: 1_000_000, maxCells: 250_000, maxDepth: 128, maxCodeUnits: 8 * 1024 * 1024, maxWindowCells: 4096 });
-type SourceCell = Pick<WorkbookCell, "value" | "formula">;
+type SourceCell = Pick<LegacyWorkbookCell, "value" | "formula">;
 const unavailable = (reason: WorkbookScalarUnavailable["reason"]): WorkbookScalarUnavailable => ({ kind: "unavailable", reason });
 
 /** A bounded, read-only expression kernel shared by rule reading and later
@@ -97,13 +97,13 @@ export interface ScalarRuntimeHooks {
   evaluated?(location: WorkbookReferenceLocation, value: ScalarResolved): void;
   name?(definition: DeepReadonly<WorkbookDefinedName>): void;
 }
-export function createWorkbookScalarEvaluator(model: WorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}): WorkbookScalarEvaluator {
+export function createWorkbookScalarEvaluator(model: LegacyWorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}): WorkbookScalarEvaluator {
   const kernel = createWorkbookScalarKernel(model, input, context);
   return Object.freeze({ evaluate: kernel.evaluate, cell: kernel.cell, dispose: kernel.dispose });
 }
 /** Internal batch hooks share budgets and evaluated dependencies, never caches
  * supplied by an imported file or a host-controlled cell-value provider. */
-export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}, hooks: ScalarRuntimeHooks = {}): WorkbookScalarKernel {
+export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}, hooks: ScalarRuntimeHooks = {}): WorkbookScalarKernel {
   model = currentWorkbookModel(model);
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(defaults, key)) || !Object.values(input).every(value => Number.isSafeInteger(value) && value! > 0))
     throw new DocumentError("InvalidOperation", "Scalar evaluation requires supported positive safe-integer budgets.");
@@ -111,7 +111,7 @@ export function createWorkbookScalarKernel(model: WorkbookModel, input: Partial<
   const supplied = copyWorkbookScalarContext(context);
   const calculationContext = { ...supplied, ...(!supplied.locale && snapshot.metadata.locale ? { locale: snapshot.metadata.locale } : {}) };
   if (limits.maxDepth > 128) throw new DocumentError("InvalidOperation", "This scalar kernel supports a maximum evaluation depth of 128.");
-  let sourceModel: WorkbookModel | undefined = model;
+  let sourceModel: LegacyWorkbookModel | undefined = model;
   const documentId = snapshot.manifest.documentId, revision = snapshot.manifest.revision;
   const sheets = new Map(workbook.sheets.map((sheet, index) => [sheet.sheetId, { sheet, index }]));
   const references = workbookReferences(workbook);

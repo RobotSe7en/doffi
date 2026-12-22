@@ -4,7 +4,7 @@ import * as values from "../../../packages/core/src/chunk-package/kernel-value.j
 import { decodeSyncFrame, encodeSyncFrame, KernelSyncFrameSchema } from "../../../packages/core/src/chunk-package/sync-codec.js";
 import { KernelValueSchema, OpEnvelopeSchema, StyleTokensSchema } from "../../../packages/core/src/chunk-package/schema.js";
 import { InMemoryChunkStore } from "../../../packages/core/src/chunk-package/memory-store.js";
-import { createWordDocument } from "../../../packages/core/src/word.js";
+import { createWordDocumentSource } from "../../../packages/core/src/word.js";
 import { openDocument } from "../../../packages/core/src/document-model.js";
 import { createWordChunkPlan, readWordStyles } from "../../../packages/core/src/word-v3/index.js";
 import type { KernelChunkSnapshot, OpEnvelope } from "../../../packages/core/src/kernel/types.js";
@@ -83,7 +83,7 @@ describe("lightweight strict chunk values", () => {
     expect(encode).not.toHaveBeenCalled(); encode.mockRestore();
   });
   it("validates compact Word indices with strict fields, safe keys and declared chunks", () => {
-    const plan = createWordChunkPlan(openDocument(createWordDocument({ documentId: "styles" }), { kind: "document" }));
+    const plan = createWordChunkPlan(openDocument(createWordDocumentSource({ documentId: "styles" }), { kind: "document" }));
     const id = plan.styles.word.chunks[0]!.chunkId, nodeChunkIndex = { [id]: { ranges: { "node-": [[0, 74_999]] } } };
     const data = { ...plan.styles.word, nodeChunkIndex };
     const tokens = { ...plan.styles.tokens, word: { format: "doffi-word-chunks" as const, version: 2 as const, data: data as never } };

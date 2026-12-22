@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { it, expect } from "vitest";
-import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, projectWorkbookV3Preview, workbookV3SheetMetadata } from "@doffi/core";
+import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookV3SheetMetadata } from "@doffi/core";
+import { projectWorkbookV3Preview } from "@doffi/core/internal";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx-v3/codec.js";
 
 async function open(input: string | Uint8Array) {

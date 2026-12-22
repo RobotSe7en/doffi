@@ -4,7 +4,8 @@ import { resolve, basename } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { cpus } from "node:os";
 import { build } from "vite";
-import { createWordDocument, openDocument, createWordChunkPlan, InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { InMemoryChunkStore, encodeChunkSnapshot } from "@doffi/core";
+import { createWordDocumentSource, openDocument, createWordChunkPlan } from "@doffi/core/internal";
 import { importDocxToChunkedPackage } from "@doffi/office";
 import { createWordV3Browser, wordStoreData } from "../../fidelity/shared/word-browser-harness.mjs";
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -12,13 +13,13 @@ export async function createWordV3EditorBrowser() {
   const harness = await createWordV3Browser(), directory = resolve(root, ".cache/phase2-3-editor-" + process.pid + "-" + Math.random().toString(36).slice(2));
   try {
     await mkdir(directory, { recursive: true });
-    await build({ configFile: false, logLevel: "error", build: { target: "es2019", minify: false, outDir: directory, lib: { entry: resolve(root, "packages/editor/src/word-v3/index.ts"), formats: ["iife"], name: "WordV3Editor", fileName: () => "editor.js" } } });
+    await build({ configFile: false, logLevel: "error", build: { target: "es2019", minify: false, outDir: directory, lib: { entry: resolve(root, "packages/editor/src/word-v3/index.ts"), formats: ["iife"], name: "WordEditorController", fileName: () => "editor.js" } } });
     await harness.page.addScriptTag({ content: await readFile(resolve(directory, "editor.js"), "utf8") });
     return { ...harness, async close() { await harness.close(); await rm(directory, { recursive: true, force: true }); } };
   } catch (error) { await harness.close(); await rm(directory, { recursive: true, force: true }); throw error; }
 }
 export async function syntheticWordV3EditorStore(count = 2000) {
-  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocument({ documentId: "word-v3-editor-" + count }));
+  const enc = new TextEncoder(), dec = new TextDecoder(), files = new Map(createWordDocumentSource({ documentId: "word-v3-editor-" + count }));
   files.set("content.html", enc.encode(dec.decode(files.get("content.html")).replace(/<p data-node-id="paragraph-1"[^>]*><\/p>/, Array.from({ length: count }, (_, i) => `<p data-node-id="p${i}" class="word-normal" style="break-before:page"><span data-node-id="r${i}">中文 ABC𠀀 第 ${i + 1} 页</span></p>`).join(""))));
   const plan = createWordChunkPlan(openDocument(files, { kind: "document" }), { blocksPerChunk: 20 }), store = new InMemoryChunkStore(plan.manifest);
   await store.writeStyles(plan.styles.tokens, plan.styles.themeCss);
@@ -32,7 +33,7 @@ export async function measureWordV3Editor(harness, store, source) {
     const errors = [], { createWordKernelSession, InMemorySyncRelay } = window.wordV3;
     const relay = new InMemorySyncRelay(), session = createWordKernelSession({ actorId: "editor-human", allowDirectCommit: true, store: window.editorTestStore, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
     await session.open();
-    const editor = window.WordV3Editor.mountWordV3Editor(document.getElementById("host"), { session, mode: "readonly", canvas: { fonts: window.wordV3Fonts, background: false }, onError: error => errors.push(String(error?.stack ?? error)) });
+    const editor = window.WordEditorController.mountWordEditor(document.getElementById("host"), { session, mode: "readonly", canvas: { fonts: window.wordV3Fonts, background: false }, onError: error => errors.push(String(error?.stack ?? error)) });
     await editor.ready;
     let reviewLabel;
     const reviewTrace = [];
@@ -47,7 +48,7 @@ export async function measureWordV3Editor(harness, store, source) {
     await canvas.jumpToNode(first.nodeId, firstId);
     const focus = (id, offset = 0) => {
       const node = stage.querySelector('[data-word-source-node="' + CSS.escape(id) + '"]'); if (!node) throw new Error("Missing mounted text span " + id);
-      const boundary = window.WordV3Editor.wordV3DomBoundary(stage, { chunkId: node.closest("[data-word-chunk-id]").dataset.wordChunkId, nodeId: id, offset });
+      const boundary = window.WordEditorController.wordV3DomBoundary(stage, { chunkId: node.closest("[data-word-chunk-id]").dataset.wordChunkId, nodeId: id, offset });
       if (!boundary) throw new Error("Missing exact DOM boundary " + id + ":" + offset);
       stage.focus(); const range = document.createRange(); range.setStart(boundary.node, boundary.offset); range.collapse(true);
       const selection = stage.getRootNode().getSelection?.() ?? document.getSelection(); selection.removeAllRanges(); selection.addRange(range); editor.input.capture();

@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { WorkbookV3PackageStore, KernelAbortSignal, KernelMessageEndpoint } from "@doffi/core";
+import type { WorkbookPackageStore, KernelAbortSignal, KernelMessageEndpoint } from "@doffi/core";
 import type { OfficeImportProgress } from "../import-control.js";
 import type { XlsxReadOptions } from "../xlsx/options.js";
 import { exportChunkedPackageToXlsx, importWithScratch, type XlsxChunkImportResult, type XlsxChunkImportOptions } from "./codec.js";
@@ -25,7 +25,7 @@ const writes = ["writeStyles","writeManifest","putAsset"];
 
 /** One dedicated Worker and one private staging area per native file. The
  * endpoint is terminated on completion, host cancellation or failed storage. */
-function run(endpoint: KernelMessageEndpoint, store: WorkbookV3PackageStore, request: Request, options: Options): Promise<XlsxChunkImportResult | Output> {
+function run(endpoint: KernelMessageEndpoint, store: WorkbookPackageStore, request: Request, options: Options): Promise<XlsxChunkImportResult | Output> {
   return new Promise((resolve, reject) => {
     const staging = new Map<string, Uint8Array>();
     let done = false;
@@ -58,7 +58,7 @@ function run(endpoint: KernelMessageEndpoint, store: WorkbookV3PackageStore, req
       }
       const allowed = request.kind === "export" ? reads.includes(method) : method === "readManifest" || writes.includes(method);
       if (!allowed) throw new Error("Unauthorized XLSX storage request.");
-      const call = store[method as keyof WorkbookV3PackageStore] as ((...args: unknown[]) => Promise<unknown>) | undefined;
+      const call = store[method as keyof WorkbookPackageStore] as ((...args: unknown[]) => Promise<unknown>) | undefined;
       return call?.apply(store,args);
     }
     const receive = ({data}: {data:unknown}): void => {
@@ -94,10 +94,10 @@ function run(endpoint: KernelMessageEndpoint, store: WorkbookV3PackageStore, req
 }
 
 /** Transfers a whole, owned ArrayBuffer. Slices are copied to isolate the file. */
-export function importXlsxInWorker(worker: KernelMessageEndpoint, bytes: Uint8Array, store: WorkbookV3PackageStore, options: Options & {documentId: string}): Promise<XlsxChunkImportResult> {
+export function importXlsxInWorker(worker: KernelMessageEndpoint, bytes: Uint8Array, store: WorkbookPackageStore, options: Options & {documentId: string}): Promise<XlsxChunkImportResult> {
   return run(worker, store, {kind:"import",bytes:buffers(bytes).length ? bytes : new Uint8Array(bytes),options}, options) as Promise<XlsxChunkImportResult>;
 }
-export function exportXlsxInWorker(worker: KernelMessageEndpoint, store: WorkbookV3PackageStore, options: Options & {repairThreadPlaceholders?: boolean} = {}): Promise<Output> {
+export function exportXlsxInWorker(worker: KernelMessageEndpoint, store: WorkbookPackageStore, options: Options & {repairThreadPlaceholders?: boolean} = {}): Promise<Output> {
   return run(worker, store, {kind:"export",options}, options) as Promise<Output>;
 }
 
@@ -111,7 +111,7 @@ export function startXlsxCodecWorker(endpoint: KernelMessageEndpoint): void {
     if (method === "putAsset" && args[0] instanceof Uint8Array) args[0] = new Uint8Array(args[0]);
     endpoint.postMessage({protocol,kind:"store",id,method,args}, method === "stage" ? buffers(args[1]) : method === "putAsset" ? buffers(args[0]) : []);
   });
-  const store = new Proxy({} as WorkbookV3PackageStore, {get(_,method) {
+  const store = new Proxy({} as WorkbookPackageStore, {get(_,method) {
     if (typeof method === "string" && (reads.includes(method) || writes.includes(method))) return (...args:unknown[]) => call(method,...args);
     return undefined;
   }});
