@@ -431,7 +431,7 @@ export async function exportChunkedPackageToXlsx(store: WorkbookV3PackageStore, 
                 if (groups) trackShared(sheet.tileIds);
                 continue;
             }
-            const candidates = touchedIds ? sheet.tileIds.filter(id => touchedIds.has(id)) : sheet.tileIds;
+            const candidates = touched ? sheet.tileIds.filter(id => touched.has(id)) : sheet.tileIds;
             for (let offset = 0; offset < candidates.length; offset += 8) {
                 const ids = candidates.slice(offset, offset + 8);
                 await session.ensureChunksLoaded(ids);

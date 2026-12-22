@@ -6,7 +6,7 @@ import { decodeTileFrame, decodeWorkbookTile } from "./codec.js";
 import { tileOffset } from "./tile.js";
 import { checkWorkbookCell, checkWorkbookCoordinate, workbookTileId } from "./types.js";
 
-export function winsCell(op: OpEnvelope, prior: { clock: number; actor: string; seq: number }): boolean {
+export function winsCell(op: Pick<OpEnvelope, "clock" | "opId">, prior: { clock: number; actor: string; seq: number }): boolean {
   if (op.clock !== prior.clock) return op.clock > prior.clock;
   if (op.opId.actor !== prior.actor) return op.opId.actor > prior.actor;
   return op.opId.seq > prior.seq;

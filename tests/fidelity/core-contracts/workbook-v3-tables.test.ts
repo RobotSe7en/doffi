@@ -105,3 +105,32 @@ it("commits a half-million-row formula template in one bounded operation group a
     expect((await next.getCell("s", 499999, 1)).value).toBe(50);
     await next.dispose();
 });
+
+it("replays promoted headers, inserted columns and calculated seeds above the axis projection", async () => {
+    const { s, table, value, open } = await fixture();
+    try {
+        await s.editTable("s", { kind: "create", name: "Budget", range: area(0, 0, 3, 2), columns: edits });
+        await s.insertRows("s", 2);
+        await s.undo(); await s.redo();
+        expect((await s.getCell("s", 2, 2)).formula).toBe("=([[#This Row],[Units]]*[[#This Row],[Price]])");
+        await s.setCell("s", 2, 0, { value: 8 }); await s.setCell("s", 2, 1, { value: 5 });
+        expect(await value(2, 2)).toBe(40);
+        await s.insertColumns("s", 1);
+        await s.undo(); await s.redo();
+        expect(await value(0, 1)).toBe("Column1");
+        expect(await value(2, 3)).toBe(40);
+        await s.deleteColumns("s", 1);
+        await s.setCell("s", 2, 5, { value: null, formula: "=SUM(Budget[Cost])" });
+        await s.deleteColumns("s", 2);
+        expect((await s.getCell("s", 2, 4)).formula).toContain("#REF!");
+        await s.undo();
+        expect(await value(2, 5)).toBe(100);
+        await s.deleteRows("s", 0);
+        await s.undo(); await s.redo();
+        expect(table()?.columns.map(c => c.name)).toEqual(["1", "10", "102"]);
+        expect(await value(0, 1)).toBe("10");
+        await s.flush();
+        const other = await open();
+        try { expect((await other.getCell("s", 0, 1)).value).toBe("10"); } finally { await other.dispose(); }
+    } finally { await s.dispose(); }
+});

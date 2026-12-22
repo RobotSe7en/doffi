@@ -74,8 +74,24 @@ export const indexOf = (area: WorkbookV3Range, row: number, column: number): num
 export const covers = (area: WorkbookV3Range, row: number, column: number): boolean =>
     row >= area.from.row && row <= area.to.row && column >= area.from.column && column <= area.to.column;
 
-export function decodePlan(store: ColumnarWorkbookStore, value: unknown) {
-    const data = plan.parse(value), bounds = data.context;
+export function decodePlan(store: ColumnarWorkbookStore, value: unknown, persisted = false) {
+    const data = plan.parse(value);
+    let bounds = data.context;
+    const edits = store.shared.axisEdits;
+    if (!bounds && persisted && edits?.length) {
+        // Pre-context journals did not stamp their axis edits. Bound these
+        // saved ranges by the largest extent in the sheet's recorded history.
+        const sheet = store.sheet(data.range.sheetId);
+        const size = { rowCount: sheet.rowCount, columnCount: sheet.columnCount };
+        bounds = { ...size, sheetId: sheet.sheetId, name: sheet.name, styles: store.styles.size };
+        for (let i = edits.length - 1; i >= 0; i--) {
+            const edit = edits[i]!;
+            if (edit.sheetId !== sheet.sheetId) continue;
+            const field = edit.axis === "row" ? "rowCount" : "columnCount";
+            size[field] += edit.action === "delete" ? edit.count : -edit.count;
+            bounds[field] = Math.max(bounds[field], size[field]);
+        }
+    }
     if (bounds && bounds.sheetId !== data.range.sheetId) throw new Error("Invalid range context.");
     const area = checkRange(store, data.range, data.kind === "sort" || data.kind === "toggle", bounds);
     let order: Uint32Array | undefined, matches: Uint32Array | undefined;
