@@ -28,7 +28,7 @@ export function prepareWorkbookTileReplay(snapshot: Uint8Array, chunkId: string,
     if (op.payload.kind !== "map-set" || (op.payload.key !== "cell" && op.payload.key !== "cells")) continue;
     const writes = unpackWorkbookCellOperation(op);
     for (const value of writes) {
-      if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId"
+      if (!value || typeof value.sheetId !== "string"
         || workbookTileId(value.sheetId, tile.tileRow, tile.tileCol) !== chunkId
         || value.row >>> 8 !== tile.tileRow || value.column >>> 5 !== tile.tileCol) throw new Error("Invalid persisted cell coordinate.");
       checkWorkbookCoordinate(value.row, value.column);

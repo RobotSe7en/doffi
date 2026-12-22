@@ -19,8 +19,8 @@ export function intersects(a: WorkbookV3Range, b: WorkbookV3Range): boolean {
         a.from.column <= b.to.column && b.from.column <= a.to.column;
 }
 
-export function checkRange(store: ColumnarWorkbookStore, input: WorkbookV3Range, allowExtended = false): WorkbookV3Range {
-    const sheet = store.sheet(input.sheetId);
+export function checkRange(store: ColumnarWorkbookStore, input: WorkbookV3Range, allowExtended = false, bounds?: { rowCount: number; columnCount: number }): WorkbookV3Range {
+    const sheet = bounds ?? store.sheet(input.sheetId);
     checkWorkbookCoordinate(input.from.row, input.from.column);
     checkWorkbookCoordinate(input.to.row, input.to.column);
     if (input.from.row > input.to.row || input.from.column > input.to.column ||

@@ -55,12 +55,16 @@ export interface WorkbookFindPage {
 }
 export interface WorkbookFindOptions { readonly start?: number; readonly limit?: number; readonly includeValues?: boolean }
 const fillOptions = z.strictObject({ axis: z.enum(["row", "column"]), format: z.enum(["source", "preserve", "formatsOnly"]), mode: z.enum(["copy", "series"]) });
+const context = z.strictObject({
+    sheetId: z.string(), name: z.string(), rowCount: z.number().int().min(0).max(1048576),
+    columnCount: z.number().int().min(0).max(16384), styles: z.number().int().positive(),
+}).optional();
 const plan = z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("sort"), range, rows: z.string() }),
-    z.strictObject({ kind: z.literal("replace"), range, query, replacement: z.string().max(32767), matches: z.string() }),
-    z.strictObject({ kind: z.literal("fill"), range, source: range, options: fillOptions,
+    z.strictObject({ context, kind: z.literal("sort"), range, rows: z.string() }),
+    z.strictObject({ context, kind: z.literal("replace"), range, query, replacement: z.string().max(32767), matches: z.string() }),
+    z.strictObject({ context, kind: z.literal("fill"), range, source: range, options: fillOptions,
         seeds: z.array(z.custom<WorkbookV3Cell>()).max(65536) }),
-    z.strictObject({ kind: z.literal("toggle"), range, target: z.number().int().positive(), active: z.boolean() }),
+    z.strictObject({ context, kind: z.literal("toggle"), range, target: z.number().int().positive(), active: z.boolean() }),
 ]);
 export type RangePlan = z.infer<typeof plan>;
 export const widthOf = (area: WorkbookV3Range): number => area.to.column - area.from.column + 1;
@@ -71,7 +75,9 @@ export const covers = (area: WorkbookV3Range, row: number, column: number): bool
     row >= area.from.row && row <= area.to.row && column >= area.from.column && column <= area.to.column;
 
 export function decodePlan(store: ColumnarWorkbookStore, value: unknown) {
-    const data = plan.parse(value), area = checkRange(store, data.range, data.kind === "sort" || data.kind === "toggle");
+    const data = plan.parse(value), bounds = data.context;
+    if (bounds && bounds.sheetId !== data.range.sheetId) throw new Error("Invalid range context.");
+    const area = checkRange(store, data.range, data.kind === "sort" || data.kind === "toggle", bounds);
     let order: Uint32Array | undefined, matches: Uint32Array | undefined;
     if (data.kind === "sort") {
         const n = area.to.row - area.from.row + 1, seen = new Uint8Array(n);
@@ -86,11 +92,11 @@ export function decodePlan(store: ColumnarWorkbookStore, value: unknown) {
         const tail = sizeOf(area) % 24;
         if (tail && matches[matches.length - 1]! >>> tail) throw new Error("Replacement mask exceeds its range.");
     } else if (data.kind === "fill") {
-        const from = checkRange(store, data.source);
+        const from = checkRange(store, data.source, false, bounds);
         if (from.sheetId !== area.sheetId || sizeOf(from) !== data.seeds.length) throw new Error("Invalid fill template.");
         for (const [i, cell] of data.seeds.entries()) {
             checkWorkbookCell(cell);
-            store.styles.get(cell.styleId ?? 0);
+            if ((cell.styleId ?? 0) >= (bounds?.styles ?? store.styles.size)) throw new Error("Unknown style ID.");
             if (cell.formula) parseFormula(cell.formula, { row: from.from.row + Math.floor(i / widthOf(from)), column: from.from.column + i % widthOf(from) });
         }
         if (data.options.mode === "series") {

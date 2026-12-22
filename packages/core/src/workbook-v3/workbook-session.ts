@@ -131,6 +131,7 @@ interface Edit {
     };
     readonly axisChange?: { readonly axis: "row" | "column"; readonly index: number; readonly before: number | null; readonly after: number };
     stamp?: OpEnvelope;
+    physicalBefore?: Pick<WorkbookV3CellOperationValue, "cell" | "source">;
     beforeStamp?: ItemId;
     originalStamp?: ItemId;
 }
@@ -376,11 +377,11 @@ export class WorkbookKernelSession {
         if (tile.tileRow !== Number(owner[1]) || tile.tileCol !== Number(owner[2])) throw new Error("Range source identity mismatch.");
         for (const [op, writes] of cells) {
             if (op.branchId !== "main" || before && !winsCell(before, { ...op.opId, clock: op.clock })) continue;
-            for (const { row, column, cell } of writes) {
+            for (const { row, column, cell, source } of writes) {
                 const at = tileOffset(row, column), old = tile.clocks.get(at);
                 if (old && !winsCell(op, old)) continue;
                 writeTileCell(tile, at, cell, this.engine.strings);
-                tile.clocks.set(at, { ...op.opId, clock: op.clock });
+                tile.clocks.set(at, { ...op.opId, clock: op.clock, ...(source !== undefined ? { source } : {}) });
             }
         }
         return tile;
@@ -1621,7 +1622,7 @@ export class WorkbookKernelSession {
             writes.set(op, values);
             for (const value of values) {
                 if (op.payload.key === "cell") {
-                    if (!value || typeof value.sheetId !== "string" || Object.keys(value).sort().join() !== "cell,column,row,sheetId") throw new Error("Invalid cell operation.");
+                    if (!value || typeof value.sheetId !== "string") throw new Error("Invalid cell operation.");
                     checkWorkbookCell(value.cell);
                 }
                 if ((value.cell.styleId ?? 0) >= styleCount) {
@@ -1752,6 +1753,10 @@ export class WorkbookKernelSession {
             this.pending.set(op.chunkId, pending);
             changed.push(op.chunkId);
         }
+        const restored = new Set<string>();
+        for (const [op, values] of writes) if (this.journal.has(op.chunkId) && values.some(value => value.source !== undefined))
+            restored.add(op.chunkId);
+        if (restored.size) await this.loadProjections([...restored]);
         for (const at of locations) this.invalidateCell(at);
         for (const at of this.formulas.recalculate(rebound.length ? locations.concat(rebound) : locations)) {
             this.invalidateCell(at);
@@ -1918,10 +1923,12 @@ export class WorkbookKernelSession {
     }
     private rangeOperation(plan: RangePlan, index = 0): OpEnvelope {
         const { range } = plan;
+        const { sheetId, name, rowCount, columnCount } = this.engine.sheet(range.sheetId);
+        const context = { sheetId, name, rowCount, columnCount, styles: this.engine.styles.size };
         return { opId: { actor: this.options.actorId, seq: this.publishedSequence + 1 + index }, clock: this.clock + 1 + index,
             chunkId: workbookTileId(range.sheetId, range.from.row >>> 8, range.from.column >>> 5),
             branchId: "main", actorKind: this.options.actorKind ?? "human",
-            payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: plan as unknown as KernelValue } };
+            payload: { kind: "map-set", nodeId: range.sheetId, key: "range", value: { ...plan, context } as unknown as KernelValue } };
     }
     private async commitRange(plan: RangePlan | readonly RangePlan[], task: RangeTask, sources?: SortSources): Promise<void> {
         const plans: readonly RangePlan[] = Array.isArray(plan) ? plan : [plan as RangePlan];
@@ -2438,6 +2445,21 @@ export class WorkbookKernelSession {
         if (catalog?.stamp && current && !this.matchesStamp(current.opId, catalog.stamp.opId)) return;
         const targetCatalog = catalog?.catalogChange ? (redo ? catalog.catalogChange.after : catalog.catalogChange.before) : undefined;
         const ordered = edits.filter(edit => edit.catalogChange || !targetCatalog || targetCatalog.sheets.some(sheet => sheet.sheetId === edit.sheetId)).sort((a, b) => Number(!!b.catalogChange) - Number(!!a.catalogChange));
+        // Save the physical predecessor once. A displayed value may belong to
+        // a reversible range, and copying it into the log would mask its undo.
+        if (!redo) {
+            const bases = new Map<string, ColumnarTile>();
+            for (const edit of ordered) {
+                const op = edit.stamp;
+                if (!op || edit.physicalBefore || edit.catalogChange || edit.rangePlan || edit.axisChange || edit.filterChange ||
+                    !this.journal.winner(op.chunkId, edit.row, edit.column)) continue;
+                let tile = bases.get(op.chunkId);
+                if (!tile) bases.set(op.chunkId, tile = await this.readRangeBase(op.chunkId, op));
+                const at = tileOffset(edit.row, edit.column), prior = tile.clocks.get(at);
+                edit.physicalBefore = { cell: readTileCell(tile, at, this.engine.strings), source: prior?.source !== undefined ?
+                    prior.source : prior ? [prior.clock, prior.actor, prior.seq] : null };
+            }
+        }
         const prepared = ordered.map(edit => ({ edit, op: this.compensation(edit, redo ? edit.after : edit.before) })).filter((entry): entry is { edit: Edit; op: OpEnvelope } => entry.op !== undefined);
         if (!prepared.length) return;
         const packed = packWorkbookCellOperations(prepared.map(entry => entry.op)); for (const entry of prepared) entry.op = packed.replacement.get(entry.op) ?? entry.op;
@@ -2470,7 +2492,7 @@ export class WorkbookKernelSession {
         if (rangeWrite && edit.stamp && winsCell(rangeWrite, { clock: edit.stamp.clock, ...edit.stamp.opId })) return;
         if (edit.stamp && stamp && this.canonicalCellStamp(stamp, edit) !== this.canonicalCellStamp(edit.stamp.opId, edit))
             return;
-        const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: workbookTileId(edit.sheetId, edit.row >>> 8, edit.column >>> 5), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${edit.row}.${edit.column}`, key: "cell", value: { sheetId: edit.sheetId, row: edit.row, column: edit.column, cell: cell as unknown as KernelValue } } };
+        const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: workbookTileId(edit.sheetId, edit.row >>> 8, edit.column >>> 5), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${edit.row}.${edit.column}`, key: "cell", value: { sheetId: edit.sheetId, row: edit.row, column: edit.column, ...(cell === edit.before && edit.physicalBefore ? edit.physicalBefore : { cell }) } as unknown as KernelValue } };
         return op;
     }
     private proposalOrigin(): WorkbookProposalOrigin {
@@ -2764,15 +2786,7 @@ export function readWorkbookV3Styles(tokens: ChunkStyleTokens): WorkbookV3Shared
     return shared;
 }
 function ownOperation(op: OpEnvelope): OpEnvelope {
-    const payload = op.payload.kind === "map-set" && op.payload.key === "cells" ? (() => { const value = op.payload.value as { readonly sheetId: string; readonly cells: readonly (readonly KernelValue[])[] }; return { ...op.payload, value: { ...value, cells: value.cells.map(tuple => [...tuple]) } }; })() : op.payload.kind === "map-set" && ["filter", "axis", "catalog", "range", "structure"].includes(op.payload.key) ? { ...op.payload, value: ownWorkbookRecord(op.payload.value) } : op.payload.kind === "map-set" ? (() => {
-        const value = op.payload.value as unknown as {
-            sheetId: string;
-            row: number;
-            column: number;
-            cell: WorkbookV3Cell;
-        };
-        return { ...op.payload, value: { sheetId: value.sheetId, row: value.row, column: value.column, cell: { ...value.cell } } as unknown as KernelValue };
-    })() : op.payload.kind === "suggestion-status" ? { ...op.payload, hunkIds: [...op.payload.hunkIds], ...(op.payload.acceptedOps ? { acceptedOps: op.payload.acceptedOps.map(value => ({ ...value, opId: { ...value.opId } })) } : {}) } : op.payload;
+    const payload = op.payload.kind === "map-set" && op.payload.key === "cells" ? (() => { const value = op.payload.value as { readonly sheetId: string; readonly cells: readonly (readonly KernelValue[])[] }; return { ...op.payload, value: { ...value, cells: value.cells.map(tuple => [...tuple]) } }; })() : op.payload.kind === "map-set" ? { ...op.payload, value: ownWorkbookRecord(op.payload.value) } : op.payload.kind === "suggestion-status" ? { ...op.payload, hunkIds: [...op.payload.hunkIds], ...(op.payload.acceptedOps ? { acceptedOps: op.payload.acceptedOps.map(value => ({ ...value, opId: { ...value.opId } })) } : {}) } : op.payload;
     return { ...op, opId: { ...op.opId }, payload, ...(op.condition ? { condition: ownWorkbookRecord(op.condition as unknown as KernelValue) as unknown as NonNullable<OpEnvelope["condition"]> } : {}) };
 }
 

@@ -293,7 +293,7 @@ export class WorkbookRangeJournal {
         if (!entries) return;
         for (const item of entries) {
             if (!this.active(item, before)) continue;
-            const { data, op, order } = item, { range } = data, sheet = store.sheet(range.sheetId);
+            const { data, op, order } = item, { range } = data, sheet = data.context ?? store.sheet(range.sheetId);
             const row0 = Math.max(range.from.row, tile.tileRow * 256, visible?.row ?? 0);
             const row1 = Math.min(range.to.row, tile.tileRow * 256 + 255, visible ? visible.row + visible.rows - 1 : Infinity);
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
@@ -310,7 +310,9 @@ export class WorkbookRangeJournal {
             }
             for (let row = row0; row <= row1; row++) for (let column = column0; column <= column1; column++) {
                 if (!within(item, row, column)) continue;
-                const at = tileOffset(row, column), prior = tile.clocks.get(at);
+                const at = tileOffset(row, column), stamp = tile.clocks.get(at);
+                const prior = stamp?.source === undefined ? stamp : stamp.source &&
+                    { clock: stamp.source[0], actor: stamp.source[1], seq: stamp.source[2] };
                 if (prior && !winsCell(op, prior)) continue;
                 if (order) {
                     const from = order[row - range.from.row]!, src = tileOffset(from, column), block = blocks.get(from >>> 8)!;
