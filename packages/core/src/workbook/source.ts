@@ -22,11 +22,9 @@ const serialized = new WeakMap<DocumentPackage, WorkbookModel>();
  * copy and hash before borrowing any private immutable chunk. */
 export function registerSerializedWorkbook(files: DocumentPackage, model: WorkbookModel): void { serialized.set(files, model); }
 export function takeSerializedWorkbook(files: DocumentPackage): WorkbookModel | undefined { const model = serialized.get(files); serialized.delete(files); return model; }
-const providers = new WeakMap<WorkbookModel, () => WorkbookModel>();
 export function registerWorkbookSource(model: WorkbookModel, source: WorkbookSource): void { sources.set(model, source); }
 export function workbookSource(model: WorkbookModel): WorkbookSource | undefined { return sources.get(model); }
-export function registerWorkbookModelProvider(model: WorkbookModel, provider: () => WorkbookModel): void { providers.set(model, provider); }
-export function currentWorkbookModel(model: WorkbookModel): WorkbookModel { return providers.get(model)?.() ?? model; }
+export function currentWorkbookModel(model: WorkbookModel): WorkbookModel { return model; }
 /** Capture a built-in editing session's immutable current revision without
  * serializing its package. Host-provided models must already be immutable. */
 export function captureWorkbookModel(model: WorkbookModel): WorkbookModel { return currentWorkbookModel(model); }

@@ -353,12 +353,3 @@ export function setInlineStyles(
   }
   return normalizeCss(generate(ast), "declarationList", limits, { nodes: 0 });
 }
-
-export function setInlineStyle(
-  source: string,
-  property: string,
-  value: string,
-  limits: DocumentReadLimits,
-): string {
-  return setInlineStyles(source, [[property, value]], limits);
-}

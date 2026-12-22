@@ -1,6 +1,6 @@
 import type { ChangeMapping, DocumentNodeChange, WorkbookModel, WorkbookRangeChange } from "../runtime.js";
 import { freeze, invalid } from "../document/validation.js";
-import { readonlyMap, sameBytes, samePlainValue } from "../internal/plain.js";
+import { readonlyMap, samePlainValue } from "../internal/plain.js";
 import { workbookSource } from "./source.js";
 import { CHUNK_COLUMNS, CHUNK_ROWS, decodeWorkbookCell } from "./chunk-index.js";
 
@@ -154,21 +154,4 @@ function inputsDiffer(before: string, after: string): boolean {
   return a.value.type !== b.value.type ||
     !Object.is("value" in a.value ? a.value.value : undefined, "value" in b.value ? b.value.value : undefined) ||
     a.formula?.expression !== b.formula?.expression || a.formula?.cacheState !== b.formula?.cacheState;
-}
-export function sameWorkbookSource(before: WorkbookModel, after: WorkbookModel): boolean {
-  if (before === after) return true;
-  return sameWorkbookFiles(before, workbookSource(after)!.files);
-}
-export function sameWorkbookFiles(before: WorkbookModel, right: import("../runtime.js").DocumentPackage): boolean {
-  const left = workbookSource(before)!.files;
-  if (left.size !== right.size) return false;
-  for (const [path, bytes] of left) {
-    if (!sameBytes(bytes, right.get(path))) return false;
-  }
-  return true;
-}
-export function retainedWorkbookBytes(models: Iterable<WorkbookModel>): number {
-  const buffers = new Set<Uint8Array>(); let total = 0;
-  for (const model of models) for (const bytes of workbookSource(model)!.files.values()) if (!buffers.has(bytes)) { buffers.add(bytes); total += bytes.byteLength; }
-  return total;
 }

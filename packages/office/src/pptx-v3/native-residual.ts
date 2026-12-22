@@ -1,7 +1,6 @@
 import { encodeUtf8 } from "../ooxml/codecs.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError } from "@doffi/core";
 import type { ContentDocumentModel, DeepReadonly, PresentationMetadata } from "@doffi/core";
-import { readDocumentZip, writeOpcZip } from "../document-zip.js";
 import type { PptxExportOptions } from "../pptx-export.js";
 import { A, P, R, PKG, attr, child, elements, setXmlAttr, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
@@ -24,15 +23,6 @@ function cloneXmlNode(node: XmlNode): XmlNode {
         ...node, attrs: new Map(node.attrs), namespaces: { ...node.namespaces },
         content: node.content.map(item => typeof item === "string" ? item : cloneXmlNode(item)),
     };
-}
-/** Replays validated, relationship-free native fragments after the single native
- * mapper. The temporary export model omits those fragments, never their bytes. */
-export function replayPptxNativeResiduals(bytes: Uint8Array, model: ContentDocumentModel, fragments: readonly Fragment[], options: PptxExportOptions): Uint8Array {
-    if (!fragments.length)
-        return bytes;
-    const files = new Map(readDocumentZip(bytes, options));
-    replayPptxNativeResidualsInParts(files, model, fragments, options);
-    return writeOpcZip(files, options);
 }
 export function replayPptxNativeResidualsInParts(files: Map<string, Uint8Array>, model: ContentDocumentModel, fragments: readonly Fragment[], options: PptxExportOptions): void {
     if (!fragments.length) return;

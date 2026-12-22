@@ -40,29 +40,6 @@ export function htmlAttr(node: Tree.Element, name: string): string | undefined {
   return undefined;
 }
 
-export function setHtmlAttr(node: Tree.Element, name: string, value: string): void {
-  for (let i = 0; i < node.attrs.length; i++) {
-    const item = node.attrs[i]!;
-    if (item.name === name) {
-      item.value = value;
-      return;
-    }
-  }
-  node.attrs.push({ name, value });
-}
-
-export function visitHtmlTree(root: Tree.Node, callback: (node: Tree.Node) => void): void {
-  const stack: Tree.Node[] = [root];
-  while (stack.length) {
-    const node = stack.pop()!;
-    callback(node);
-    if ("childNodes" in node) {
-      for (let index = node.childNodes.length - 1; index >= 0; index--)
-        stack.push(node.childNodes[index]!);
-    }
-  }
-}
-
 export function htmlTextContent(root: Tree.Node): string {
   const parts: string[] = [];
   const stack: Tree.Node[] = [root];

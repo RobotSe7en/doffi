@@ -1,12 +1,11 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, validatePresentationMedia } from "@doffi/core";
 import type { ContentDocumentModel } from "@doffi/core";
 import { pptxMain } from "../pptx-import.js";
-import { openOpc, type OpcPackage } from "../ooxml/package.js";
+import { type OpcPackage } from "../ooxml/package.js";
 import { A, P, R, PKG, attr, child, elements, xml } from "../ooxml/xml.js";
 import type { XmlNode } from "../ooxml/xml.js";
 import { serializeXml } from "../ooxml/serialize.js";
 import { encodeUtf8 } from "../ooxml/codecs.js";
-import { readDocumentZip, writeOpcZip } from "../document-zip.js";
 import type { PptxImportOptions } from "../pptx-import.js";
 import type { PptxExportOptions } from "../pptx-export.js";
 const P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main", MEDIA = "http://schemas.microsoft.com/office/2007/relationships/media", CT = "http://schemas.openxmlformats.org/package/2006/content-types";
@@ -15,16 +14,6 @@ export interface PptxNativeMedia {
     readonly nativeId: string;
     readonly bytes: Uint8Array;
     readonly mimeType: string;
-}
-/** Narrow OPC container extension: preserve the poster and let the existing
- * mapper handle every drawing/text/style; only detach native playback links. */
-export function detachPptxMedia(bytes: Uint8Array, options: PptxImportOptions): {
-    readonly bytes: Uint8Array;
-    readonly media: readonly PptxNativeMedia[];
-} {
-    const opc = openOpc(bytes, options), files = new Map(opc.files);
-    const media = detachPptxMediaFromOpc(opc, options, files);
-    return { bytes: media.length ? writeOpcZip(files, options) : bytes, media };
 }
 export function detachPptxMediaFromOpc(opc: OpcPackage, options: PptxImportOptions, files?: Map<string, Uint8Array>): PptxNativeMedia[] {
     const main = pptxMain(opc, options), media: PptxNativeMedia[] = [];
@@ -89,13 +78,6 @@ export function mediaOwner(model: ContentDocumentModel, item: PptxNativeMedia): 
     if (!owner)
         throw new DocumentError("InvalidDocument", "Native media has no imported picture owner.");
     return owner.nodeId;
-}
-/** Reattach playback data to the current editable picture, using current IDs. */
-export function attachPptxMedia(bytes: Uint8Array, model: ContentDocumentModel, options: PptxExportOptions): Uint8Array {
-    if (!model.snapshot().metadata.presentation!.objects.some(o => model.getNode(o.nodeId)?.attributes["data-office-media-src"])) return bytes;
-    const files = new Map(readDocumentZip(bytes, options));
-    attachPptxMediaInParts(files, model, options);
-    return writeOpcZip(files, options);
 }
 export function attachPptxMediaInParts(files: Map<string, Uint8Array>, model: ContentDocumentModel, options: PptxExportOptions): void {
     const p = model.snapshot().metadata.presentation!, sources = p.objects.filter(o => model.getNode(o.nodeId)?.attributes["data-office-media-src"]);

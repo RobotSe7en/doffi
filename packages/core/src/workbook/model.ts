@@ -42,7 +42,6 @@ interface WorkbookModelInternals {
   readonly workbookLimits: WorkbookReadLimits;
 }
 
-const modelInternals = new WeakMap<WorkbookModel, WorkbookModelInternals>();
 
 function assembleWorkbookModel(
   snapshot: WorkbookSnapshot,
@@ -95,44 +94,7 @@ function assembleWorkbookModel(
     ...(contentCssNodes === undefined ? {} : { contentCssNodes }),
     releaseReads() { decodedCells.clear(); for (const chunk of chunks) chunk.index.releaseText(); },
     limits: documentLimits, workbookLimits: limits, ...(content ? { content } : {}) });
-  modelInternals.set(model, internals);
   return model;
-}
-
-/** Advance only the revision and live annotation bindings of an already validated workbook model. */
-export function rebaseWorkbookModel(previous: WorkbookModel, revision: number): WorkbookModel {
-  const internals = modelInternals.get(previous);
-  const source = workbookSource(previous);
-  if (!internals || !source) invalid("Rebasing requires an owned workbook model.");
-  const prevSnapshot = previous.snapshot();
-  const manifest = freeze({ ...prevSnapshot.manifest, revision });
-  const annotationsChanged = prevSnapshot.annotations.some(
-    (annotation) => annotation.status !== "needs_reanchor" && annotation.baseRevision !== revision,
-  );
-  const annotations = freeze(
-    annotationsChanged
-      ? prevSnapshot.annotations.map((annotation) =>
-          annotation.status === "needs_reanchor" ? annotation : { ...annotation, baseRevision: revision },
-        )
-      : prevSnapshot.annotations,
-  );
-  const files = new Map(source.files);
-  files.set("manifest.json", encode(JSON.stringify(manifest)));
-  if (annotationsChanged) files.set(manifest.annotations, encode(JSON.stringify(annotations)));
-  let total = 0;
-  for (const bytes of files.values()) {
-    checkLimit(bytes.byteLength, internals.limits.maxFileBytes);
-    total += bytes.byteLength;
-  }
-  checkLimit(total, internals.limits.maxPackageBytes);
-  const snapshot: WorkbookSnapshot = freeze({
-    manifest,
-    metadata: prevSnapshot.metadata,
-    annotations,
-    styles: prevSnapshot.styles,
-    ...(prevSnapshot.content ? { content: prevSnapshot.content } : {}),
-  });
-  return assembleWorkbookModel(snapshot, files, internals);
 }
 
 /** Receives an isolated package copy. Indexed chunks take sole ownership of their
