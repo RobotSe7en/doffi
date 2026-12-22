@@ -20,7 +20,11 @@ export interface RangeFormulaUpdate {
     readonly expression?: string;
     readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
 }
+interface PreparedUpdate extends RangeFormulaUpdate {
+    readonly templateId?: number;
+}
 interface Formula {
+    readonly templateId?: number;
     readonly at: WorkbookReferenceLocation;
     readonly expression: string;
     readonly ast: FormulaExpression;
@@ -141,9 +145,55 @@ export class WorkbookFormulaBridge {
      * shared parsed template can be used at every relative origin. Cached
      * results enter the live tiles only in publishRange, after conflict checks. */
     async prepareRange(tiles: ReadonlyMap<string, ColumnarTile>, locations: readonly WorkbookReferenceLocation[],
-        task: RangeTask): Promise<RangeFormulaUpdate[]> {
+        task: RangeTask, load?: (areas: WorkbookReferenceArea[]) => Promise<void>): Promise<PreparedUpdate[]> {
         if (!locations.length) return [];
         this.ensureIndex();
+        // A sort or fill may introduce, remove or rewrite formulas before the
+        // live index is published. Overlay only the changed expressions and
+        // index newly occupied coordinates for rectangle queries.
+        const targets = new Map<string, WorkbookReferenceLocation>();
+        const overrides = new Map<string, Formula | null>(), added: WorkbookDependencyEntry[] = [];
+        const inspect = (at: WorkbookReferenceLocation, id: string): void => {
+            const tile = tiles.get(workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5));
+            if (!tile) return;
+            const offset = tileOffset(at.row, at.column);
+            const expression = tile.types[offset] === CellValueType.Formula ? this.store.strings.get(tile.formulaAstIds![offset]!) : undefined;
+            const previous = this.formulas.get(id);
+            if (expression === previous?.expression) return;
+            if (!expression) { overrides.set(id, null); return; }
+            const templateId = this.templates.intern(expression, at);
+            const ast = this.templates.get(templateId)!, areas: WorkbookReferenceArea[] = [];
+            workbookExpressionDependencies(this.model, ast, at, () => {}, area => areas.push(area));
+            overrides.set(id, { at, expression, templateId, ast, areas });
+            if (!previous) added.push({ owner: id, area: { sheetId: at.sheetId, from: at, to: at } });
+        };
+        for (const at of locations) {
+            const id = key(at);
+            if (targets.has(id)) continue;
+            targets.set(id, at);
+            if (targets.size % 128 === 0) await task.checkpoint();
+            inspect(at, id);
+        }
+        for (const [id, tile] of tiles) {
+            const sheetId = id.slice(0, id.lastIndexOf(".t"));
+            for (const offset of tile.cachedValues?.keys() ?? []) {
+                const at = { sheetId, row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
+                const owner = key(at);
+                if (!targets.has(owner)) inspect(at, owner);
+            }
+        }
+        const projection: Projection = { tiles, overrides, ...(added.length ? { additions: new WorkbookDependencyIndex(added, () => {}) } : {}) };
+        if (load) {
+            // A relocated relative reference can bind a previously cold chain
+            // in another sheet. Use the staged expressions before evaluating.
+            const inputs: WorkbookReferenceArea[] = [];
+            const rewritten = new Set<string>();
+            for (const [id, formula] of overrides) if (formula && targets.has(id)) rewritten.add(id);
+            this.addUpstream(rewritten, inputs, undefined, projection);
+            await load(inputs);
+            await task.checkpoint();
+            this.ensureIndex();
+        }
         const snapshot = this.model.snapshot(), chunks = snapshot.manifest.chunks.slice();
         const known = new Set(chunks.map(chunk => workbookTileId(chunk.sheetId, chunk.row >>> 8, chunk.column >>> 5)));
         for (const [id, tile] of tiles) if (!known.has(id)) {
@@ -167,37 +217,6 @@ export class WorkbookFormulaBridge {
                 return cells;
             },
         };
-        // A sort or fill may introduce, remove or rewrite formulas before the
-        // live index is published. Overlay only the changed expressions and
-        // index newly occupied coordinates for rectangle queries.
-        const targets = new Map<string, WorkbookReferenceLocation>();
-        const overrides = new Map<string, Formula | null>(), added: WorkbookDependencyEntry[] = [];
-        const inspect = (at: WorkbookReferenceLocation, id: string): void => {
-            const expression = getCell(at.sheetId, at.row, at.column)?.formula?.expression;
-            const previous = this.formulas.get(id);
-            if (expression === previous?.expression) return;
-            if (!expression) { overrides.set(id, null); return; }
-            const ast = parseFormula(expression, at), areas: WorkbookReferenceArea[] = [];
-            workbookExpressionDependencies(model, ast, at, () => {}, area => areas.push(area));
-            overrides.set(id, { at, expression, ast, areas });
-            if (!previous) added.push({ owner: id, area: { sheetId: at.sheetId, from: at, to: at } });
-        };
-        for (const at of locations) {
-            const id = key(at);
-            if (targets.has(id)) continue;
-            targets.set(id, at);
-            if (targets.size % 128 === 0) await task.checkpoint();
-            inspect(at, id);
-        }
-        for (const [id, tile] of tiles) {
-            const sheetId = id.slice(0, id.lastIndexOf(".t"));
-            for (const offset of tile.cachedValues?.keys() ?? []) {
-                const at = { sheetId, row: tile.tileRow * 256 + offset % 256, column: tile.tileCol * 32 + (offset >>> 8) };
-                const owner = key(at);
-                if (!targets.has(owner)) inspect(at, owner);
-            }
-        }
-        const projection: Projection = { tiles, overrides, ...(added.length ? { additions: new WorkbookDependencyIndex(added, () => {}) } : {}) };
         // Even a dependency outside these tiles may be downstream of a staged
         // input. Do not mix published results with this speculative graph.
         return this.prepareBatch(model, targets, task, new Map(), projection);
@@ -283,14 +302,15 @@ export class WorkbookFormulaBridge {
         } finally { evaluator.dispose(); }
     }
     private async prepareBatch(model: WorkbookModel, targets: Map<string, WorkbookReferenceLocation>, task: RangeTask,
-        calculated: Map<string, ScalarResolved>, projection?: Projection): Promise<RangeFormulaUpdate[]> {
+        calculated: Map<string, ScalarResolved>, projection?: Projection): Promise<PreparedUpdate[]> {
         const order = this.ordered(targets.keys(), calculated, projection);
         let count = 0;
         for (const _formula of this.evaluate(model, order, calculated))
             if (++count % 128 === 0) await task.checkpoint();
-        const updates: RangeFormulaUpdate[] = [];
+        const updates: PreparedUpdate[] = [];
         for (const [id, at] of targets) {
-            const expression = this.formula(id, projection)?.expression;
+            const formula = this.formula(id, projection);
+            const expression = formula?.expression;
             if (!expression) { updates.push({ at }); continue; }
             const value = calculated.get(id)!;
             // Range plans and explicit recalculation are still reversible
@@ -298,8 +318,9 @@ export class WorkbookFormulaBridge {
             // unavailable cache is cleared for native Excel to recalculate.
             if (!("type" in value) && value.reason === "circular-reference" && this.store.shared.iterationEnabled)
                 throw new DocumentError("UnsupportedFeature", "Iterative calculation of circular references is not supported.");
-            if (!("type" in value)) { updates.push({ at, expression }); continue; }
-            updates.push({ at, expression, result: { value: value.type === "blank" ? 0 : value.value, error: value.type === "error" } });
+            const update = formula.templateId === undefined ? { at, expression } : { at, expression, templateId: formula.templateId };
+            if (!("type" in value)) { updates.push(update); continue; }
+            updates.push({ ...update, result: { value: value.type === "blank" ? 0 : value.value, error: value.type === "error" } });
         }
         return updates;
     }
@@ -368,9 +389,9 @@ export class WorkbookFormulaBridge {
                 current.expression === this.store.strings.get(tile.formulaAstIds[offset]!)) this.applyCached(tile, offset, current.result);
         }
     }
-    publishRange(updates: readonly RangeFormulaUpdate[]): void {
-        for (const entry of updates) {
-            this.register(entry.at, entry.expression);
+    publishRange(updates: readonly PreparedUpdate[]): void {
+        for (const { templateId, ...entry } of updates) {
+            this.register(entry.at, entry.expression, templateId);
             if (entry.result) this.cacheResult(entry);
             else {
                 this.calculated.delete(key(entry.at));
@@ -390,7 +411,7 @@ export class WorkbookFormulaBridge {
             if (tile.types[index] === CellValueType.Formula)
                 this.register({ sheetId, row: tile.tileRow * 256 + index % 256, column: tile.tileCol * 32 + Math.floor(index / 256) }, this.store.strings.get(tile.formulaAstIds[index]!));
     }
-    register(at: WorkbookReferenceLocation, expression?: string): void {
+    register(at: WorkbookReferenceLocation, expression?: string, preparedTemplate?: number): void {
         const id = key(at), previous = this.formulas.get(id)?.expression;
         if (previous === expression)
             return;
@@ -398,7 +419,7 @@ export class WorkbookFormulaBridge {
         if (expression === undefined)
             this.formulas.delete(id);
         else {
-            const templateId = this.templates.intern(expression, at);
+            const templateId = preparedTemplate ?? this.templates.intern(expression, at);
             this.formulas.set(id, { at, expression, ast: this.templates.get(templateId)!, areas: [] });
         }
         this.topology++;
@@ -477,18 +498,17 @@ export class WorkbookFormulaBridge {
         this.addUpstream(selected, areas);
         return areas;
     }
-    private addUpstream(selected: Set<string>, areas: WorkbookReferenceArea[], calculated?: ReadonlyMap<string, ScalarResolved>): void {
+    private addUpstream(selected: Set<string>, areas: WorkbookReferenceArea[], calculated?: ReadonlyMap<string, ScalarResolved>, projection?: Projection): void {
         const dependencies = [...selected];
         for (let i = 0; i < dependencies.length; i++) {
-            const owner = dependencies[i]!;
-            for (const area of this.formulas.get(owner)!.areas) {
-                areas.push(area);
-                for (const child of this.locations.query(area, () => { }))
-                    if (!selected.has(child) && !calculated?.has(child)) {
-                        selected.add(child);
-                        dependencies.push(child);
-                    }
-            }
+            const formula = this.formula(dependencies[i]!, projection);
+            if (!formula) continue;
+            for (const area of formula.areas) areas.push(area);
+            for (const child of this.prerequisites(formula, projection))
+                if (!selected.has(child) && !calculated?.has(child)) {
+                    selected.add(child);
+                    dependencies.push(child);
+                }
         }
     }
     candidateAreas(cells: readonly {

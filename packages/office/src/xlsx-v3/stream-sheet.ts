@@ -379,7 +379,11 @@ export async function* streamPatchedSheet(options: StreamOutput): AsyncGenerator
           const tile = session.store.tiles.get(id)!;
           for (const offset of session.changedTileCells(id)) {
             const row = tile.tileRow * 256 + offset % 256, column = tile.tileCol * 32 + Math.floor(offset / 256);
-            edits.set(row + "." + column, session.store.getCell(sheet.sheetId, row, column));
+            const cell = session.store.getCell(sheet.sheetId, row, column);
+            // Structural XML rewriting already removed cells outside the new
+            // extent. Do not synthesize an empty row for a vacated tail.
+            if ((row >= sheet.rowCount || column >= sheet.columnCount) && cell.value === null && !cell.styleId && !cell.formula) continue;
+            edits.set(row + "." + column, cell);
           }
         }
         for (const {row,column} of extraCells.get(band) ?? [])

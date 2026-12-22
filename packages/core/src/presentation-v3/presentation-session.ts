@@ -19,7 +19,7 @@ import { isTextBoundary } from "../document/text.js";
 import { validateAssetFormat } from "../document/assets.js";
 import { AssetCacheManager } from "../chunk-package/asset-cache.js";
 import type { CachedAsset } from "../chunk-package/asset-cache.js";
-import { inspectSlideSnapshot, validateSlidePayload } from "./remote-slide.js";
+import { inspectSlideSnapshot, projectedSlideIdentity, validateSlidePayload } from "./remote-slide.js";
 import { observeSnapshot, respondToStateVector } from "../chunk-package/snapshot-sync.js";
 import { readIndexedChunk } from "../chunk-package/memory-store.js";
 import { BoundedSyncHistory, opEnd, vectorSeq } from "../chunk-package/sync-history.js";
@@ -139,7 +139,14 @@ const key = itemKey;
 function nodeKey(chunkId: string, nodeId: string): string {
     return chunkId.length + ":" + chunkId + nodeId.length + ":" + nodeId;
 }
+// A new page owns its entire chunk, including any copied notes roots.
+// Definitions affect other pages even when their owner is tombstoned.
+function needsInverse(newSlides: ReadonlySet<string>, chunkId: string, p: KernelOpPayload): boolean {
+    return !newSlides.has(chunkId) || (p.kind === "tree-create" && p.parentId === null) ||
+        ((p.kind === "map-set" || p.kind === "map-delete") && p.key.startsWith(definitionPrefix));
+}
 class SlideTransaction {
+    readonly newSlides = new Set<string>();
     readonly operations: OpEnvelope[] = [];
     readonly inverse: Inverse[] = [];
     private readonly registers = new Map<string, KernelValue | undefined>();
@@ -148,21 +155,39 @@ class SlideTransaction {
     constructor(readonly session: PresentationKernelSession, readonly options: KernelOpOptions = {}) { }
     op(chunkId: string, payload: KernelOpPayload, inverse?: KernelOpPayload): OpEnvelope { const op = this.session.allocate(chunkId, payload, this.options); this.operations.push(op); if (inverse)
         this.inverse.unshift({ chunkId, payload: inverse }); return op; }
-    set(chunkId: string, nodeId: string, field: string, value: KernelValue): void { const id = nodeKey(chunkId, nodeId) + field, previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field]; this.registers.set(id, value); this.op(chunkId, { kind: "map-set", nodeId, key: field, value }, previous === undefined ? { kind: "map-delete", nodeId, key: field } : { kind: "map-set", nodeId, key: field, value: previous }); }
+    set(chunkId: string, nodeId: string, field: string, value: KernelValue): void {
+        const payload = { kind: "map-set", nodeId, key: field, value } as const;
+        if (!needsInverse(this.newSlides, chunkId, payload)) {
+            this.op(chunkId, payload);
+            return;
+        }
+        const id = nodeKey(chunkId, nodeId) + field;
+        const previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field];
+        this.registers.set(id, value);
+        this.op(chunkId, payload, previous === undefined ? { kind: "map-delete", nodeId, key: field } : { ...payload, value: previous });
+    }
     remove(chunkId: string, nodeId: string, field: string): void {
         const id = nodeKey(chunkId, nodeId) + field, previous = this.registers.has(id) ? this.registers.get(id) : this.session.loadedChunk(chunkId).projection.properties[nodeId]?.[field];
         this.registers.set(id, undefined);
         if (previous !== undefined) this.op(chunkId, { kind: "map-delete", nodeId, key: field }, { kind: "map-set", nodeId, key: field, value: previous });
     }
-    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void { this.locations.set(nodeKey(chunkId, nodeId), { parentId, position }); this.op(chunkId, { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" }, { kind: "tree-delete", nodeId, deleted: true }); this.set(chunkId, nodeId, "tagName", tagName); this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text"); if (tagName !== "#text")
-        this.set(chunkId, nodeId, "attr:data-node-id", nodeId); }
+    create(chunkId: string, nodeId: string, parentId: string | null, position: string, tagName: string): void {
+        this.locations.set(nodeKey(chunkId, nodeId), { parentId, position });
+        const payload = { kind: "tree-create", nodeId, parentId, position, nodeKind: tagName === "#text" ? "text" : "element" } as const;
+        this.op(chunkId, payload, needsInverse(this.newSlides, chunkId, payload) ? { kind: "tree-delete", nodeId, deleted: true } : undefined);
+        this.set(chunkId, nodeId, "tagName", tagName);
+        this.set(chunkId, nodeId, "sourceIdentity", tagName !== "#text");
+        if (tagName !== "#text") this.set(chunkId, nodeId, "attr:data-node-id", nodeId);
+    }
     deleted(chunkId: string, nodeId: string, deleted: boolean): void { const old = this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId)?.deleted ?? false; this.op(chunkId, { kind: "tree-delete", nodeId, deleted }, { kind: "tree-delete", nodeId, deleted: old }); }
     move(chunkId: string, nodeId: string, parentId: string | null, position: string): void { const id = nodeKey(chunkId, nodeId), old = this.locations.get(id) ?? this.session.loadedChunk(chunkId).projection.nodes.find(n => n.nodeId === nodeId) ?? fail("Unknown object."); this.locations.set(id, { parentId, position }); this.op(chunkId, { kind: "tree-move", nodeId, parentId, position }, { kind: "tree-move", nodeId, parentId: old.parentId, position: old.position }); }
     insert(chunkId: string, from: number, text: string): OpEnvelope {
         const index = this.session.loadedChunk(chunkId).index, previous = this.insertions.get(`${chunkId}:${from}`);
         const op = this.op(chunkId, { kind: "text-insert", left: previous ? presentationItem(previous.opId, (previous.payload as { text: string }).text.length - 1) : from > 0 ? index.itemAt(from - 1) : null, right: from < index.length ? index.itemAt(from) : null, text });
         this.insertions.set(`${chunkId}:${from}`, op);
-        this.inverse.unshift({ chunkId, payload: { kind: "text-delete", spans: [{ start: op.opId, length: text.length }] } }); return op;
+        if (needsInverse(this.newSlides, chunkId, op.payload))
+            this.inverse.unshift({ chunkId, payload: { kind: "text-delete", spans: [{ start: op.opId, length: text.length }] } });
+        return op;
     }
     delete(chunkId: string, spans: readonly ItemSpan[]): void { if (!spans.length)
         return; const op = this.op(chunkId, { kind: "text-delete", spans }); this.inverse.unshift({ chunkId, payload: { kind: "text-restore", spans, deletion: op.opId } }); }
@@ -562,9 +587,25 @@ export class PresentationKernelSession {
             chunks.set(op.chunkId, group);
         }
         for (const ops of chunks.values()) {
-            const descriptor = ops.find(op => op.payload.kind === "map-set" && op.payload.key === "slide"), rootId = descriptor?.payload.kind === "map-set" ? (descriptor.payload.value as unknown as SlideChunkDescriptor).rootNodeId : undefined;
-            const header = rootId ? ops.filter(op => op.payload.kind === "tree-create" && op.payload.nodeId === rootId || op.payload.kind === "map-set" && op.payload.nodeId === rootId && ["slide", "attr:data-office-kind", "slidePosition"].includes(op.payload.key)) : [];
-            const first = new Set(header), ordered = [...header, ...ops.filter(op => !first.has(op))];
+            // Bootstrap the winning root registers before a large page is split.
+            // Keep every older write in the tail so receipt vectors stay contiguous.
+            const roots = new Set<string>();
+            for (const { payload: p } of ops)
+                if (p.kind === "map-set" && p.key === "slide") roots.add(p.nodeId);
+            const header = new Map<string, OpEnvelope>();
+            if (roots.size) for (const op of ops) {
+                const p = op.payload;
+                if (!("nodeId" in p) || !roots.has(p.nodeId)) continue;
+                const field = p.kind === "tree-create" || p.kind === "tree-delete" ? p.kind :
+                    (p.kind === "map-set" || p.kind === "map-delete") &&
+                    (p.key === "slide" || p.key === "attr:data-office-kind" || p.key === "slidePosition") ? p.key : undefined;
+                if (!field) continue;
+                const id = nodeKey(op.branchId, p.nodeId) + field, prior = header.get(id);
+                if (!prior || (p.kind === "tree-create" ? compareOperations(op, prior) < 0 : compareOperations(op, prior) > 0))
+                    header.set(id, op);
+            }
+            const first = new Set(header.values());
+            const ordered = first.size ? [...first, ...ops.filter(op => !first.has(op))] : ops;
             for (let i = 0; i < ordered.length; i += 256)
                 this.options.transport?.sendSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: ordered.slice(i, i + 256) }));
         }
@@ -1643,7 +1684,16 @@ export class PresentationKernelSession {
     } = {}): Promise<string> {
         return this.edit(async (tx) => { const slides = this.getSlides(), index = options.beforeChunkId ? slides.findIndex(s => s.chunkId === options.beforeChunkId) : slides.length; if (index < 0)
             fail("Unknown slide insertion target."); const layoutId = options.layoutId ?? this.styles.presentation.metadata.presentation.layouts[0]?.layoutId ?? fail("A slide layout is required."); if (!this.styles.presentation.metadata.presentation.layouts.some(l => l.layoutId === layoutId))
-            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, commentCount: 0, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } }; await this.register(descriptor); tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section"); tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide"); tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide"); tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor)); tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position); return chunkId; });
+            fail("Unknown slide layout."); const id = this.id("slide"), chunkId = `slide.${id}`, rootNodeId = this.id("slide-root"), descriptor: SlideChunkDescriptor = { chunkId, commentCount: 0, slideId: id, rootNodeId, position: presentationPositionBetween(slides[index - 1]?.position, slides[index]?.position), ...(this.branch() !== "main" ? { deleted: true } : {}), slide: { slideId: id, rootNodeId, layoutId, ...(options.name ? { name: options.name } : {}) } };
+            await this.register(descriptor);
+            tx.newSlides.add(chunkId);
+            tx.create(chunkId, rootNodeId, null, presentationPositionBetween(), "section");
+            tx.set(chunkId, rootNodeId, "attr:data-office-kind", "slide");
+            tx.set(chunkId, rootNodeId, "attr:data-office-story", "slide");
+            tx.set(chunkId, rootNodeId, "slide", presentationValue(descriptor));
+            tx.set(chunkId, rootNodeId, "slidePosition", descriptor.position);
+            return chunkId;
+        });
     }
     deleteSlide(chunkId: string, options?: KernelOpOptions): Promise<void> { return this.edit(async (tx) => { const view = await this.ensure(chunkId); if (this.getSlides().length <= 1)
         fail("The last slide cannot be deleted."); tx.deleted(chunkId, view.descriptor.rootNodeId, true); for (const root of view.roots)
@@ -1739,6 +1789,7 @@ export class PresentationKernelSession {
         return this.edit(async (tx) => {
             const source = await this.ensure(chunkId), id = this.id("slide"), nextId = `slide.${id}`, rootId = this.id("slide-root"), slides = this.getSlides(), at = slides.findIndex(s => s.chunkId === chunkId), descriptor: SlideChunkDescriptor = { ...source.descriptor, commentCount: 0, ...(this.branch() !== "main" ? { deleted: true } : {}), chunkId: nextId, slideId: id, rootNodeId: rootId, position: presentationPositionBetween(source.descriptor.position, slides[at + 1]?.position), slide: { ...source.descriptor.slide, slideId: id, rootNodeId: rootId } };
             await this.register(descriptor);
+            tx.newSlides.add(nextId);
             const remap = new Map([...source.nodes.keys()].map(nodeId => [nodeId, nodeId === source.descriptor.rootNodeId ? rootId : this.id("copy")]));
             for (const record of (source.records.charts ?? []) as unknown as PresentationMetadata["charts"]) {
                 remap.set(record.chartId, this.id("chart"));
@@ -1831,9 +1882,14 @@ export class PresentationKernelSession {
     private acceptedHistory(result: KernelApplyResult): History | undefined {
         const accepted = new Set(result.operations.flatMap(op => op.payload.kind === "suggestion-status" ?
             op.payload.acceptedOps?.map(entry => itemKey(entry.opId)) ?? [] : []));
+        const newSlides = new Set<string>();
+        for (const { opId, chunkId, payload: p } of result.operations) {
+            if (p.kind === "tree-create" && p.parentId === null && accepted.has(itemKey(opId)) &&
+                p.nodeId === this.loadedChunk(chunkId).view.descriptor.rootNodeId) newSlides.add(chunkId);
+        }
         const inverse: Inverse[] = [];
         for (const { opId, chunkId, payload: p } of result.operations) {
-            if (!accepted.has(itemKey(opId))) continue;
+            if (!accepted.has(itemKey(opId)) || !needsInverse(newSlides, chunkId, p)) continue;
             const { projection, index } = this.loadedChunk(chunkId);
             const append = (payload: KernelOpPayload): void => { inverse.push({ chunkId, payload }); };
             if (p.kind === "map-set" || p.kind === "map-delete") {
@@ -2000,32 +2056,30 @@ export class PresentationKernelSession {
         if (frame.kind !== "opBatch")
             return;
         const operations = frame.operations.filter(op => !this.history.contains(op));
-        const unknown = [...new Set(operations.filter(op => !Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, op.chunkId)).map(op => op.chunkId))];
+        const unknown = new Map<string, OpEnvelope[]>();
+        for (const op of operations) if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, op.chunkId)) {
+            const batch = unknown.get(op.chunkId) ?? [];
+            batch.push(op);
+            unknown.set(op.chunkId, batch);
+        }
+        const additions = new Map<string, SlideChunkDescriptor>();
+        for (const [id, batch] of unknown) {
+            const candidate = createDocumentKernel({ actorId: "presentation-validation", allowDirectCommit: this.options.allowDirectCommit ?? false });
+            candidate.applyRemoteOps(batch);
+            // An accepted suggestion can arrive alongside its original overlay.
+            const descriptors = batch.filter(op => op.payload.kind === "map-set" && op.payload.key === "slide");
+            const branch = descriptors.find(op => op.branchId === "main")?.branchId ?? descriptors[0]?.branchId;
+            const { root, descriptor } = projectedSlideIdentity(candidate.projectChunk(id, branch));
+            additions.set(id, root.deleted || branch !== "main" ? { ...descriptor, deleted: true } : descriptor);
+        }
+        if (additions.size) validatePresentationSharedData({ ...this.styles.presentation, slides: [...this.styles.presentation.slides, ...additions.values()] });
         for (const { payload, chunkId } of operations) {
             const root = (payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith(definitionPrefix)
-                ? this.styles.presentation.slides.find(s => s.chunkId === chunkId)?.rootNodeId : undefined;
+                ? (this.styles.presentation.slides.find(s => s.chunkId === chunkId) ?? additions.get(chunkId))?.rootNodeId : undefined;
             validateSlidePayload(payload, root);
         }
-        for (const id of unknown) {
-            const value = operations.find(op => op.chunkId === id && op.payload.kind === "map-set" && op.payload.key === "slide"), descriptor = value?.payload.kind === "map-set" ? value.payload.value as unknown as SlideChunkDescriptor : fail("A new remote slide needs a descriptor.");
-            if (descriptor.chunkId !== id)
-                fail("Remote slide descriptor identity mismatch.");
-            validatePresentationSharedData({ ...this.styles.presentation, slides: [...this.styles.presentation.slides, descriptor] });
-            const candidate = createDocumentKernel({ actorId: "presentation-validation", allowDirectCommit: this.options.allowDirectCommit ?? false });
-            candidate.applyRemoteOps(operations.filter(op => op.chunkId === id));
-            const projected = candidate.projectChunk(id, value!.branchId);
-            if (!projected.nodes.some(n => n.nodeId === descriptor.rootNodeId && n.parentId === null) || projected.properties[descriptor.rootNodeId]?.["attr:data-office-kind"] !== "slide")
-                fail("A remote slide needs a valid root.");
-        }
         this.observe(operations);
-        for (const id of new Set(operations.filter(op => !this.manifest.chunkIndex[op.chunkId]).map(op => op.chunkId))) {
-            const descriptor = operations.find(op => op.chunkId === id && op.payload.kind === "map-set" && op.payload.key === "slide");
-            if (!descriptor || descriptor.payload.kind !== "map-set")
-                fail("A new remote slide needs its descriptor in the same batch.");
-            await this.register(((descriptor ?? fail("Missing slide descriptor.")).payload as {
-                value: KernelValue;
-            }).value as unknown as SlideChunkDescriptor, false);
-        }
+        for (const descriptor of additions.values()) await this.register(descriptor, false);
         for (const id of new Set(operations.map(op => op.chunkId)))
             if (this.pending.has(id))
                 await this.pending.get(id);

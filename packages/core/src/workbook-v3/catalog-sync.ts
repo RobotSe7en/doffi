@@ -87,3 +87,33 @@ export function* catchUpBatches(ops: readonly OpEnvelope[]): Generator<readonly 
         from = end;
     }
 }
+
+/** Keep each winning catalog independently decodable. One sheet ID per run,
+ * two scalars per formula, no repeated object keys or per-cell envelopes. */
+export function packCatalog(change: CatalogChange) {
+    if (change.formulaIndex.length < 256) return change;
+    const runs: { sheetId: string; cells: (number | string)[] }[] = [];
+    for (const { sheetId, row, column, expression } of change.formulaIndex) {
+        let run = runs[runs.length - 1];
+        if (run?.sheetId !== sheetId) runs.push(run = { sheetId, cells: [] });
+        run.cells.push(row * 16384 + column, expression);
+    }
+    return { ...change, formulaIndex: { runs } };
+}
+
+export function unpackCatalog(change: CatalogChange): CatalogChange {
+    if (Array.isArray(change.formulaIndex)) return change;
+    const packed = change.formulaIndex as unknown as { runs: { sheetId: string; cells: (number | string)[] }[] };
+    if (!Array.isArray(packed?.runs) || Object.keys(packed).length !== 1) throw new Error("Invalid packed formula index.");
+    const formulaIndex = [];
+    for (const { sheetId, cells } of packed.runs) {
+        if (!Array.isArray(cells) || cells.length % 2) throw new Error("Invalid formula run.");
+        for (let i = 0; i < cells.length; i += 2) {
+            const at = cells[i], expression = cells[i + 1];
+            if (typeof at !== "number" || !Number.isSafeInteger(at) || typeof expression !== "string")
+                throw new Error("Invalid packed formula.");
+            formulaIndex.push({ sheetId, row: Math.floor(at / 16384), column: at % 16384, expression });
+        }
+    }
+    return { ...change, formulaIndex };
+}

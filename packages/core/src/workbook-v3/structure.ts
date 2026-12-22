@@ -14,10 +14,19 @@ import { parseFormula } from "../workbook/formula.js";
 import { validateV3FilterState } from "./filter-state.js";
 import { validateWorkbookV3VisualRule } from "./visual-rules.js";
 import type { ItemId, KernelValue } from "../kernel/types.js";
+import { checkWorkbookCell, checkWorkbookCoordinate } from "./types.js";
 import type { WorkbookV3SharedData, WorkbookV3Sheet } from "./types.js";
 
 export interface WorkbookV3AxisEdit {
   readonly sheetId: string; readonly axis: "row" | "column"; readonly action: "insert" | "delete"; readonly index: number; readonly count: number;
+  /** Present only for compact catalog versions. Legacy shifts already have cell deltas. */
+  readonly shift?: CatalogVersion & {
+    readonly name: string;
+    readonly rows: number;
+    readonly columns: number;
+    readonly template?: number;
+    readonly seeds: readonly import("./cell-operations.js").WorkbookV3CellOperationValue[];
+  };
   /** Transaction-time offsets preserve fixed position/size across unequal
    * dimensions. Keys identify an object or a native note box, never authority. */
   readonly drawingOffsets?: Readonly<Record<string, { readonly fromPt: number; readonly toPt: number }>>;
@@ -37,7 +46,7 @@ export interface WorkbookV3Catalog {
   readonly axisEdits: readonly WorkbookV3AxisEdit[];
 }
 export type CatalogPart = "appearance" | "structure";
-interface CatalogVersion { readonly opId: ItemId; readonly clock: number }
+export interface CatalogVersion { readonly opId: ItemId; readonly clock: number; readonly ordinal?: number }
 export interface WorkbookV3CatalogStamp extends CatalogVersion {
   readonly parts?: Partial<Record<CatalogPart, CatalogVersion>>;
 }
@@ -146,9 +155,29 @@ export function validateWorkbookV3Catalog(value: CatalogChange, shared: Workbook
   }
   if (!Array.isArray(value.axisEdits) || value.axisEdits.length > 10000) throw new Error("Structural edit budget exceeded.");
   for (const edit of value.axisEdits) if (!edit || !["row", "column"].includes(edit.axis) || !["insert", "delete"].includes(edit.action) || !Number.isSafeInteger(edit.index) || edit.index < 0 || !Number.isSafeInteger(edit.count) || edit.count < 1 || edit.index + edit.count > (edit.axis === "row" ? 1048576 : 16384)) throw new Error("Invalid structural edit.");
+  validateAxisShifts(value.axisEdits);
   for (const edit of value.axisEdits) if (edit.drawingOffsets !== undefined) {
     if (!edit.drawingOffsets || typeof edit.drawingOffsets !== "object" || Array.isArray(edit.drawingOffsets)) throw new Error("Invalid drawing offsets after structural edit.");
     for (const offsets of Object.values(edit.drawingOffsets as NonNullable<WorkbookV3AxisEdit["drawingOffsets"]>)) if (!offsets || ![offsets.fromPt, offsets.toPt].every(value => Number.isFinite(value) && Math.abs(value) <= 27273042316900 / 12700)) throw new Error("Invalid drawing offsets after structural edit.");
+  }
+}
+export function validateAxisShifts(edits: readonly WorkbookV3AxisEdit[]): void {
+  let prior: CatalogVersion | undefined;
+  for (const { shift, action, axis, count, index } of edits) if (shift) {
+    ItemIdSchema.parse(shift.opId);
+    const { rows, columns, template, clock } = shift, size = axis === "row" ? rows : columns;
+    if (!Number.isSafeInteger(clock) || clock < 1 || prior && (clock < prior.clock ||
+        clock === prior.clock && (prior.opId.actor !== shift.opId.actor || prior.opId.seq !== shift.opId.seq)) || typeof shift.name !== "string" ||
+        !Number.isSafeInteger(rows) || rows < 0 || rows > 1048576 || !Number.isSafeInteger(columns) || columns < 0 || columns > 16384 ||
+        index > size || (action === "delete" ? index + count > size : size + count > (axis === "row" ? 1048576 : 16384)) ||
+        template !== undefined && (action !== "insert" || !Number.isSafeInteger(template) || template < 0 || template >= size) ||
+        !Array.isArray(shift.seeds)) throw new Error("Invalid workbook axis shift.");
+    prior = shift;
+    for (const seed of shift.seeds) {
+      checkWorkbookCoordinate(seed.row, seed.column);
+      checkWorkbookCell(seed.cell);
+      if (seed.cell.formula) parseFormula(seed.cell.formula, seed);
+    }
   }
 }
 export function workbookV3ShiftIndex(value: number, edit: WorkbookV3AxisEdit): number | undefined {

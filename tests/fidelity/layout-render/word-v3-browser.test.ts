@@ -1,4 +1,5 @@
 import { measureTable, plan, store } from "../shared/word-table.js";
+import { completeDocxV3Fixture } from "../shared/docx-v3-complete-fixture.js";
 import { nativeTextBoxGridFixture } from "../macos-1to1/word-producer-drawing-fixture.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readFile } from "node:fs/promises";
@@ -18,6 +19,116 @@ async function install(source: InMemoryChunkStore): Promise<void> {
   }, await wordStoreData(source));
 }
 describe("Word v3 actual Chromium", () => {
+  it.each(["fixed", "autofit"])("reuses complete floating batches around an edit and repaginates a 120-row %s table", async layout => {
+    const files = new Map(readDocumentZip(completeDocxV3Fixture({ images: true, tableRows: 120 })));
+    const xml = dec.decode(files.get("word/document.xml")!);
+    const drawing = xml.match(/<w:drawing.*?<\/w:drawing>/s)![0]
+      .replace("<wp:inline>", '<wp:anchor simplePos="0" relativeHeight="1" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>1800000</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>')
+      .replace("<wp:docPr", '<wp:wrapSquare wrapText="bothSides"/><wp:docPr').replace("</wp:inline>", "</wp:anchor>");
+    const floating = (id: number) => '<w:p><w:r>' + drawing.replace('id="1"', 'id="' + id + '"') + '</w:r></w:p>';
+    const table = xml.match(/<w:tbl>.*?<\/w:tbl>/s)![0].replace('w:type="fixed"', 'w:type="' + layout + '"')
+      .replaceAll('<w:gridBefore w:val="1"/>', "").replace(/<w:tr>.*?<\/w:tr>/gs, row => row.includes("tblHeader") ? row :
+        row.replace("<w:tc>", '<w:tc><w:tcPr><w:vMerge w:val="' + (row.includes("表格行 1-") ? "restart" : "continue") + '"/></w:tcPr><w:p/></w:tc><w:tc>'));
+    const para = (text: string, properties = "") => '<w:p><w:pPr>' + properties + '</w:pPr><w:r><w:t>' + text + '</w:t></w:r></w:p>';
+    const body = floating(1) + para("wrap") + para("middle", "<w:pageBreakBefore/>") + floating(2) + para("suffix") +
+      table + para("tail") + xml.match(/<w:sectPr>.*?<\/w:sectPr>/s)![0];
+    files.set("word/document.xml", enc.encode(xml.replace(/<w:body>.*?<\/w:body>/s, "<w:body>" + body + "</w:body>")));
+    const source = new InMemoryChunkStore({ formatVersion: 2, documentId: "units", kind: "document", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
+    await importDocxToChunkedPackage(writeOpcZip(files), source, { documentId: "units", blocksPerChunk: 40, tableRowsPerChunk: 120 });
+    await install(source);
+    const result = await harness.page.evaluate(async () => {
+      const w = window as any, api = w.wordV3, host = document.getElementById("host");
+      const session = api.createWordKernelSession({ actorId: "units", store: w.testStore, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const id = "s0.c0", view = session.getChunk(id), table = view.blocks.find((b: any) => b.tagName === "table");
+      const node = (text: string) => [...view.nodes.values()].find((n: any) => n.text === text).nodeId;
+      let mode = "all";
+      const create = (reuseUnchangedSuffix: boolean) => new api.OffscreenMeasurePool(host, session, new api.WordLayoutIndex(session.getStyles().word),
+        { reuseUnchangedSuffix, fonts: w.wordV3Fonts, revisionDisplay: () => mode });
+      const pool = create(true);
+      const equivalent: boolean[] = [];
+      const check = async () => {
+        pool.invalidate([id]);
+        const actual = await pool.request(id, "viewport"), fresh = create(false);
+        try {
+          const expected = await fresh.request(id, "viewport");
+          const html = (measurement: any) => measurement.fragments.map((f: any) => api.instantiateWordDomData(document, f.data).outerHTML);
+          equivalent.push(JSON.stringify(actual) === JSON.stringify(expected) && JSON.stringify(html(actual)) === JSON.stringify(html(expected)));
+          return actual.fragments;
+        } finally { fresh.dispose(); }
+      };
+      try {
+        const initial = (await pool.request(id, "viewport")).fragments;
+        const floats = initial.filter((f: any) => f.blockId.startsWith("float:"));
+        const slices = initial.filter((f: any) => f.blockId === table.nodeId);
+        await session.insertText(node("middle"), 1, "X");
+        const middle = await check();
+        const hit = [...floats, ...slices].every(f => middle.includes(f));
+        const cell = node("表格行 1-0"), versions = session.layoutBlockVersions(session.getChunk(id));
+        await session.insertText(cell, 0, "edit");
+        const changed = session.layoutBlockVersions(session.getChunk(id)).flatMap((v: symbol, i: number) => v === versions[i] ? [] : [view.blocks[i].tagName]);
+        const edited = await check();
+        const tables = edited.filter((f: any) => f.blockId === table.nodeId).map((f: any) => api.instantiateWordDomData(document, f.data));
+        const widths = (t: HTMLTableElement) => [...t.rows[0]!.cells].map(c => c.style.width);
+        const headers = tables.slice(1).every((t: HTMLTableElement) => t.querySelector('[data-word-repeated-header="true"]')?.textContent?.includes("重复表头"));
+        const tail = node("tail");
+        await session.formatText(tail, 0, 2, { bold: true });
+        const formatted = await check();
+        const split = await session.splitParagraph(tail, 2);
+        const splitFragments = await check();
+        await session.mergeParagraphs(tail, split); await check();
+        await session.undo(); await check();
+        await session.redo(); await check();
+        await session.setWordOptions({ trackChanges: true });
+        const recording = await check();
+        await session.insertText(tail, 0, "tracked");
+        const tracked = await check();
+        for (mode of ["original", "none", "simple", "all"]) await check();
+        // Pagination adds one gap row inside the spanning cell per page break.
+        const merged = table.children[0].children[1].children[0].attributes.rowspan === "119" &&
+          tables[0].rows[1].cells[0].rowSpan === 119 + tables.length - 1;
+        return { equivalent, hit, changed, floats: floats.length, ordinary: !session.getStyles().word.chunks[0].tableRows,
+          merged, headers, pages: tables.length,
+          edited: tables[0].textContent.includes("edit表格行"), widths: widths(tables[0]), allMode: JSON.stringify(tracked).includes("tracked"),
+          retained: formatted.filter((f: any) => f.blockId === table.nodeId).every((f: any) => splitFragments.includes(f) && edited.includes(f) && recording.includes(f) && tracked.includes(f)) };
+      } finally { pool.dispose(); await session.dispose(); }
+    });
+    expect(result).toMatchObject({ hit: true, changed: ["table"], floats: 2, ordinary: true, merged: true, headers: true, edited: true, allMode: true, retained: true });
+    expect(result.pages).toBeGreaterThan(1);
+    expect(result.widths).toEqual(["120pt", "120pt", "120pt"]);
+    expect(result.equivalent).toEqual(Array(13).fill(true));
+  }, 30000);
+
+  it("rechecks a keep-next probe and collapsed margins across a measurement boundary", async () => {
+    await install(await store(plan(Array.from({ length: 18 }, (_, i) =>
+      '<p data-node-id="p' + i + '" style="' + (i === 7 ? "break-after:avoid;margin-bottom:12pt" : "margin-top:16pt") + '">body ' + i + '</p>').join(""), 20)));
+    const results = await harness.page.evaluate(async () => {
+      const w = window as any, api = w.wordV3, id = "s0.c0";
+      const session = api.createWordKernelSession({ actorId: "keep", store: w.testStore, clientOptions: { inlineFallback: true } });
+      await session.open();
+      const create = (reuseUnchangedSuffix: boolean) => new api.OffscreenMeasurePool(document.getElementById("host"),
+        session, new api.WordLayoutIndex(session.getStyles().word), { reuseUnchangedSuffix, fonts: w.wordV3Fonts });
+      const pool = create(true);
+      try {
+        const old = await pool.request(id, "viewport");
+        const check = async () => {
+          pool.invalidate([id]);
+          const next = await pool.request(id, "viewport"), fresh = create(false);
+          try { return { equal: JSON.stringify(next) === JSON.stringify(await fresh.request(id)), next }; }
+          finally { fresh.dispose(); }
+        };
+        await session.insertText("p8", 0, "Z");
+        const probe = await check();
+        await session.setParagraphProperties("p7", { properties: { "margin-bottom": "4pt" } });
+        const margin = await check();
+        const at = (result: any, block: string) => result.fragments.find((f: any) => f.blockId === block);
+        return { probe: probe.equal, margin: margin.equal, rechecked: at(old, "p7") !== at(probe.next, "p7"),
+          collapsed: at(probe.next, "p8").data.attrs.style !== at(margin.next, "p8").data.attrs.style };
+      } finally { pool.dispose(); await session.dispose(); }
+    });
+    expect(results).toEqual({ probe: true, margin: true, rechecked: true, collapsed: true });
+  });
+
   it("preserves native merged-table row advances in the 12pt CJK paragraph grid",async()=>{
     const files=new Map(readDocumentZip(new Uint8Array(await readFile(new URL("../../../examples/docx/02-table-merges.docx",import.meta.url)))));
     files.set("word/styles.xml",enc.encode(dec.decode(files.get("word/styles.xml")).replaceAll("Noto Sans CJK SC","DengXian")));

@@ -46,14 +46,23 @@ function isTile(bytes: Uint8Array): boolean { return bytes.length >= 4 && bytes[
 interface WorkbookCompactionContext {
     readonly retiredAgentStyles?: ReadonlySet<string>;
     readonly shared: WorkbookV3SharedData;
+    readonly historicalSheets: ReadonlySet<string>;
     readonly strings: StringInternPool;
     readonly styles: StyleTable;
     readonly formulaIndex: Map<string, NonNullable<WorkbookV3SharedData["formulaIndex"]>[number]>;
     dirty: boolean;
 }
 function createWorkbookCompactionContext(shared: WorkbookV3SharedData): WorkbookCompactionContext {
+    // Range and axis preimages can read a different band from the log owner.
+    // Until there is a common checkpoint, keep the original base and its tail
+    // together on each source sheet, including cross-sheet formula seeds.
+    const historicalSheets = new Set(shared.rangeChunks?.map(id => id.slice(0, id.lastIndexOf(".t"))));
+    for (const edit of shared.axisEdits ?? []) if (edit.shift) {
+        historicalSheets.add(edit.sheetId);
+        for (const seed of edit.shift.seeds) historicalSheets.add(seed.sheetId);
+    }
     return {
-        shared,
+        shared, historicalSheets,
         ...(shared.retiredAgentStyles ? { retiredAgentStyles: new Set(shared.retiredAgentStyles) } : {}),
         strings: new StringInternPool(shared.strings),
         styles: new StyleTable(shared.styles),
@@ -86,7 +95,7 @@ function mergeTileWithContext(snapshotBytes: Uint8Array, decodedOps: readonly Op
         // Keep the predecessor in the tile and its reversible replacement in
         // the tail until the direct edit is reverted or superseded.
         const reversible = op.agentRunId && ctx.retiredAgentStyles?.has(op.opId.actor + ":" + op.opId.seq);
-        if (confirmation && (reversible || !confirmed(op, confirmation)) || op.branchId !== "main" || !writes) {
+        if (ctx.historicalSheets.has(sheet.sheetId) || confirmation && (reversible || !confirmed(op, confirmation)) || op.branchId !== "main" || !writes) {
             retained.push(op);
             if (!confirmation || confirmed(op, confirmation)) history.observe(op);
             continue;

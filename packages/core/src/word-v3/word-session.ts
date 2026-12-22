@@ -144,6 +144,7 @@ export interface WordParagraphProperties {
 // More owners remain addressable through revisionChunks without keeping
 // an entire document resident when every page contains tracked changes.
 const REVIEW_SOURCE_WINDOW = 32;
+type ChangeListener = (changedChunkIds: readonly string[]) => void;
 interface Loaded {
   readonly projection: ChunkProjectionSnapshot;
   readonly view: WordChunkView;
@@ -421,7 +422,7 @@ export class WordKernelSession {
   private readonly redoStack: History[] = [];
   private readonly unsubs: (() => void)[] = [];
   private readonly peers = new Map<string, ActorPresence>();
-  private readonly changeListeners = new Set<(changedChunkIds: readonly string[]) => void>();
+  private readonly changeListeners = new Map<ChangeListener, ChangeListener>();
   private readonly syncHistory = new WordSyncHistory();
   private readonly derivedChangedChunks = new Set<string>();
   private readonly noteTargetChunks = new Set<string>();
@@ -533,9 +534,10 @@ export class WordKernelSession {
   getChunk(chunkId: string): WordChunkView | undefined {
     return this.loaded.get(chunkId)?.view;
   }
-  /** Observe committed local/remote changes without polling cold or loaded chunks. */
-  subscribe(listener: (changedChunkIds: readonly string[]) => void): () => void {
-    this.ready(); this.changeListeners.add(listener);
+  /** A viewport may handle remote suggestions separately when the main
+   * projection and all derived inputs are unchanged. */
+  subscribe(listener: ChangeListener, remoteOverlay: ChangeListener = listener): () => void {
+    this.ready(); this.changeListeners.set(listener, remoteOverlay);
     return () => { this.changeListeners.delete(listener); };
   }
   private ready(): void {
@@ -976,18 +978,22 @@ export class WordKernelSession {
     const inspectDefinitions = result.operations.some(({ payload }) =>
       payload.kind === "suggestion-status" || (payload.kind === "map-set" || payload.kind === "map-delete") && payload.key.startsWith("record:"));
     await this.refresh(result.changedChunkIds, inspectTables, inspectDefinitions, changes, broadcast);
-    this.notifyChanges(result.changedChunkIds);
+    // A remote overlay cannot change the main text or any field derived
+    // from it. Main frames can also resolve previously deferred operations.
+    const overlayOnly = !broadcast && this.ownBranch() === "main" && result.operations.every(op => op.branchId !== "main");
+    this.notifyChanges(result.changedChunkIds, overlayOnly);
     if (broadcast && this.connected && result.operations.length)
       this.options.transport?.sendSyncFrame(encodeSyncFrame({ kind: "opBatch", operations: result.operations }));
   }
-  private notifyChanges(changedChunkIds: readonly string[]): void {
+  private notifyChanges(changedChunkIds: readonly string[], overlayOnly = false): void {
+    if (this.derivedChangedChunks.size) overlayOnly = false;
     for (const id of this.derivedChangedChunks) {
       const view = this.loaded.get(id)?.view;
       if (view) this.layoutVersions.invalidate(view);
     }
     if (changedChunkIds.length || this.derivedChangedChunks.size) {
       const ids = Object.freeze([...new Set([...changedChunkIds, ...this.derivedChangedChunks])]); this.derivedChangedChunks.clear();
-      for (const listener of this.changeListeners) listener(ids);
+      for (const [listener, remoteOverlay] of this.changeListeners) (overlayOnly ? remoteOverlay : listener)(ids);
     }
   }
   private async target(target: WordNodeTarget): Promise<{

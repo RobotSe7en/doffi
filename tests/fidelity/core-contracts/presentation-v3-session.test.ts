@@ -719,3 +719,117 @@ describe("Presentation v3 checkpoint storage and read leases", () => {
         await expect(receiver.dispose()).rejects.toThrow();
     });
 });
+
+describe("new slide history on late peers", () => {
+    it.each([false, true])("replays every root and no transient live page across reconnect (compacted %s)", async compacted => {
+        const source = plan(), left = await store(source), right = await store(source), relay = new InMemorySyncRelay();
+        const ta = relay.createTransport(), tb = relay.createTransport(), sent = vi.spyOn(ta, "sendSyncFrame");
+        const a = createPresentationKernelSession({ actorId: "writer", store: left, transport: ta, clientOptions: { inlineFallback: true } });
+        const b = createPresentationKernelSession({ actorId: "reader", store: right, transport: tb, clientOptions: { inlineFallback: true } });
+        const settle = async () => { await a.idle(); await b.idle(); };
+        const ids = (s: typeof a) => s.getSlides().map(slide => slide.chunkId);
+        await a.open(); await b.open(); await settle();
+        try {
+            await a.setNotes("slide.0", "speaker notes");
+            await a.insertTable("slide.0", 5, 5, { x: 1, y: 2, width: 240, height: 128 });
+            await a.formatText({ chunkId: "slide.0", nodeId: "box-0" }, 0, 2, { bold: true });
+            await settle();
+            b.disconnect();
+            const original = ids(a), added = await a.addSlide(), copy = await a.duplicateSlide("slide.0");
+            const before = a.getSlide(copy)!;
+            const roots = before.roots.map(n => n.nodeId).sort();
+            expect(roots).toHaveLength(2);
+            expect(before.projection.marks.length).toBeGreaterThan(0);
+            await a.setSlideOptions(copy, { name: "temporary" });
+            await a.reorderSlide(copy, "slide.0");
+            await a.deleteSlide(added);
+            const edited = ids(a);
+            for (let i = 0; i < 5; i++) expect(await a.undo()).toBe(true);
+            expect(ids(a)).toEqual(original);
+            const hidden = a.getSlide(copy)!.projection;
+            expect(hidden.nodes.every(n => n.deleted)).toBe(true);
+            expect(hidden.properties).toEqual(before.projection.properties);
+            expect(hidden.text).toBe(before.projection.text);
+            expect(hidden.marks).toEqual(before.projection.marks);
+            if (compacted) {
+                await a.flush();
+                await a.compact(decodeChunkManifest(await left.readManifest()).allocationHighWater!.actors);
+                await a.flush();
+            }
+            sent.mockClear();
+            const visible: string[][] = [];
+            const write = right.writeStyles.bind(right);
+            const watch = vi.spyOn(right, "writeStyles").mockImplementation(async (...args) => {
+                visible.push(ids(b));
+                await write(...args);
+            });
+            await b.connect(); await settle();
+            watch.mockRestore();
+            expect(visible.length).toBeGreaterThan(0);
+            for (const pages of visible) expect(pages).toEqual(original);
+            expect(ids(b)).toEqual(original);
+            const replay = sent.mock.calls.map(([bytes]) => decodeSyncFrame(bytes));
+            if (compacted) {
+                expect(replay.some(f => f.kind === "chunkSnapshot" && f.snapshot.chunkId === copy)).toBe(true);
+            } else {
+                const batches = replay.flatMap(f => f.kind === "opBatch" && f.operations[0]?.chunkId === copy ? [f.operations] : []);
+                expect(batches.length).toBeGreaterThan(1);
+                const writes = batches.flat().filter(op => op.payload.kind === "map-set" && op.payload.key === "slide");
+                expect(writes).toHaveLength(3);
+                expect(writes[0]!.clock).toBe(Math.max(...writes.map(op => op.clock)));
+                expect(batches[0]!.filter(op => op.payload.kind === "map-set" && op.payload.key === "slide")).toEqual([writes[0]]);
+                const deletes = batches.flat().flatMap(op => op.payload.kind === "tree-delete" ? [op.payload.nodeId] : []);
+                expect(deletes.sort()).toEqual(roots);
+                expect(batches[0]!.some(({ payload: p }) => p.kind === "tree-delete" && p.nodeId === before.descriptor.rootNodeId && p.deleted)).toBe(true);
+            }
+            for (const [bytes] of [...sent.mock.calls]) ta.sendSyncFrame(bytes);
+            await settle();
+            expect((await b.loadSlide(copy)).projection).toEqual(hidden);
+            sent.mockClear();
+            b.disconnect(); await b.connect(); await settle();
+            expect(sent.mock.calls.map(([bytes]) => decodeSyncFrame(bytes).kind)).not.toContain("opBatch");
+            for (let i = 0; i < 5; i++) {
+                expect(await a.redo()).toBe(true);
+                await settle();
+                expect(ids(b)).toEqual(ids(a));
+            }
+            expect(ids(b)).toEqual(edited);
+            expect(b.getSlide(copy)!.roots.map(n => n.nodeId).sort()).toEqual(roots);
+            expect(b.getSlide(copy)!.projection.text).toContain("speaker notes");
+            expect(b.getSlide(copy)!.projection.marks).toEqual(before.projection.marks);
+        } finally { await a.dispose(); await b.dispose(); }
+    });
+
+    it("undoes an accepted new page together with independent edits and a definition", async () => {
+        const source = plan(), data = await store(source), relay = new InMemorySyncRelay();
+        const agent = createPresentationKernelSession({ actorId: "agent", actorKind: "agent", agentRunId: "pages", allowDefinitionEdits: true,
+            store: data, clientOptions: { inlineFallback: true } });
+        await agent.open();
+        const id = await agent.addSlide({ name: "suggestion" });
+        await agent.insertText({ chunkId: "slide.0", nodeId: "box-0" }, 0, "prefix");
+        const size = { unit: "pt", width: 820, height: 580 } as const;
+        await agent.editDefinition(id, { kind: "size", size });
+        await agent.flush(); await agent.dispose();
+        const a = createPresentationKernelSession({ actorId: "reviewer", store: data, transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        const b = createPresentationKernelSession({ actorId: "reader", store: await store(source), transport: relay.createTransport(), clientOptions: { inlineFallback: true } });
+        await a.open();
+        try {
+            const original = a.getStyles().presentation.metadata.presentation.size;
+            await a.acceptBranch("sug:pages");
+            expect(a.getSlides()).toHaveLength(4);
+            expect(a.getStyles().presentation.metadata.presentation.size).toEqual(size);
+            await a.undo();
+            expect(a.getSlides()).toHaveLength(3);
+            expect(a.getStyles().presentation.metadata.presentation.size).toEqual(original);
+            expect(a.getSlide("slide.0")!.nodes.get("box-0")!.text).toBe("中文A𠀀-0");
+            await b.open(); await a.idle(); await b.idle();
+            expect(b.getSlides()).toHaveLength(3);
+            const page = await b.loadSlide(id);
+            expect(page.projection.properties[page.descriptor.rootNodeId]?.["attr:data-office-kind"]).toBe("slide");
+            await a.redo(); await b.idle();
+            expect(b.getSlides()).toHaveLength(4);
+            expect(b.getStyles().presentation.metadata.presentation.size).toEqual(size);
+            expect(b.getSlide("slide.0")!.nodes.get("box-0")!.text).toBe("prefix中文A𠀀-0");
+        } finally { await a.dispose(); await b.dispose(); }
+    });
+});

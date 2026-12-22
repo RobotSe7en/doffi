@@ -96,7 +96,7 @@ export function overlayWordParity(base: WordStyles, current: WordStyles, records
     relationships: original.nativeContent.relationships.filter(relation => !themeChanged || !relation.root || !relation.type.endsWith("/theme")) };
   const prior = current.word.metadata.word;
   if (prior) {
-    for (const key of [...wordDocumentOptionKeys, "stories", "nativeContent"] as const)
+    for (const key of [...wordDocumentOptionKeys, "stories", "notes", "nativeContent"] as const)
       if (word[key] !== undefined && equalDefinition(prior[key], word[key]))
         (word as unknown as Record<string,unknown>)[key] = prior[key];
   }

@@ -675,12 +675,12 @@ export class VirtualizedWordCanvas {
     for (const id of changedChunks) { const view = this.session.getChunk(id); if (view) this.adoptedSources.set(id, view); }
     this.extent(); if (delta) this.element.scrollTop = (top + delta) * this.scale;
   }
-  async invalidateChunks(chunkIds: readonly string[]): Promise<readonly string[]> {
-    this.paintVersion++;
+  async invalidateChunks(chunkIds: readonly string[], overlayOnly = false): Promise<readonly string[]> {
     const styles = this.session.getStyles();
     const metadata = styles.word.metadata, previousMetadata = this.metadataLayout;
+    const unchanged = metadata === previousMetadata && this.appliedThemeCss === styles.themeCss;
+    this.metadataLayout = metadata;
     if (metadata.sections !== previousMetadata.sections || metadata.pageSetup !== previousMetadata.pageSetup) {
-      this.metadataLayout = metadata;
       // A change to the physical dimensions of the entire document replaces
       // the page coordinate system. Coalesce any follow-up resize while that
       // pool measures its first viewport. Header-only changes and edits to
@@ -697,7 +697,7 @@ export class VirtualizedWordCanvas {
     const previous = this.styleWord as Record<string, unknown> | undefined, word = styles.word.metadata.word;
     // Stories are projected by storySnapshot and references live on their
     // section. They do not change the metrics of unrelated body paragraphs.
-    const local = (key: string): boolean => key === "tabs" || key === "notes" || key === "footnoteOptions" || key === "endnoteOptions" || key === "stories" || key === "evenAndOddHeaders";
+    const local = (key: string): boolean => key === "trackChanges" || key === "tabs" || key === "notes" || key === "footnoteOptions" || key === "endnoteOptions" || key === "stories" || key === "evenAndOddHeaders";
     const globalMetadataChanged = previous !== word && (!previous || !word ||
       Object.keys(previous).some(key => !local(key) && !(key in word)) ||
       Object.entries(word).some(([key, value]) => !local(key) && value !== previous[key]));
@@ -714,6 +714,14 @@ export class VirtualizedWordCanvas {
     const adopted = chunkIds.filter(id => this.adoptedSources.has(id) && this.adoptedSources.get(id) === this.session.getChunk(id) && this.measurePool.get(id)?.metrics.estimated === false);
     for (const id of chunkIds) this.adoptedSources.delete(id);
     const affected = [...adopted, ...this.measurePool.invalidate(chunkIds.filter(id => !adopted.includes(id)))];
+    // Invalidate every dependency even when the changed suggestion has
+    // no mounted anchor. A later jump must read the new projection.
+    if (overlayOnly && unchanged && !adopted.length && chunkIds.every(id => this.layout.hasChunk(id))) {
+      const retained = this.retainedChunks();
+      for (const mounted of this.mounted.values()) for (const slice of mounted.slices) retained.add(slice.chunkId);
+      if (affected.every(id => !active.has(id) && !retained.has(id))) return [];
+    }
+    this.paintVersion++;
     for (const id of affected) this.invalidatingChunks.set(id, (this.invalidatingChunks.get(id) ?? 0) + 1);
     // Estimated page bands may have queued a neighboring chunk before this
     // edit. Finish the dirty source first; the final viewport sync can request

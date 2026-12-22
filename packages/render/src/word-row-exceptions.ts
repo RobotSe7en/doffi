@@ -50,6 +50,9 @@ export function composeWordRowExceptions(
     ownViewStyle(table, "table-layout", "width");
     table.style.tableLayout = "fixed";
     table.style.width = bounds.width + "px";
+    // Read the fixed grid once. Replacing a cell while reading its siblings
+    // forces a full table layout and can move a merged cell's reference edge.
+    const boxes: { cell: HTMLTableCellElement; box: HTMLDivElement }[] = [];
     rows.forEach((row, index) => {
       const { left, width } = rowBounds[index]!;
       let column = 0;
@@ -82,15 +85,18 @@ export function composeWordRowExceptions(
           ]),
         ])
           box.style.setProperty(key, computed.getPropertyValue(key));
-        ownViewStyle(cell, "padding", "border", "background-color", "pointer-events");
-        cell.style.pointerEvents = "none";
-        cell.style.padding = "0";
-        cell.style.border = "0";
-        cell.style.backgroundColor = "transparent";
-        box.append(...cell.childNodes);
-        cell.append(box);
+        boxes.push({ cell, box });
       }
     });
+    for (const { cell, box } of boxes) {
+      ownViewStyle(cell, "padding", "border", "background-color", "pointer-events");
+      cell.style.pointerEvents = "none";
+      cell.style.padding = "0";
+      cell.style.border = "0";
+      cell.style.backgroundColor = "transparent";
+      box.append(...cell.childNodes);
+      cell.append(box);
+    }
   }
 }
 

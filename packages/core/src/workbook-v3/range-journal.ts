@@ -1,3 +1,5 @@
+import { sourceAxis, type AxisStep } from "./axis-shift.js";
+import { workbookV3ShiftIndex, type CatalogVersion } from "./structure.js";
 import type { OpEnvelope } from "../kernel/types.js";
 import { copyFormula, rewriteFormula } from "../workbook/formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -5,15 +7,15 @@ import { covers, decodePlan, indexOf, matcher, widthOf } from "./range-plan.js";
 import type { DecodedPlan } from "./range-plan.js";
 import { readTileCell, tileOffset, writeTileCell } from "./tile.js";
 import { winsCell } from "./tile-replay.js";
-import type { ColumnarTile, WorkbookV3Range } from "./types.js";
+import type { ColumnarTile, WorkbookV3Range, WorkbookV3SharedData } from "./types.js";
 import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
     op: OpEnvelope;
     readonly replace?: ReturnType<typeof matcher>["replace"];
 }
-const compare = (a: OpEnvelope, b: OpEnvelope) => a.clock - b.clock ||
-    (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq);
+const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
+    (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
 export const isRange = (op: OpEnvelope): boolean => op.payload.kind === "map-set" && op.payload.key === "range";
 const key = (actor: string, seq: number) => actor + ":" + seq;
 const sameRange = (a: WorkbookV3Range, b: WorkbookV3Range) => a.sheetId === b.sheetId && a.from.column === b.from.column &&
@@ -65,7 +67,7 @@ function* affected(entry: Entry): Generator<string> {
     }
 }
 
-type SourceReader = (id: string, before: OpEnvelope) => Promise<ColumnarTile>;
+type SourceReader = (id: string, before: CatalogVersion) => Promise<ColumnarTile>;
 interface PackedColumn {
     readonly type: number;
     readonly style: number;
@@ -77,6 +79,7 @@ interface PackedColumn {
     readonly styles?: Uint32Array;
 }
 interface RowBlock {
+    readonly clears?: Uint8Array;
     readonly columns: PackedColumn[];
     readonly formulas?: ColumnarTile;
     readonly bytes: number;
@@ -120,6 +123,13 @@ function packRows(tile: ColumnarTile, columnCount: number): RowBlock {
         bytes: bytes + (formulas ? 180224 + (tile.cachedValues?.size ?? 0) * 64 : 0) };
 }
 
+function newerPhysical(tile: ColumnarTile, at: number, op: CatalogVersion): boolean {
+    const stamp = tile.clocks.get(at);
+    if (!stamp) return false;
+    const prior = stamp.source === undefined ? stamp : stamp.source &&
+        { clock: stamp.source[0], actor: stamp.source[1], seq: stamp.source[2] };
+    return !!prior && !winsCell(op, prior);
+}
 const cacheBudget = 112 * 1024 * 1024;
 
 /** A sort already reads its key-bearing tiles in source order. Save their
@@ -149,11 +159,48 @@ export class WorkbookRangeJournal {
     get generation(): number { return this.version; }
     constructor(private readonly source: SourceReader) {}
     get chunks(): readonly string[] { return [...new Set([...this.entries.values()].map(entry => entry.op.chunkId))]; }
-    has(id: string): boolean { return this.index.has(id); }
-    *tileIds(): Iterable<string> {
-        for (const [id, entries] of this.index) if (entries.some(entry => this.active(entry))) yield id;
+    private axes = new Map<string, AxisStep[]>();
+    private formulas = new Map<string, Map<number, string>>();
+    private removed = new WeakMap<ColumnarTile, Uint8Array>();
+    private compose = true;
+    private readonly bases = new Set<string>();
+    shiftTiles(): Iterable<string> { return this.axes.keys(); }
+    has(id: string): boolean { return this.index.has(id) || this.axes.has(id) || this.bases.has(id); }
+    hasShift(id: string): boolean { return this.axes.has(id); }
+    /** Axis layers are a projection of the winning directory, never independent
+     * entries in the range log. Replacing it also removes every losing layer. */
+    bind(shared: WorkbookV3SharedData, compose: boolean): void {
+        this.compose = compose;
+        for (const id of this.axes.keys()) this.bases.add(id);
+        this.axes = new Map();
+        this.formulas = new Map();
+        this.version++;
+        this.cache.clear();
+        this.bytes = 0;
+        for (const [ordinal, step] of (shared.axisEdits ?? []).entries()) if (step.shift) {
+            const layer = { ...step, shift: { ...step.shift, ordinal } };
+            const ids = new Set(shared.sheets.find(s => s.sheetId === step.sheetId)?.tileIds);
+            for (const at of step.shift.seeds) ids.add(workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5));
+            for (const id of ids) {
+                let list = this.axes.get(id);
+                if (!list) this.axes.set(id, list = []);
+                list.push(layer);
+            }
+        }
+        if (!this.axes.size) return;
+        for (const at of shared.formulaIndex ?? []) {
+            const id = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5);
+            if (!this.axes.has(id)) continue;
+            let formulas = this.formulas.get(id);
+            if (!formulas) this.formulas.set(id, formulas = new Map());
+            formulas.set(tileOffset(at.row, at.column), at.expression);
+        }
     }
-    private active(item: Entry, before?: OpEnvelope): boolean {
+    *tileIds(): Iterable<string> {
+        yield* this.axes.keys();
+        for (const [id, entries] of this.index) if (!this.axes.has(id) && entries.some(entry => this.active(entry))) yield id;
+    }
+    private active(item: Entry, before?: CatalogVersion): boolean {
         if (before && compare(item.op, before) >= 0) return false;
         const decisions = this.toggles.get(key(item.op.opId.actor, item.op.opId.seq));
         if (decisions) for (let i = decisions.length - 1; i >= 0; i--) {
@@ -162,10 +209,10 @@ export class WorkbookRangeJournal {
         }
         return true;
     }
-    prepare(store: ColumnarWorkbookStore, op: OpEnvelope): Entry {
+    prepare(store: ColumnarWorkbookStore, op: OpEnvelope, persisted = false): Entry {
         if (!isRange(op) || op.payload.kind !== "map-set" || op.branchId !== "main" || op.actorKind === "agent")
             throw new Error("Invalid workbook range operation.");
-        const plan = decodePlan(store, op.payload.value), { data } = plan, { range } = data;
+        const plan = decodePlan(store, op.payload.value, persisted), { data } = plan, { range } = data;
         if (op.chunkId !== workbookTileId(range.sheetId, range.from.row >>> 8, range.from.column >>> 5) ||
             op.payload.nodeId !== range.sheetId || data.kind === "toggle" && data.target >= op.opId.seq)
             throw new Error("Invalid workbook range owner.");
@@ -173,8 +220,25 @@ export class WorkbookRangeJournal {
         if (original && (original.data.kind === "toggle" || !sameRange(range, original.data.range))) throw new Error("Invalid range compensation.");
         return { ...plan, op, ...(data.kind === "replace" ? { replace: matcher(data.query).replace } : {}) };
     }
+    /** The journal records destination -> source. Undo traverses that
+     * mapping directly, while sort and redo need its inverse. */
+    sortDestinations({ data, op, order }: Entry): Uint32Array | undefined {
+        if (data.kind === "toggle") {
+            order = this.entries.get(key(op.opId.actor, data.target))?.order;
+            if (!data.active) return order;
+        }
+        if (!order) return;
+        const first = data.range.from.row, destinations = new Uint32Array(order.length);
+        for (let i = 0; i < order.length; i++) destinations[order[i]! - first] = first + i;
+        return destinations;
+    }
     stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
         const journal = new WorkbookRangeJournal(this.source);
+        for (const id of this.bases) journal.bases.add(id);
+        journal.removed = this.removed;
+        journal.axes = this.axes;
+        journal.formulas = this.formulas;
+        journal.compose = this.compose;
         for (const [id, entry] of this.entries) journal.entries.set(id, entry);
         for (const [id, layers] of this.index) journal.index.set(id, layers.slice());
         for (const [id, decisions] of this.toggles) journal.toggles.set(id, decisions.slice());
@@ -232,36 +296,59 @@ export class WorkbookRangeJournal {
         return ids;
     }
     *changed(id: string, tile: ColumnarTile): Iterable<number> {
-        const entries = this.index.get(id);
-        if (!entries) return;
-        const active = entries.filter(item => this.active(item));
+        const removed = this.axes.has(id) && this.removed.get(tile);
+        const active = this.index.get(id)?.filter(item => this.active(item));
+        if (!removed && !active?.length) return;
         for (let at = 0; at < tile.types.length; at++) {
+            if (removed && (removed[at] || tile.types[at] || tile.styleIds[at])) { yield at; continue; }
             const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + (at >>> 8);
-            if (active.some(item => within(item, row, column))) yield at;
+            if (active?.some(item => within(item, row, column))) yield at;
         }
     }
-    winner(id: string, row: number, column: number): OpEnvelope | undefined {
+    winner(id: string, row: number, column: number): CatalogVersion | undefined {
+        const steps = this.axes.get(id);
+        let axis: CatalogVersion | undefined;
+        if (steps) for (let i = steps.length - 1; i >= 0; i--) {
+            const step = steps[i]!;
+            if (id.startsWith(step.sheetId + ".t") && (step.axis === "row" ? row : column) >= step.index ||
+                step.shift.seeds.some(at => at.row === row && at.column === column && id.startsWith(at.sheetId + ".t")) ||
+                this.formulas.get(id)?.has(tileOffset(row, column))) {
+                axis = step.shift;
+                break;
+            }
+        }
         const list = this.index.get(id);
         if (list) for (let i = list.length - 1; i >= 0; i--) {
             const entry = list[i]!;
-            if (this.active(entry) && within(entry, row, column)) return entry.op;
+            if (this.active(entry) && within(entry, row, column)) return axis && compare(axis, entry.op) > 0 ? axis : entry.op;
         }
-        return undefined;
+        return axis;
     }
-    private async rows(store: ColumnarWorkbookStore, item: Entry, id: string): Promise<RowBlock> {
-        const cacheKey = key(item.op.opId.actor, item.op.opId.seq) + "/" + id, cached = this.cache.get(cacheKey);
+    private async rows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number): Promise<RowBlock> {
+        const cacheKey = key(op.opId.actor, op.opId.seq) + (op.ordinal === undefined ? "" : "." + op.ordinal) + "/" + id, cached = this.cache.get(cacheKey);
         if (cached) { this.cache.delete(cacheKey); this.cache.set(cacheKey, cached); return cached; }
         const pending = this.loading.get(cacheKey);
         if (pending) return pending;
-        const work = this.loadRows(store, item, id, cacheKey);
+        const work = this.loadRows(store, op, id, columns, cacheKey);
         this.loading.set(cacheKey, work);
         try { return await work; }
         finally { this.loading.delete(cacheKey); }
     }
-    private async loadRows(store: ColumnarWorkbookStore, item: Entry, id: string, cacheKey: string): Promise<RowBlock> {
-        const version = this.version, source = await this.source(id, item.op);
-        await this.project(store, id, source, item.op);
-        const block = packRows(source, item.data.range.to.column + 1);
+    private async loadRows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number, cacheKey: string): Promise<RowBlock> {
+        const version = this.version, source = await this.source(id, op);
+        await this.project(store, id, source, op);
+        let block = packRows(source, columns);
+        // A blank from an explicit clear must still delete the moved XML cell.
+        // Pass its offset through subsequent axis mappings, including cold bands.
+        if (this.axes.has(id)) {
+            let clears = this.removed.get(source);
+            const mark = (at: number) => {
+                if (!source.types[at] && !source.styleIds[at]) (clears ??= new Uint8Array(source.types.length))[at] = 1;
+            };
+            for (const at of source.clocks.keys()) mark(at);
+            if (this.index.has(id)) for (const at of this.changed(id, source)) mark(at);
+            if (clears) block = { ...block, clears, bytes: block.bytes + clears.byteLength };
+        }
         if (this.version === version && !this.cache.has(cacheKey)) {
             this.cache.set(cacheKey, block);
             this.bytes += block.bytes;
@@ -273,15 +360,84 @@ export class WorkbookRangeJournal {
         }
         return block;
     }
+    private async projectAxis(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, all: AxisStep[], before?: CatalogVersion) {
+        let end = all.length;
+        while (end && before && compare(all[end - 1]!.shift, before) >= 0) end--;
+        if (!end) return;
+        const last = all[end - 1]!, local = id.startsWith(last.sheetId + ".t");
+        let start = end - 1;
+        // Consecutive clocks from a single writer prove there is no cell,
+        // range or other directory transaction between these pure steps.
+        while (this.compose && local && start && !last.shift.seeds.length) {
+            const prior = all[start - 1]!, next = all[start]!;
+            if (prior.sheetId !== last.sheetId || prior.shift.seeds.length ||
+                prior.shift.opId.actor !== next.shift.opId.actor || prior.shift.clock + 1 !== next.shift.clock) break;
+            start--;
+        }
+        const steps = local ? all.slice(start, end) : [], first = all[start]!.shift;
+        const rows = sourceAxis(steps, "row", tile.tileRow * 256, 256);
+        const cols = sourceAxis(steps, "column", tile.tileCol * 32, 32);
+        const owner = id.slice(0, id.lastIndexOf(".t"));
+        const bands = (positions: Int32Array, bits: number) => new Set(positions.filter(at => at >= 0).map(at => at >>> bits));
+        const rowBands = bands(rows.positions, 8), blocks = new Map<number, RowBlock>();
+        for (const c of bands(cols.positions, 5)) for (const r of rowBands)
+            blocks.set(r * 512 + c, await this.rows(store, first, workbookTileId(owner, r, c), (c + 1) * 32));
+        const removed = new Uint8Array(tile.types.length);
+        this.removed.set(tile, removed);
+        const formulas = !before && !this.index.has(id) ? this.formulas.get(id) : undefined;
+        for (let c = 0; c < 32; c++) for (let r = 0; r < 256; r++) {
+            const at = c * 256 + r;
+            if (tile.types[at] || tile.styleIds[at]) removed[at] = 1;
+            if (newerPhysical(tile, at, last.shift)) continue;
+            const row = rows.positions[r]!, column = cols.positions[c]!;
+            const block = row < 0 || column < 0 ? undefined : blocks.get((row >>> 8) * 512 + (column >>> 5));
+            if (block?.clears?.[tileOffset(row, column)]) removed[at] = 1;
+            const packed = block?.columns[column & 31], offset = row & 255;
+            const type = !packed || rows.formats[r] || cols.formats[c] ? CellValueType.Blank : packed.types?.[offset] ?? packed.type;
+            if (type === CellValueType.Formula) {
+                const cell = readTileCell(block!.formulas!, tileOffset(row, column), store.strings);
+                let formula = formulas?.get(at);
+                if (!formula) {
+                    formula = cell.formula!;
+                    let from = { row, column };
+                    for (const edit of steps) {
+                        const name = edit.shift.name;
+                        const to = { ...from, [edit.axis]: workbookV3ShiftIndex(from[edit.axis], edit)! };
+                        formula = rewriteFormula(formula, { sheet: name, ...from }, { sheet: name, ...to },
+                            { kind: "axis", sheet: name, axis: edit.axis, action: edit.action, index: edit.index, count: edit.count });
+                        from = to;
+                    }
+                }
+                writeTileCell(tile, at, { ...cell, formula }, store.strings);
+            } else {
+                tile.types[at] = type;
+                tile.numbers[at] = packed?.numbers?.[offset] ?? (type === CellValueType.Number ? packed!.first + offset * packed!.step : 0);
+                tile.stringIds[at] = packed?.strings?.[offset] ?? 0;
+                tile.styleIds[at] = packed?.styles?.[offset] ?? packed?.style ?? 0;
+                if (tile.formulaAstIds) tile.formulaAstIds[at] = 0;
+                tile.cachedValues?.delete(at);
+                tile.cachedErrors?.delete(at);
+            }
+        }
+        for (const seed of last.shift.seeds) {
+            if (workbookTileId(seed.sheetId, seed.row >>> 8, seed.column >>> 5) !== id) continue;
+            const at = tileOffset(seed.row, seed.column);
+            if (!newerPhysical(tile, at, last.shift))
+                writeTileCell(tile, at, { styleId: tile.styleIds[at]!, ...seed.cell }, store.strings);
+        }
+        return last.shift;
+    }
     /** Project into an unpublished snapshot. No mutation of the source log,
      * per-cell clocks, or expansion of a whole-sheet edit into objects. */
-    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: OpEnvelope,
+    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: CatalogVersion,
         visible?: { readonly row: number; readonly rows: number }): Promise<void> {
+        const steps = this.axes.get(id);
+        const axis = steps && await this.projectAxis(store, id, tile, steps, before);
         const entries = this.index.get(id);
         if (!entries) return;
         for (const item of entries) {
-            if (!this.active(item, before)) continue;
-            const { data, op, order } = item, { range } = data, sheet = store.sheet(range.sheetId);
+            if (axis && compare(item.op, axis) < 0 || !this.active(item, before)) continue;
+            const { data, op, order } = item, { range } = data, sheet = data.context ?? store.sheet(range.sheetId);
             const row0 = Math.max(range.from.row, tile.tileRow * 256, visible?.row ?? 0);
             const row1 = Math.min(range.to.row, tile.tileRow * 256 + 255, visible ? visible.row + visible.rows - 1 : Infinity);
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
@@ -294,12 +450,12 @@ export class WorkbookRangeJournal {
                 }
                 const list = [...sources];
                 for (let i = 0; i < list.length; i += 8)
-                    await Promise.all(list.slice(i, i + 8).map(async r => blocks.set(r, await this.rows(store, item, workbookTileId(sheet.sheetId, r, tile.tileCol)))));
+                    await Promise.all(list.slice(i, i + 8).map(async r => blocks.set(r, await this.rows(store, op, workbookTileId(sheet.sheetId, r, tile.tileCol), range.to.column + 1))));
             }
             for (let row = row0; row <= row1; row++) for (let column = column0; column <= column1; column++) {
                 if (!within(item, row, column)) continue;
-                const at = tileOffset(row, column), prior = tile.clocks.get(at);
-                if (prior && !winsCell(op, prior)) continue;
+                const at = tileOffset(row, column);
+                if (newerPhysical(tile, at, op)) continue;
                 if (order) {
                     const from = order[row - range.from.row]!, src = tileOffset(from, column), block = blocks.get(from >>> 8)!;
                     const packed = block.columns[src >>> 8]!, offset = src & 255, type = packed.types?.[offset] ?? packed.type;

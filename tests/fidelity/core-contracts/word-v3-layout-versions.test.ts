@@ -14,6 +14,7 @@ it("retains all touched positions across unpainted transactions, deletion and un
     const versions = () => session.layoutBlockVersions(session.getChunk("s0.c0")!);
     const start = versions();
     expect(start).toHaveLength(10);
+    expect(new Set(start).size).toBe(10);
     expect(Object.isFrozen(start)).toBe(true);
     await session.insertText("p7", 0, "远");
     await session.insertText("p0", 0, "近");
@@ -30,16 +31,39 @@ it("retains all touched positions across unpainted transactions, deletion and un
   }
 });
 
-it("retires the entire source on unknown formatting, structure changes or rehydration", async () => {
+it("aligns unchanged ends across marks, split, merge and history, retiring global changes and rehydration", async () => {
   const { session } = await dailyWord(paragraphs, 10);
   try {
     const versions = (id = "s0.c0") => session.layoutBlockVersions(session.getChunk(id)!);
     const start = versions();
-    await session.formatText("p0", 0, 2, { bold: true });
+    await session.formatText("p3", 0, 2, { bold: true });
     const formatted = versions();
-    expect(changed(start, formatted)).toHaveLength(start.length);
-    await session.splitParagraph("p0", 3);
-    expect(changed(formatted, versions())).toHaveLength(formatted.length);
+    expect(changed(start, formatted)).toEqual([3]);
+    await session.splitParagraph("p3", 3);
+    const checkEnds = (count: number) => {
+      const value = versions();
+      expect(value).toHaveLength(count);
+      expect(value.slice(0, 3)).toEqual(start.slice(0, 3));
+      expect(value[3]).not.toBe(formatted[3]);
+      expect(value.slice(-6)).toEqual(start.slice(4));
+      expect(new Set(value).size).toBe(count);
+    };
+    checkEnds(11);
+    await session.undo();
+    checkEnds(10);
+    await session.redo();
+    checkEnds(11);
+    await session.undo();
+    const merged = versions();
+    await session.addAnnotation(await session.createTextAnchor("p3", 0, 2), "comment");
+    expect(versions()).toEqual(merged);
+    await session.setWordOptions({ theme: { minorLatin: "Georgia" } });
+    const global = versions();
+    expect(changed(merged, global)).toHaveLength(merged.length);
+    await session.setWordOptions({ trackChanges: true });
+    const tracked = versions();
+    await session.insertText("p5", 0, "x");
+    expect(changed(tracked, versions())).toEqual([5]);
     const sibling = "s0.c1";
     await session.ensureChunksLoaded([sibling]);
     const resident = versions(sibling);

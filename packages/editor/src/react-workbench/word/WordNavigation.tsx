@@ -49,10 +49,12 @@ function previewSource(r: WordWorkbenchRuntime, index: number, dirty: ReadonlyMa
   return {
     view, layout, pool, index, themeCss, theme: metadata.word?.theme,
     setup: metadata.sections[page.sectionIndex]?.pageSetup ?? metadata.pageSetup,
-    slices: page.chunkSlices.map(slice => ({
-      ...slice, local: index - layout.firstPageForChunk(slice.chunkId),
-      dirty: dirty.get(slice.chunkId), measured: layout.getChunk(slice.chunkId),
-    })),
+    slices: page.chunkSlices.map(slice => {
+      const id = slice.chunkId, local = index - layout.firstPageForChunk(id), result = pool.get(id);
+      const fragments = result && !result.metrics.estimated && result.metrics.startInsetPx === layout.chunkStartInset(id) &&
+        result.metrics.precedingMarginPx === layout.precedingMargin(id) ? result.fragments.filter(f => f.page === local) : undefined;
+      return { ...slice, local, dirty: dirty.get(id), measured: layout.getChunk(id), fragments };
+    }),
   };
 }
 type Source = ReturnType<typeof previewSource>;
@@ -63,7 +65,10 @@ function sameSource(a: Source, b: Source): boolean {
       const next = b.slices[i]!;
       return part.chunkId === next.chunkId && part.local === next.local &&
         part.offsetPx === next.offsetPx && part.topPx === next.topPx && part.heightPx === next.heightPx &&
-        part.dirty === next.dirty && part.measured === next.measured;
+        // A new chunk measurement may have reused this entire local page.
+        (part.dirty === next.dirty && part.measured === next.measured ||
+          !!part.fragments && part.fragments.length === next.fragments?.length &&
+          part.fragments.every((fragment, j) => fragment === next.fragments![j]));
     });
 }
 

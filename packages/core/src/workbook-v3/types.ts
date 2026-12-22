@@ -31,11 +31,14 @@ export interface ColumnarTile {
     cachedValues?: Map<number, WorkbookCellValue>;
     cachedErrors?: Set<number>;
     readonly clocks: Map<number, {
+        readonly source?: WorkbookCellSource;
         readonly actor: string;
         readonly seq: number;
         readonly clock: number;
     }>;
 }
+/** An undo has its own LWW receipt, but restores the earlier physical layer. */
+export type WorkbookCellSource = readonly [clock: number, actor: string, seq: number] | null;
 export interface WorkbookV3Sheet {
     readonly rulesChanged?: boolean;
     readonly ruleVersions?: Readonly<Record<string,string>>;

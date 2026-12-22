@@ -49,15 +49,21 @@ export function validateSlidePayload(p: KernelOpPayload, rootNodeId?: string): v
         fail("Invalid remote charts.");
 }
 
+export function projectedSlideIdentity(projection: ChunkProjectionSnapshot, prior?: SlideChunkDescriptor) {
+    const { chunkId } = projection;
+    const root = projection.nodes.find(n => n.parentId === null && projection.properties[n.nodeId]?.["attr:data-office-kind"] === "slide");
+    const descriptor = root && projection.properties[root.nodeId]?.slide as unknown as SlideChunkDescriptor | undefined;
+    if (!root || !descriptor || descriptor.chunkId !== chunkId || descriptor.rootNodeId !== root.nodeId ||
+        prior && (prior.rootNodeId !== root.nodeId || prior.slideId !== descriptor.slideId)) fail("Invalid remote slide identity or root.");
+    return { root, descriptor };
+}
+
 /** Reconstruct only the catalog's LWW stamps. Other registers remain in the
  * snapshot and are never expanded into a second operation log. */
 export function inspectSlideSnapshot(snapshot: KernelChunkSnapshot, projection: ChunkProjectionSnapshot, styles: PresentationStyles) {
     const { chunkId, stateCheckpoint: base } = snapshot, shared = styles.presentation;
     const prior = shared.slides.find(s => s.chunkId === chunkId);
-    const root = projection.nodes.find(n => n.parentId === null && projection.properties[n.nodeId]?.["attr:data-office-kind"] === "slide");
-    const descriptor = root && projection.properties[root.nodeId]?.slide as unknown as SlideChunkDescriptor | undefined;
-    if (!root || !descriptor || descriptor.chunkId !== chunkId || descriptor.rootNodeId !== root.nodeId ||
-        prior && (prior.rootNodeId !== root.nodeId || prior.slideId !== descriptor.slideId)) fail("Invalid remote slide identity or root.");
+    const { root, descriptor } = projectedSlideIdentity(projection, prior);
     const catalog: OpEnvelope[] = [];
     if (base) {
         const record = (i: number, seq: number, clock: number, payload: KernelOpPayload) => {

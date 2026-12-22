@@ -46,17 +46,36 @@ export interface WordMeasurePoolOptions {
 }
 interface Job { controller: AbortController; id: string; priority: WordMeasurePriority; sequence: number; cancelled: boolean; resolve(result: WordMeasuredChunk): void; reject(error: unknown): void; promise: Promise<WordMeasuredChunk> }
 interface ReuseContext {
-  readonly metadata: unknown;
+  readonly metadata: WordStyles["word"]["metadata"];
   readonly themeCss: string;
   readonly descriptor: WordChunkDescriptor;
   readonly versions: readonly symbol[];
 }
-interface MeasuredSource extends ReuseContext { readonly result: WordMeasuredChunk; readonly advances: ReadonlyMap<number, number>; readonly fonts: readonly { from: number; to: number; values: readonly FontResolution[] }[] }
+interface MeasuredUnit {
+  readonly nodeIds: readonly string[];
+  readonly versions: readonly symbol[];
+  readonly start: number;
+  readonly end: number;
+  readonly marginIn: number;
+  readonly marginOut: number;
+  readonly numbering: WordChunkDescriptor["numberingStart"];
+  readonly before: string | undefined;
+  readonly after: string | undefined;
+  readonly probe: { nodeId: string; version: symbol } | null | undefined;
+  readonly blocks: readonly WordBlockMetrics[];
+  readonly fragments: readonly WordPageFragment[];
+  readonly fonts: readonly FontResolution[];
+  readonly hasHiddenText: boolean;
+}
+interface MeasuredSource extends ReuseContext {
+  readonly initialInset: number;
+  readonly units: ReadonlyMap<string, MeasuredUnit>;
+}
 interface FloatingTableContext {
   readonly ownerChunkId: string; readonly node: WordNodeView; readonly record?: WordChunkView["records"][number];
   readonly leftPx: number; readonly topPx: number; readonly widthPx: number; readonly heightPx: number; readonly bottomDistancePx: number; readonly remainingChunks: number;
 }
-interface Progress { precedingMargin: number; previousMargin: number; reuseFrom: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; advances: Map<number, number>; fontSamples: { from: number; to: number; values: readonly FontResolution[] }[]; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
+interface Progress { precedingMargin: number; previousMargin: number; sectionIndex?: number; hasHiddenText: boolean; floatingDrawingIds: Set<string>; context?: ReuseContext; previous?: MeasuredSource; units: Map<string, MeasuredUnit>; nodes: readonly WordNodeView[]; cursor: number; row: number; rowBatchLimit: number; rowHeightPx?: number; advance: number; initialInset: number; fragments: WordPageFragment[]; blocks: WordBlockMetrics[]; numbering: ReturnType<typeof wordChunkNumberingStarts>; fonts: Map<string, FontResolution> }
 const cancelled = wordMeasureCancelled;
 
 /** Capture only the intersecting text/rows. No full-table clone is attached to
@@ -182,17 +201,21 @@ function plainWordSource(node: WordNodeView): boolean {
 function plainParagraph(node: WordNodeView): boolean {
   return /^(p|h[1-6])$/.test(node.tagName) && plainWordSource(node);
 }
+function sameExcept(a: object, b: object, ignored: string, skipTabs = false): boolean {
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>, keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every(key => key === ignored || skipTabs && key === "tabs" || left[key] === right[key]);
+}
+function sameLayoutMetadata(a: ReuseContext["metadata"], b: ReuseContext["metadata"]): boolean {
+  // Recording future edits does not change the display of existing revisions.
+  return a === b || !!a.word && !!b.word && sameExcept(a, b, "word") && sameExcept(a.word, b.word, "trackChanges");
+}
 function samePlainStyles(before: WordStyles, after: WordStyles, languageOnly = false): boolean {
   if (before === after) return true;
-  const same = (a: object, b: object, ignored: string, skipTabs = false): boolean => {
-    const left = a as Record<string, unknown>, right = b as Record<string, unknown>, keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-    return [...keys].every(key => key === ignored || skipTabs && key === "tabs" || left[key] === right[key]);
-  };
   const a = before.word.metadata, b = after.word.metadata;
   // Loading a chunk can materialize its paragraph tabs into tokens.word.
   // Tab positioning follows language composition. Keep seed checks stricter.
-  const tokensMatch = before.tokens === after.tokens || languageOnly && same(before.tokens, after.tokens, "word");
-  return tokensMatch && before.themeCss === after.themeCss && same(a, b, "word") && !!a.word && !!b.word && same(a.word, b.word, "fields", languageOnly);
+  const tokensMatch = before.tokens === after.tokens || languageOnly && sameExcept(before.tokens, after.tokens, "word");
+  return tokensMatch && before.themeCss === after.themeCss && sameExcept(a, b, "word") && !!a.word && !!b.word && sameExcept(a.word, b.word, "fields", languageOnly);
 }
 function keepWithNext(block: WordNodeView | undefined): boolean {
   return !!block && /(?:^|;)\s*(?:page-)?break-after\s*:\s*avoid/.test(block.attributes.style ?? "") && plainParagraph(block);
@@ -219,6 +242,60 @@ function containsAnyWordSource(node: WordNodeView, ids: ReadonlySet<string>): bo
   if (ids.has(node.nodeId) || node.children.some(child => containsAnyWordSource(child, ids))) return true;
   const source = (value: WordSourceNode): boolean => value.kind === "element" && (ids.has(value.attributes["data-node-id"] ?? "") || value.children.some(source));
   return (node.runs ?? []).some(run => run.path.some(source) || !!run.embed && source(run.embed.source));
+}
+function extendBatch(batch: WordNodeView[], progress: Progress, styles: WordStyles, starts?: ReadonlyMap<string, number>): void {
+  const node = batch[0]!;
+  if (floatingTableSource(node, styles) || progress.floatingDrawingIds.size > 0 && containsAnyWordSource(node, progress.floatingDrawingIds)) {
+    let cost = wordNodeCost(node);
+    for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
+      const next = progress.nodes[i]!, nextCost = wordNodeCost(next);
+      if (starts?.has(next.nodeId) || !batchableParagraph(next) || /(?:break-before|page-break-before)\s*:\s*(?:page|always|left|right)/.test(next.attributes.style ?? "") || cost + nextCost > 400) break;
+      batch.push(next); cost += nextCost;
+    }
+  } else if (batchableParagraph(node)) {
+    let cost = wordNodeCost(node);
+    for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
+      const next = progress.nodes[i]!;
+      if (starts?.has(next.nodeId) || !batchableParagraph(next) || cost + wordNodeCost(next) > 200) break;
+      batch.push(next); cost += wordNodeCost(next);
+    }
+  }
+  // Avoid splitting a keep chain at an arbitrary measurement batch
+  // boundary. Leave the heading group for the next bounded unit.
+  if (keepWithNext(progress.nodes[progress.cursor + batch.length]))
+    while (batch.length > 1 && keepWithNext(batch.at(-1))) batch.pop();
+}
+
+function sameCounters(a: WordChunkDescriptor["numberingStart"], b: WordChunkDescriptor["numberingStart"]): boolean {
+  if (a === b) return true;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) {
+    const left = a[key]!, right = b[key];
+    if (left.length !== right?.length) return false;
+    for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+function sameLayoutDescriptor(a: WordChunkDescriptor, b: WordChunkDescriptor): boolean {
+  return a === b || a.rootNodeId === b.rootNodeId && a.ownerNodeId === b.ownerNodeId && a.sectionIndex === b.sectionIndex &&
+    a.tableRows?.tableId === b.tableRows?.tableId && a.tableRows?.from === b.tableRows?.from &&
+    a.tableRows?.to === b.tableRows?.to && a.tableRows?.total === b.tableRows?.total &&
+    sameCounters(a.numberingStart, b.numberingStart) && (a.seqStart === b.seqStart ||
+      Object.keys(a.seqStart ?? {}).length === Object.keys(b.seqStart ?? {}).length &&
+      Object.entries(a.seqStart ?? {}).every(([key, value]) => b.seqStart?.[key] === value));
+}
+function boundaryStyle(node?: WordNodeView): string | undefined {
+  return node && (node.attributes["data-word-style"] ?? node.tagName);
+}
+function followingStyle(node?: WordNodeView): string | undefined {
+  return node && /^(p|h[1-6])$/.test(node.tagName) && !node.attributes["data-word-native-object"] ? boundaryStyle(node) : undefined;
+}
+function addFonts(progress: Progress, fonts: readonly FontResolution[]): void {
+  for (const font of fonts) {
+    const key = font.requestedFamily + "\u0000" + font.selectedFamily, old = progress.fonts.get(key);
+    progress.fonts.set(key, old ? { ...font, glyphAuditComplete: old.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...old.missingCharacters, ...font.missingCharacters])] } : font);
+  }
 }
 function stripFragmentOffset(data: WordDomData, document: Document): WordDomData {
   const style = document.createElement("div").style; style.cssText = data.attrs.style ?? "";
@@ -250,8 +327,8 @@ export class OffscreenMeasurePool {
   private readonly physicalChunkIds: ReadonlySet<string>;
   private readonly previousChunks = new Map<string, string>();
   private readonly floatingTableContexts = new Map<string, readonly FloatingTableContext[]>();
-  private tableHintChunks: WordStyles["word"]["chunks"] | undefined;
-  private readonly tableHints = new Map<string, boolean | undefined>();
+  private descriptorChunks: WordStyles["word"]["chunks"] | undefined;
+  private readonly descriptors = new Map<string, WordChunkDescriptor>();
   private readonly results = new Map<string, WordMeasuredChunk>();
   private readonly progress = new Map<string, Progress>();
   private readonly endnoteReferences = new Map<string, { reference: NonNullable<WordMetadata["noteReferences"]>[number]; chunkId: string; sectionIndex: number; order: number }>();
@@ -478,7 +555,7 @@ export class OffscreenMeasurePool {
       if (job.cancelled || this.disposed) return;
       if (result) {
         const source = this.progress.get(job.id);
-        if (source?.context) this.measuredSources.set(job.id, { ...source.context, result, advances: source.advances, fonts: source.fontSamples });
+        if (source?.context) this.measuredSources.set(job.id, { ...source.context, initialInset: source.initialInset, units: source.units });
         else this.measuredSources.delete(job.id);
         this.jobs.delete(job.id); this.progress.delete(job.id); this.results.set(job.id, result);
         this.options.onMeasured?.(result); job.resolve(result);
@@ -519,13 +596,13 @@ export class OffscreenMeasurePool {
     while (target < sections.length - 1 && sections[target]?.noEndnote) target++;
     return shared.chunks.filter(chunk => chunk.sectionIndex === target).slice(-1)[0]?.chunkId;
   }
-  private tableHint(chunkId: string): boolean | undefined {
+  private currentDescriptor(chunkId: string): WordChunkDescriptor {
     const chunks = this.session.getStyles().word.chunks;
-    if (chunks !== this.tableHintChunks) {
-      this.tableHintChunks = chunks; this.tableHints.clear();
-      for (const descriptor of chunks) this.tableHints.set(descriptor.chunkId, descriptor.mayHaveTables);
+    if (chunks !== this.descriptorChunks) {
+      this.descriptorChunks = chunks; this.descriptors.clear();
+      for (const descriptor of chunks) this.descriptors.set(descriptor.chunkId, descriptor);
     }
-    return this.tableHints.get(chunkId);
+    return this.descriptors.get(chunkId)!;
   }
   /** Only the immediately preceding physical source can contribute context.
    * A carrier has no rows and expires at its measured bottom or after eight
@@ -541,7 +618,7 @@ export class OffscreenMeasurePool {
       // A current loaded projection wins over a persisted hint. Otherwise a
       // proven negative avoids reading a cold ordinary paragraph; older
       // packages without this optional fact retain the one-neighbor fallback.
-      if (!loaded && !before.tableRows && this.tableHint(previous) === false) return [];
+      if (!loaded && !before.tableRows && this.currentDescriptor(previous).mayHaveTables === false) return [];
       if (this.results.get(previous)?.metrics.estimated === false) return [];
       // A native floating flag may live only in this one source chunk's
       // inline properties. A measured non-floating predecessor is a fast
@@ -608,16 +685,11 @@ export class OffscreenMeasurePool {
       }
       const tableContexts = await this.precedingTableContexts(job, view); if (job.cancelled || this.disposed) return undefined;
       if (tableContexts.length) this.floatingTableContexts.set(job.id, tableContexts); else this.floatingTableContexts.delete(job.id);
-      const numbering = wordChunkNumberingStarts(view, currentStyles, this.index.descriptor(job.id));
+      const numbering = wordChunkNumberingStarts(view, currentStyles, this.currentDescriptor(job.id));
       const context = view !== sourceView || tableContexts.length || this.index.sectionBoundaries(job.id)?.size || keepWithNext(view.blocks.at(-1)) ? undefined : this.reuseContext(view);
       const prior = this.measuredSources.get(job.id);
-      const previous = context && prior && prior.metadata === context.metadata && prior.themeCss === context.themeCss &&
-        prior.descriptor === context.descriptor && prior.versions.length === context.versions.length ? prior : undefined;
-      // Compute the stable suffix once per measurement. The version of a
-      // preceding block may change for pure text only. Changes to paragraph
-      // boundary formatting or records retire the entire source context.
-      let reuseFrom = view.blocks.length;
-      if (previous && context) while (reuseFrom && previous.versions[reuseFrom - 1] === context.versions[reuseFrom - 1]) reuseFrom--;
+      const previous = context && prior && sameLayoutMetadata(prior.metadata, context.metadata) && prior.themeCss === context.themeCss &&
+        sameLayoutDescriptor(prior.descriptor, context.descriptor) ? prior : undefined;
       const floatingDrawingIds = new Set(view.records.flatMap(record => {
         if (record.field !== "drawings") return [];
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
@@ -626,10 +698,10 @@ export class OffscreenMeasurePool {
       // Continue the same margin collapse across storage and measurement
       // boundaries without loading another chunk or retaining live nodes.
       const precedingMargin = this.index.precedingMargin(job.id);
-      progress = { precedingMargin, previousMargin: precedingMargin, reuseFrom, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), advances: new Map([[0, 0]]), fontSamples: [], nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
+      progress = { precedingMargin, previousMargin: precedingMargin, hasHiddenText: false, floatingDrawingIds, ...(context ? { context } : {}), ...(previous ? { previous } : {}), units: new Map(), nodes: view.blocks, cursor: 0, row: 0, rowBatchLimit: MAX_TABLE_UNIT_ROWS, advance: 0, initialInset: this.index.chunkStartInset(job.id), fragments: [], blocks: [], numbering, fonts: new Map() };
       this.progress.set(job.id, progress);
     }
-    if (this.reuseSuffix(progress)) return this.completed(job.id, progress);
+    this.reuseUnits(progress, currentStyles);
     let node = progress.nodes[progress.cursor];
     if (!node) return this.completed(job.id, progress);
     if (node.properties.continuationOf) { progress.cursor++; return undefined; }
@@ -654,7 +726,7 @@ export class OffscreenMeasurePool {
       node = { ...node, text: parts.map(p => p.text ?? "").join(""), runs, properties: { ...properties, "v3:continuations": projections } };
     }
     this.indexEndnotes(view);
-    const descriptor = this.index.descriptor(job.id), pitch = this.index.pitchForChunk(job.id);
+    const descriptor = this.currentDescriptor(job.id), pitch = this.index.pitchForChunk(job.id);
     // Blocks are consumed in source order. Only a boundary in this chunk
     // can change its current section, including across table row batches.
     const starts = this.index.sectionBoundaries(job.id);
@@ -674,6 +746,8 @@ export class OffscreenMeasurePool {
     // Layout coordinates are quantized to 1/64 CSS px. A painted bottom
     // a few thousandths before the logical pitch must start the next unit on
     // that page boundary, rather than clipping its entire text into the gap.
+    const startAdvance = progress.advance, marginIn = progress.previousMargin;
+    const blockStartIndex = progress.blocks.length, fragmentStartIndex = progress.fragments.length;
     const rawAbsolute = progress.initialInset + progress.advance, boundary = Math.round(rawAbsolute / pitch) * pitch;
     const absolute = Math.abs(rawAbsolute - boundary) < 1 / 32 ? boundary : rawAbsolute;
     progress.advance += absolute - rawAbsolute;
@@ -702,25 +776,7 @@ export class OffscreenMeasurePool {
         cells += row.children.length; nodes += count; rowEnd++;
       }
       batch[0] = wordTableRowSlice(node, progress.row, rowEnd, progress.row > 0 && inset < 0.5);
-    } else if (floatingTableSource(node, this.session.getStyles()) || progress.floatingDrawingIds.size > 0 && containsAnyWordSource(node, progress.floatingDrawingIds)) {
-      let cost = wordNodeCost(node);
-      for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
-        const next = progress.nodes[i]!, nextCost = wordNodeCost(next);
-        if (isBoundary(next.nodeId) || !batchableParagraph(next) || /(?:break-before|page-break-before)\s*:\s*(?:page|always|left|right)/.test(next.attributes.style ?? "") || cost + nextCost > 400) break;
-        batch.push(next); cost += nextCost;
-      }
-    } else if (batchableParagraph(node)) {
-      let cost = wordNodeCost(node);
-      for (let i = progress.cursor + 1; i < progress.nodes.length && batch.length < 8; i++) {
-        const next = progress.nodes[i]!;
-        if (isBoundary(next.nodeId) || !batchableParagraph(next) || cost + wordNodeCost(next) > 200) break;
-        batch.push(next); cost += wordNodeCost(next);
-      }
-    }
-    // Avoid splitting a keep chain at an arbitrary measurement batch
-    // boundary. Leave the heading group for the next bounded unit.
-    if (keepWithNext(progress.nodes[progress.cursor + batch.length]))
-      while (batch.length > 1 && keepWithNext(batch.at(-1))) batch.pop();
+    } else extendBatch(batch, progress, currentStyles, starts);
     const columns = this.index.draft ? 1 : section.columns?.count ?? 1;
     const columnPhase = inset / area * columns, startColumn = Math.floor(columnPhase + 0.00001), columnInset = Math.max(0, columnPhase - startColumn) * area;
     const flowInset = columns === 1 ? inset : startColumn * area + columnInset;
@@ -765,8 +821,9 @@ export class OffscreenMeasurePool {
         }
       }
     }
-    let directoryProbe = false;
+    let directoryProbe = false, probed = false;
     const lookahead = (): WordNodeView | undefined => {
+      probed = true;
       const sample = next && this.directoryBatch(next, 0, 2);
       directoryProbe = !!sample;
       const probe = !crossChunk && next?.tagName === "table" ? wordTableRowSlice(next, 0, 1, false) : sample?.block ?? next;
@@ -819,7 +876,7 @@ export class OffscreenMeasurePool {
       const existingReferences = new Set(measurementView.records.filter(record => record.field === "noteReferences").map(record => (record.value as unknown as { nodeId: string }).nodeId));
       for (const reference of finalEndnotes) if (!existingReferences.has(reference.nodeId)) measurementView.records.push({ field: "noteReferences", index: measurementView.records.length, value: reference as unknown as import("@doffi/core").KernelValue });
       const sequenceChunk = hasWordSequenceFields(view);
-      const latestDescriptor = sequenceChunk ? this.session.getStyles().word.chunks.find(item => item.chunkId === job.id) ?? descriptor : descriptor;
+      const latestDescriptor = sequenceChunk ? this.currentDescriptor(job.id) : descriptor;
       const eligible = !crossChunk && !storyViews.length && !tableCarriers.length && !finalEndnotes.length && !this.index.draft &&
         columns === 1 && !rows && !sequenceChunk && !node.properties.continuationNext && !node.properties.continuationOf;
       const entry = this.reflowEntry(view), cursor = progress.cursor;
@@ -858,11 +915,7 @@ export class OffscreenMeasurePool {
       });
       if (job.cancelled || this.disposed) return undefined;
       progress.hasHiddenText ||= dom.hasHiddenText;
-      progress.fontSamples.push({ from: progress.cursor, to: progress.cursor + batch.length, values: dom.fonts });
-      for (const font of dom.fonts) {
-        const key = font.requestedFamily + "\u0000" + font.selectedFamily, old = progress.fonts.get(key);
-        progress.fonts.set(key, old ? { ...font, glyphAuditComplete: old.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...old.missingCharacters, ...font.missingCharacters])] } : font);
-      }
+      addFonts(progress, dom.fonts);
       await checkpoint();
       const flow = dom.flow;
       const saved = dom.source ? captured : reflow;
@@ -1070,8 +1123,21 @@ export class OffscreenMeasurePool {
       }
       progress.advance += Math.max(0, consumed); progress.rowBatchLimit = MAX_TABLE_UNIT_ROWS;
       if (rows && rowEnd < rows) progress.row = rowEnd;
-      else { progress.cursor += batch.length; progress.row = 0; progress.advances.set(progress.cursor, progress.advance); }
-      this.reuseSuffix(progress);
+      else {
+        if (progress.context && !rows && !finalEndnotes.length) {
+          const at = progress.cursor, end = at + batch.length, versions = progress.context.versions;
+          progress.units.set(node.nodeId, {
+            nodeIds: batch.map(block => block.nodeId), versions: versions.slice(at, end),
+            start: startAdvance, end: progress.advance, marginIn, marginOut: progress.previousMargin,
+            numbering: progress.numbering.get(node.nodeId)!, before: boundaryStyle(previous), after: followingStyle(next),
+            probe: !probed ? undefined : next ? { nodeId: next.nodeId, version: versions[end]! } : null,
+            blocks: progress.blocks.slice(blockStartIndex), fragments: progress.fragments.slice(fragmentStartIndex),
+            fonts: dom.fonts, hasHiddenText: dom.hasHiddenText,
+          });
+        }
+        progress.cursor += batch.length; progress.row = 0;
+      }
+      this.reuseUnits(progress, currentStyles);
       if (job.priority === "viewport" && progress.cursor < progress.nodes.length) {
         const partial: WordMeasuredChunk = { chunkId: job.id, metrics: { ...this.index.getChunk(job.id), estimated: true, blocks: [...progress.blocks], startInsetPx: progress.initialInset }, fragments: [...progress.fragments], fonts: [...progress.fonts.values()], hasHiddenText: progress.hasHiddenText };
         this.results.set(job.id, partial); this.options.onProgress?.(partial);
@@ -1104,16 +1170,15 @@ export class OffscreenMeasurePool {
     }
   }
   private reuseContext(view: WordChunkView): ReuseContext | undefined {
-    if (!this.options.reuseUnchangedSuffix || view.blocks.length > 64 || hasWordSequenceFields(view)) return undefined;
+    if (!this.options.reuseUnchangedSuffix || this.options.captureTocLabels || view.blocks.length > 64 || hasWordSequenceFields(view)) return undefined;
     for (const record of view.records) {
       if (record.field === "drawings") {
-        // An inline picture is an atomic run with no wrap or story
-        // dependencies. Any drawing-register mutation retires the source.
         const drawing = record.value as unknown as NonNullable<WordMetadata["drawings"]>[number];
-        if (drawing.kind !== "image" || drawing.layout.mode !== "inline") return undefined;
+        // Only images are independent of external text stories.
+        if (drawing.kind !== "image") return undefined;
       } else if (["noteReferences", "nativeFragments", "section-review"].includes(record.field)) return undefined;
     }
-    const styles = this.session.getStyles(), descriptor = this.index.descriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
+    const styles = this.session.getStyles(), descriptor = this.currentDescriptor(view.chunkId), section = styles.word.metadata.sections[descriptor.sectionIndex ?? 0];
     if ((section?.columns?.count ?? 1) !== 1) return undefined;
     if (view.blocks.some(node => floatingTableSource(node, styles)) || styles.themeCss.includes("--word-table-floating") && view.blocks.some(node => node.tagName === "table")) return undefined;
     const stack = [...view.blocks]; let cost = 0, units = 0;
@@ -1121,26 +1186,44 @@ export class OffscreenMeasurePool {
     return { metadata: styles.word.metadata, themeCss: styles.themeCss, descriptor,
       versions: this.session.layoutBlockVersions(view) };
   }
-  private reuseSuffix(progress: Progress): boolean {
-    const old = progress.previous, cursor = progress.cursor;
-    if (!old || progress.row || cursor < progress.reuseFrom || cursor >= progress.nodes.length) return false;
-    if (!cursor && (old.result.metrics.precedingMarginPx ?? 0) !== progress.precedingMargin) return false;
-    const advance = old.advances.get(cursor); if (advance === undefined) return false;
-    const pitch = this.index.pitchForChunk(old.result.chunkId), delta = progress.advance - advance;
-    const absoluteDelta = progress.initialInset + delta - (old.result.metrics.startInsetPx ?? 0), pages = Math.round(absoluteDelta / pitch);
-    if (Math.abs(absoluteDelta - pages * pitch) >= 0.000001) return false;
-    const ids = new Set(progress.nodes.slice(cursor).map(node => node.nodeId));
-    progress.blocks.push(...old.result.metrics.blocks.filter(block => ids.has(block.blockId)).map(block => !delta && !pages ? block : { ...block, startPage: block.startPage + pages, endPage: block.endPage + pages, relTopPx: block.relTopPx + delta }));
-    progress.fragments.push(...old.result.fragments.filter(fragment => ids.has(fragment.blockId)).map(fragment => !delta && !pages ? fragment : { ...fragment, page: fragment.page + pages, ...(fragment.tableOffsetPx === undefined ? {} : { tableOffsetPx: fragment.tableOffsetPx + delta }), ...(fragment.tableEndPx === undefined ? {} : { tableEndPx: fragment.tableEndPx + delta }) }));
-    for (const [at, value] of old.advances) if (at > cursor) progress.advances.set(at, value + delta);
-    for (const sample of old.fonts) if (sample.from >= cursor) {
-      progress.fontSamples.push(sample);
-      for (const font of sample.values) { const key = font.requestedFamily + "\u0000" + font.selectedFamily, current = progress.fonts.get(key); progress.fonts.set(key, current ? { ...font, glyphAuditComplete: current.glyphAuditComplete && font.glyphAuditComplete, missingCharacters: [...new Set([...current.missingCharacters, ...font.missingCharacters])] } : font); }
+  /** The DOM and wrap exclusions live for one complete batch. Replay all of
+   * its output (including float:* siblings) only at an identical flow inset. */
+  private reuseUnits(progress: Progress, styles: WordStyles): void {
+    const old = progress.previous, context = progress.context;
+    if (!old || !context || progress.row) return;
+    const pitch = this.index.pitchForChunk(context.descriptor.chunkId);
+    while (progress.cursor < progress.nodes.length) {
+      const at = progress.cursor, first = progress.nodes[at]!;
+      const unit: MeasuredUnit | undefined = old.units.get(first.nodeId);
+      if (!unit || unit.marginIn !== progress.previousMargin ||
+          unit.nodeIds.some((id, i) => progress.nodes[at + i]?.nodeId !== id || context.versions[at + i] !== unit.versions[i])) return;
+      const end = at + unit.nodeIds.length;
+      if (unit.before !== boundaryStyle(progress.nodes[at - 1]) || unit.after !== followingStyle(progress.nodes[end]) ||
+          unit.probe !== undefined && (unit.probe?.nodeId !== progress.nodes[end]?.nodeId || unit.probe?.version !== context.versions[end]) ||
+          !sameCounters(unit.numbering, progress.numbering.get(first.nodeId)!)) return;
+      // A formerly interior batch can now own the document's endnotes.
+      if (end === progress.nodes.length && (noteDirectory(styles)?.endnotes ?? this.endnoteReferences).size) return;
+      // An insertion can extend an old short batch or move a keep chain.
+      const batch = [first];
+      extendBatch(batch, progress, styles);
+      if (batch.length !== unit.nodeIds.length) return;
+      const delta = progress.advance - unit.start, absolute = progress.initialInset + delta - old.initialInset;
+      const pages = Math.round(absolute / pitch);
+      if (Math.abs(absolute - pages * pitch) >= 0.000001) return;
+      const shifted = !delta && !pages ? unit : {
+        ...unit, start: progress.advance, end: unit.end + delta,
+        blocks: unit.blocks.map(block => ({ ...block, startPage: block.startPage + pages, endPage: block.endPage + pages, relTopPx: block.relTopPx + delta })),
+        fragments: unit.fragments.map(fragment => ({ ...fragment, page: fragment.page + pages })),
+      };
+      progress.units.set(first.nodeId, shifted);
+      progress.blocks.push(...shifted.blocks);
+      progress.fragments.push(...shifted.fragments);
+      addFonts(progress, unit.fonts);
+      progress.hasHiddenText ||= unit.hasHiddenText;
+      progress.previousMargin = unit.marginOut;
+      progress.advance = shifted.end;
+      progress.cursor = end;
     }
-    progress.hasHiddenText ||= old.result.hasHiddenText ?? false;
-    progress.previousMargin = old.result.metrics.trailingMarginPx ?? 0;
-    progress.advance = old.result.metrics.heightPx + delta; progress.cursor = progress.nodes.length;
-    return true;
   }
   private completed(chunkId: string, progress: Progress): WordMeasuredChunk {
     return { chunkId, metrics: { estimated: false, heightPx: progress.advance, pageCount: Math.max(1, Math.ceil((progress.initialInset + progress.advance - 0.001) / this.index.pitchForChunk(chunkId))), blocks: progress.blocks, startInsetPx: progress.initialInset,

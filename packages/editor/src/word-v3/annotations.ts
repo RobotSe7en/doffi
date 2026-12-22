@@ -190,17 +190,30 @@ export class WordV3Annotations {
   }
   renderStructure(): void {
     if (this.disposed) return;
-    this.markerEntries.splice(0); this.markers.replaceChildren(); this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
+    const buttons = new Map(this.markerEntries.map(({ annotation, button }) => [annotation.annotationId, button]));
+    this.markerEntries.length = 0;
+    this.toolbar.hidden = !this.showNewAnnotationButton || !this.editable();
     for (const annotation of this.annotations()) {
       if (annotation.replyTo || annotation.status === "closed") continue;
       const nodeId = annotation.range?.nodeId ?? annotation.ranges?.[0]?.nodeId ?? (annotation.anchor.kind === "node-item" ? annotation.anchor.nodeId : undefined);
       if (!nodeId || !this.canvas.stage.querySelector('[data-node-id="' + CSS.escape(nodeId) + '"]')) continue;
-      const button = this.element.ownerDocument.createElement("button"); button.type = "button"; button.dataset.wordV3Annotation = annotation.annotationId;
-      button.textContent = annotation.status === "resolved" ? "✓" : "批注"; button.setAttribute("aria-label", annotation.body);
-      button.style.cssText = "position:absolute;pointer-events:auto;background:#fff3b8;border:1px solid #b79e39;border-radius:3px;font:11px sans-serif";
-      button.addEventListener("pointerdown", event => event.preventDefault()); button.addEventListener("click", () => { void this.open(annotation.annotationId).catch(this.error); });
-      this.markerEntries.push({ annotation, button }); this.markers.append(button);
+      const { annotationId } = annotation;
+      let button = buttons.get(annotationId);
+      if (!button) {
+        button = this.element.ownerDocument.createElement("button"); button.type = "button"; button.dataset.wordV3Annotation = annotationId;
+        button.style.cssText = "position:absolute;pointer-events:auto;background:#fff3b8;border:1px solid #b79e39;border-radius:3px;font:11px sans-serif";
+        button.addEventListener("pointerdown", event => event.preventDefault());
+        button.addEventListener("click", () => { void this.open(annotationId).catch(this.error); });
+      }
+      buttons.delete(annotationId);
+      const label = annotation.status === "resolved" ? "✓" : "批注";
+      if (button.textContent !== label) button.textContent = label;
+      if (button.getAttribute("aria-label") !== annotation.body) button.setAttribute("aria-label", annotation.body);
+      const at = this.markers.children[this.markerEntries.length] ?? null;
+      if (at !== button) this.markers.insertBefore(button, at);
+      this.markerEntries.push({ annotation, button });
     }
+    for (const button of buttons.values()) button.remove();
     if (!this.thread.hidden) this.renderThread(); this.paint();
   }
   paint(): void {
