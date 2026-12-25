@@ -320,6 +320,29 @@ it("binds visual evaluation after admitting a cold persisted delta", async () =>
   } finally { await session.dispose(); }
 });
 
+it("readmits a cached bar's full sample when another bar replays a cold delta", async () => {
+  const ag1 = { row: 0, column: 32 };
+  const { session: writer, store } = await fixture([[0, 0, { value: 1 }], [299, 0, { value: 42 }],
+    [0, 32, { value: 3 }], [1, 32, { value: 4 }]], {}, [bars(299), {
+      ...bars(1), ruleId: "cold", priority: 2, origin: ag1, ranges: [{ from: ag1, to: { row: 1, column: 32 } }],
+    }]);
+  try {
+    await writer.setCell("s", 1, 32, { value: 99 });
+    await writer.flush();
+  } finally { await writer.dispose(); }
+  const session = createWorkbookKernelSession({ actorId: "reader", store, maxResidentTiles: 1, clientOptions: { inlineFallback: true } });
+  try {
+    await session.open();
+    expect((await session.readVisualRules("s", [origin])).rules[0]).toMatchObject({ minimum: 1, maximum: 42 });
+    session.releaseCleanTiles();
+    expect(session.loadedChunkIds).toEqual([]);
+    const result = await session.readVisualRules("s", [origin, ag1]);
+    expect(result.issues).toEqual([]);
+    expect(result.rules).toMatchObject([{ ruleId: "bar", maximum: 42 }, { ruleId: "cold", maximum: 99 }]);
+    expect(result.cells).toEqual([{ ...origin, ruleIds: ["bar"] }, { ...ag1, ruleIds: ["cold"] }]);
+  } finally { await session.dispose(); }
+});
+
 it("resolves long formula chains privately for streamed samples and eligible points", async () => {
   const last = { row: 299, column: 0 };
   const { session } = await fixture([[0, 0, { value: 1 }], ...Array.from({ length: 299 },
@@ -338,10 +361,40 @@ it("resolves long formula chains privately for streamed samples and eligible poi
   } finally { await session.dispose(); }
 });
 
+const sumInputs = () => Array.from({ length: 5000 }, (_, row): Entry => [row, 1, { value: 1 }]);
+
+it("keeps a smaller visual read usable after a combined request exceeds its allowance", async () => {
+  const next = { row: 27, column: 0 };
+  const { session } = await fixture([...sumInputs(), [0, 0, { value: 0 }], [27, 0, { value: 0 }],
+    ...Array.from({ length: 51 }, (_, i): Entry => [i < 26 ? i + 1 : i + 2, 0, formula("=SUM($B$1:$B$5000)")])],
+    {}, [bars(26), { ...bars(52), ruleId: "second", priority: 2, origin: next, ranges: [{ from: next, to: { row: 52, column: 0 } }] }]);
+  try {
+    await expect.soft(session.readVisualRules("s", [origin, next])).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    const result = await session.readVisualRules("s", [next]);
+    expect(result.issues).toEqual([]);
+    expect(result.rules).toMatchObject([{ ruleId: "second", minimum: 0, maximum: 5000 }]);
+    expect(result.cells).toEqual([{ ...next, ruleIds: ["second"] }]);
+  } finally { await session.dispose(); }
+});
+
+it("charges samples, thresholds and active visual expressions against one request allowance", async () => {
+  const points = Array.from({ length: 51 }, (_, row) => ({ row, column: 0 }));
+  const { session } = await fixture([...sumInputs(), ...points.map(({ row }): Entry => [row, 0, { value: row }])],
+    {}, [{ ...bars(50), dialect: "x14", activeFormula: "=SUM($B$1:$B$5000)>0",
+      thresholds: [{ type: "min", gte: true }, { type: "formula", expression: "=SUM($B$1:$B$5000)", gte: true }] }]);
+  try {
+    // The first 49 expressions and threshold read 250,000 inputs together,
+    // before the 51 numeric samples. Even a cache hit cannot cover 51 expressions.
+    await expect(session.readVisualRules("s", points.slice(0, 49))).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    await expect(session.readVisualRules("s", points)).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    expect((await session.readVisualRules("s", [origin])).cells).toEqual([{ ...origin, ruleIds: ["bar"] }]);
+  } finally { await session.dispose(); }
+});
+
 it("charges repeated private formula inputs to the aggregate rule budget", async () => {
   const points = Array.from({ length: 51 }, (_, i) => ({ row: i < 25 ? i : i + 256, column: 0 }));
   const { session } = await fixture([
-    ...Array.from({ length: 5000 }, (_, row): Entry => [row, 1, { value: 1 }]),
+    ...sumInputs(),
     ...points.map(({ row }): Entry => [row, 0, formula("=SUM($B$1:$B$5000)")]),
   ], {}, [bars(39999)]);
   try {

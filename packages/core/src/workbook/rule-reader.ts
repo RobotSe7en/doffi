@@ -92,7 +92,13 @@ export function createRuleBudget(limits = DEFAULT_WORKBOOK_RULE_LIMITS, signal?:
     account(amount: number) { checkLimit(used.units += amount, limits.maxCodeUnits); },
     read() { checkLimit(++used.readCells, limits.maxValues); },
   };
-  return { used, hooks };
+  function charge(result: WorkbookScalarResult): WorkbookScalarResult {
+    hooks.account(result.codeUnits);
+    checkLimit(used.steps += result.steps, limits.maxSteps);
+    checkLimit(used.readCells += result.readCells, limits.maxValues);
+    return result;
+  }
+  return { used, hooks, charge };
 }
 export type RuleBudget = ReturnType<typeof createRuleBudget>;
 
@@ -124,7 +130,7 @@ export async function readWorkbookRules(source: WorkbookReadView | WorkbookResol
   if (new Set(coordinates.map(coordinateKey)).size !== coordinates.length) throw new DocumentError("InvalidOperation", "Workbook rule coordinates must be unique.");
   const sheetId = sheet.sheetId, documentId = model.documentId, revision = model.revision, signal = options.signal, checkpoint = options.yield;
   const calculation = options.calculation, includeCurrent = input.includeCurrent === true;
-  const { used, hooks } = started ?? createRuleBudget(limits, signal);
+  const { used, hooks, charge } = started ?? createRuleBudget(limits, signal);
   const { step, account } = hooks;
   let retainedSamples = 0, checkpoints = 0;
   const yieldIfNeeded = async (): Promise<void> => { step(); if (++checkpoints % 32 === 0 && checkpoint) { await checkpoint(); model.assertCurrent(); step(); } };
@@ -151,9 +157,7 @@ export async function readWorkbookRules(source: WorkbookReadView | WorkbookResol
   const currentValues = new Map<string, WorkbookRuleValue>(), samples = new Map<string, Samples>();
   const location = (coordinate: WorkbookCoordinate): WorkbookReferenceLocation => ({ sheetId, row: coordinate.row, column: coordinate.column });
   function accept(result: WorkbookScalarResult): WorkbookRuleValue {
-    account(result.codeUnits);
-    checkLimit(used.steps += result.steps, limits.maxSteps);
-    checkLimit(used.readCells += result.readCells, limits.maxValues);
+    charge(result);
     if (result.kind === "value") { if (result.value.type === "text") account(result.value.value.length); return { kind: "value", value: result.value }; }
     account(result.functionName?.length ?? 0); return { kind: "unavailable", reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}) };
   }
