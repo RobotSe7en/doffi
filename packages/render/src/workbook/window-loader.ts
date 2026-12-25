@@ -64,7 +64,7 @@ export class WorkbookWindowLoader {
         if (controller.signal.aborted || this.disposed || this.controller !== controller) return false;
         const response = await this.source.read(Object.freeze({ documentId, revision, windows, maxCells: this.maxSourceCells, maxCodeUnits: this.limits.maxCodeUnits }), controller.signal);
         if (controller.signal.aborted || this.disposed || this.controller !== controller) return false;
-        checkWindowIdentity(response, this.snapshot);
+        checkWindowIdentity(response, this.snapshot.manifest);
         if (response.cells.length + cells.size > this.maxSourceCells) throw new DocumentError("ResourceLimitExceeded", "Workbook window response exceeds its retained source-cell budget.");
         const expected = new Set<number>();
         for (const window of windows) for (let row = window.row; row < window.row + window.rows; row++) for (let column = window.column; column < window.column + window.columns; column++) expected.add(row * 16_384 + column);

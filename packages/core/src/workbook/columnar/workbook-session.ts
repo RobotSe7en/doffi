@@ -81,10 +81,9 @@ import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
 import { createWorkbookChartSource } from "../chart-source.js";
 import type { WorkbookChartReadRequest, WorkbookChartReadResponse } from "../chart-source.js";
-import { projectWorkbookPreview, shiftWorkbookDrawingAnchor, workbookDrawingAxis } from "./preview.js";
+import { type WorkbookDisplayMetadata, projectWorkbookDisplayMetadata, shiftWorkbookDrawingAnchor, workbookDrawingAxis } from "./preview.js";
 import type { WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
-import type { LegacyWorkbookSnapshot } from "../../runtime.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
 function waitForPreviewRead<T>(work: Promise<T>, signal?: KernelAbortSignal): Promise<T> {
@@ -175,7 +174,7 @@ export function createWorkbookReadSession(store: WorkbookKernelSessionOptions["s
 export class WorkbookKernelSession {
     private viewRevision = 0;
     private visibilityRevision = 0;
-    private chartPreview: { revision: number; snapshot: LegacyWorkbookSnapshot } | undefined;
+    private chartPreview: WorkbookDisplayMetadata["workbook"] | undefined;
     private chartTiles: { chunks: ChunkManifest["chunkIndex"]; journal: WorkbookRangeJournal; generation: number; pending: number; index: WorkbookDependencyIndex } | undefined;
     get previewRevision(): number { return this.viewRevision; }
     private manifest!: ChunkManifest;
@@ -565,10 +564,12 @@ export class WorkbookKernelSession {
             if (revision !== this.viewRevision || engine !== this.engine) throw new DocumentError("RevisionConflict", "Chart source changed during its read.");
         };
         guard();
-        if (!this.chartPreview || this.chartPreview.revision !== revision) this.chartPreview = { revision, snapshot: projectWorkbookPreview({ ...this.sharedStyles, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot() }, this.manifest.documentId, revision, this.themeCss) };
-        const snapshot = this.chartPreview.snapshot;
-        const capture = () => Object.freeze({ ...this.formulas.capture(), workbook: snapshot.metadata.workbook,
-            documentId: this.manifest.documentId, revision });
+        // Cell values come from the current read view. Only catalog, axis and
+        // filter writes change the projected definitions used by chart reads.
+        const workbook = this.chartPreview ??= projectWorkbookDisplayMetadata({
+            ...this.sharedStyles, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot(),
+        }, this.manifest.documentId, revision, this.themeCss).workbook;
+        const capture = () => Object.freeze({ ...this.formulas.capture(), workbook, documentId: this.manifest.documentId, revision });
         const source = createWorkbookChartSource(capture(), undefined, undefined, async sheetId => ({ has: (row: number) => { const state = engine.filteredRows.get(sheetId); return !!state && row < state.length && state.get(row); } }), async (areas, budget) => {
             const points = this.formulas.formulaLocations(areas);
             const required = [...areas, ...this.formulas.requiredAreas(points, "upstream")], tiles = new Set<string>();
@@ -1295,10 +1296,10 @@ export class WorkbookKernelSession {
     }
     private drawingAxisEdit(edit: WorkbookAxisEdit, catalog: WorkbookCatalog): WorkbookAxisEdit {
         const beforeShared = { ...this.sharedStyles, axisSizes: [...this.axisSizes.values()] };
-        const snapshot = projectWorkbookPreview(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
-        const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
+        const snapshot = projectWorkbookDisplayMetadata(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
+        const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
         const ids = new Set(snapshot.annotations.filter(annotation => annotation.anchor.kind === "cells" && annotation.anchor.sheetId === edit.sheetId).map(annotation => annotation.annotationId));
-        for (const comment of snapshot.metadata.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
+        for (const comment of snapshot.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
             if (comment.box) anchors.push({ key: "comment:" + comment.annotationId, anchor: comment.box.anchor });
             if (comment.commentPrBox) anchors.push({ key: "commentPr:" + comment.annotationId, anchor: comment.commentPrBox.anchor });
         }
@@ -1555,6 +1556,7 @@ export class WorkbookKernelSession {
             const stamp = advanceCatalog(this.sharedStyles.catalogStamp, op, catalog.part);
             if (!stamp) return;
             this.rebuildCatalog(catalog, stamp);
+            this.chartPreview = undefined;
             if (catalog.part !== "appearance") {
                 this.currentOrigin = undefined;
                 for (const entries of this.overlays.values())
@@ -1568,6 +1570,7 @@ export class WorkbookKernelSession {
             if (previous && (previous.clock > op.clock || previous.clock === op.clock && (previous.opId.actor > op.opId.actor || previous.opId.actor === op.opId.actor && previous.opId.seq >= op.opId.seq))) return;
             if (value.pixels === null) this.engine.resetAxisSize(value.sheetId, value.axis, value.index); else this.engine.setAxisSize(value.sheetId, value.axis, value.index, value.pixels); if (value.hidden !== undefined) this.engine.setAxisHidden(value.sheetId, value.axis, value.index, value.hidden);
             this.axisSizes.set(key, { ...value, opId: op.opId, clock: op.clock });
+            this.chartPreview = undefined;
             if (!this.engine.tiles.has(op.chunkId) && !this.manifest.chunkIndex[op.chunkId]) this.engine.tiles.set(op.chunkId, createColumnarTile(0, 0));
             return;
         }
@@ -1577,6 +1580,7 @@ export class WorkbookKernelSession {
                 state: WorkbookFilterState;
             };
             this.filterState.apply(value.sheetId, value.state, op);
+            this.chartPreview = undefined;
             this.ensureMetadataTile(op.chunkId);
             return;
         }
@@ -2734,8 +2738,8 @@ export class WorkbookKernelSession {
         const data = this.engine.shared;
         const native = data.nativeMetadata as unknown as import("../../contracts/workbook.js").WorkbookMetadata;
         if (typeof command.source !== "string" && !native?.objects?.length) return catalog;
-        const projected = projectWorkbookPreview(data, this.manifest.documentId, this.viewRevision, this.themeCss);
-        return transferDrawings(catalog, this.engine, projected.metadata.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
+        const projected = projectWorkbookDisplayMetadata(data, this.manifest.documentId, this.viewRevision, this.themeCss);
+        return transferDrawings(catalog, this.engine, projected.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
             sourceId, command, () => this.appearanceId("drawing"));
     }
     transferDrawing(sheetId: string, nodeId: string, target: WorkbookPasteTarget, cut = false): Promise<void> {
@@ -2754,8 +2758,8 @@ export class WorkbookKernelSession {
     }
     private editDrawingNow(sheetId: string, edit: WorkbookDrawingEdit): Promise<void> {
         return this.structuralEdit(catalog => {
-            const snapshot = projectWorkbookPreview(this.sharedStyles, this.manifest.documentId, this.viewRevision, this.themeCss);
-            return editWorkbookDrawing(catalog, this.engine, snapshot.metadata.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
+            const snapshot = projectWorkbookDisplayMetadata(this.sharedStyles, this.manifest.documentId, this.viewRevision, this.themeCss);
+            return editWorkbookDrawing(catalog, this.engine, snapshot.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
                 sheetId, edit, this.appearanceId("drawing"));
         });
     }

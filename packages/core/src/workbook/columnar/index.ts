@@ -16,7 +16,7 @@ export * from "./sort-order.js";
 
 export * from "./visual-rules.js";
 
-export { projectWorkbookPreview } from "./preview.js";
+export { projectWorkbookDisplayMetadata, type WorkbookDisplayMetadata } from "./preview.js";
 
 export * from "./styles.js";
 export * from "./fill.js";

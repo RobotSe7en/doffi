@@ -1,8 +1,9 @@
 import { drawingSources } from "./drawing-transfer.js";
 import { projectDrawingContent, applyChartEdit } from "./drawings.js";
 import { projectCommentStories } from "./comment-projection.js";
-import type { LegacyWorkbookSnapshot } from "../../runtime.js";
-import type { WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../../contracts/workbook.js";
+import type { DeepReadonly } from "../../runtime.js";
+import type { AssetDescriptor } from "../../contracts/document.js";
+import type { WorkbookSheet, WorkbookMetadata, WorkbookObject, WorkbookDrawingMarker, WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import type { Annotation } from "../../contracts/annotations.js";
 import type { WorkbookSharedData } from "./types.js";
 import { workbookSheetMetadata, workbookShiftIndex, workbookShiftRange } from "./structure.js";
@@ -52,9 +53,59 @@ export function workbookDrawingAxis(shared: WorkbookSharedData, sheetId: string,
   return new AxisDimensions(axis === "row" ? 1048576 : 16384, defaultSize, overrideVisibility(runs, overrides));
 }
 
-/** A transient read projection for shared Office painters. It contains no cell
- * HTML, owns no session and cannot be serialized as a second document source. */
-export function projectWorkbookPreview(shared: WorkbookSharedData, documentId: string, revision: number, themeCss: string): LegacyWorkbookSnapshot {
+/** Effective auxiliary data only. Cell values and filter masks stay in the read view. */
+export interface WorkbookDisplayMetadata {
+  readonly documentId: string;
+  readonly revision: number;
+  readonly locale?: string;
+  readonly workbook: DeepReadonly<WorkbookMetadata>;
+  readonly themeCss: string;
+  readonly annotations: readonly DeepReadonly<Annotation>[];
+  readonly assets: readonly DeepReadonly<AssetDescriptor>[];
+  readonly contentHtml?: string;
+}
+
+interface PrintDimensions {
+  readonly measurementColumnWidths: ReadonlyMap<string, { get(index: number): number }>;
+}
+
+// Canvas gets physical positions from the session. Only print converts pixel
+// overrides back to document units, retaining the width used to wrap hidden cells.
+function printColumnWidth(print: PrintDimensions, sheetId: string, index: number, pixels: number): number {
+  const width = pixels === 0 ? print.measurementColumnWidths.get(sheetId)!.get(index) : pixels;
+  return Math.round(width / 7 * 256) / 256;
+}
+
+function displaySheets(shared: WorkbookSharedData, print?: PrintDimensions): WorkbookSheet[] {
+  const overrides = new Map<string, { rows: WorkbookSheet["rowDimensions"]; columns: WorkbookSheet["columnDimensions"] }>();
+  for (const { sheetId, axis, index, hidden, pixels } of shared.axisSizes ?? []) {
+    // A reset restores the native dimension (including autoHeight). An
+    // independent visibility edit can still apply to that same position.
+    if (pixels === null && hidden === undefined) continue;
+    let sizes = overrides.get(sheetId);
+    if (!sizes) overrides.set(sheetId, sizes = { rows: [], columns: [] });
+    const visibility = { from: index, to: index, hidden: hidden ?? pixels === 0 };
+    if (axis === "row") {
+      sizes.rows.push(print && pixels !== null ? { ...visibility, heightPt: pixels * .75, autoHeight: false } : visibility);
+    } else {
+      sizes.columns.push({ ...visibility, unit: "characters",
+        ...(print && pixels !== null ? { width: printColumnWidth(print, sheetId, index, pixels) } : {}) });
+    }
+  }
+  return shared.sheets.map(source => {
+    const sheet = workbookSheetMetadata(source), sizes = overrides.get(sheet.sheetId);
+    if (sizes?.rows.length) sheet.rowDimensions = overrideVisibility(sheet.rowDimensions, sizes.rows);
+    if (sizes?.columns.length) sheet.columnDimensions = overrideVisibility(sheet.columnDimensions, sizes.columns);
+    // AutoFilter criteria belong here, filtered rows do not. SUBTOTAL needs
+    // the manual dimension flags independently of the computed filter mask.
+    const filter = shared.filterOverrides?.[sheet.sheetId];
+    if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
+    return sheet;
+  });
+}
+
+export function projectWorkbookDisplayMetadata(shared: WorkbookSharedData, documentId: string, revision: number,
+  themeCss: string, print?: PrintDimensions): WorkbookDisplayMetadata {
   const native = shared.nativeMetadata as unknown as Partial<WorkbookMetadata> & { annotations?: Annotation[] } | undefined;
   const sourceSheets = shared.sourceSheets ?? shared.sheets.map(sheet => ({ sheetId: sheet.sheetId, name: sheet.name }));
   const names = new Map(sourceSheets.map(sheet => [sheet.sheetId, sheet.name]));
@@ -128,26 +179,27 @@ export function projectWorkbookPreview(shared: WorkbookSharedData, documentId: s
     };
     return { ...comment, ...(comment.box ? { box: { ...comment.box, anchor: shift(comment.box.anchor, "comment:") } } : {}), ...(comment.commentPrBox ? { commentPrBox: { ...comment.commentPrBox, anchor: shift(comment.commentPrBox.anchor, "commentPr:") } } : {}) };
   });
-  const sheets = shared.sheets.map(workbookSheetMetadata);
-  const sizes = new Map<string, NonNullable<WorkbookSharedData["axisSizes"]>[number][]>();
-  for (const size of shared.axisSizes ?? []) {
-    if (size.pixels === null && size.hidden === undefined) continue;
-    const values = sizes.get(size.sheetId) ?? []; values.push(size); sizes.set(size.sheetId, values);
-  }
-  for (const sheet of sheets) {
-    const values = sizes.get(sheet.sheetId) ?? [];
-    sheet.rowDimensions = overrideVisibility(sheet.rowDimensions, values.filter(size => size.axis === "row").map(size => ({ from: size.index, to: size.index, hidden: size.hidden ?? size.pixels === 0 })));
-    sheet.columnDimensions = overrideVisibility(sheet.columnDimensions, values.filter(size => size.axis === "column").map(size => ({ from: size.index, to: size.index, unit: "characters" as const, hidden: size.hidden ?? size.pixels === 0 })));
-    const filter = shared.filterOverrides?.[sheet.sheetId];
-    if (filter) { if (filter.state.autoFilter) sheet.autoFilter = filter.state.autoFilter; else delete sheet.autoFilter; }
-  }
+  const sheets = displaySheets(shared, print);
   const current = projectCommentStories(shared, documentId, revision, annotations, comments, metadata);
-  const auxiliaryContent = projectDrawingContent(current?.html ?? shared.auxiliaryContent, shared.sheets, changes, sources.charts, sources.deleted);
+  const contentHtml = projectDrawingContent(current?.html ?? shared.auxiliaryContent, shared.sheets, changes, sources.charts, sources.deleted);
+  const workbook: WorkbookMetadata = {
+    calculationMode: "auto", activeSheetId: sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem,
+    ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}),
+    numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"],
+    names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"],
+    sheets, objects, objectHyperlinks, charts, comments: current?.comments ?? comments,
+    ...(current ? { stories: current.stories, commentAuthors: current.commentAuthors } : {}),
+  };
+  if (print) {
+    if (!sheets.some(sheet => sheet.sheetId === workbook.activeSheetId)) workbook.activeSheetId = sheets[0]!.sheetId;
+    if (!workbook.themeCssClass && /\.xlsx-theme\s*\{/.test(themeCss)) workbook.themeCssClass = "xlsx-theme";
+    if (!shared.numberFormats) workbook.numberFormats = [{ formatId: "general", code: "General" }];
+    themeCss ||= ".cell-default{font-family:serif;font-size:11pt}";
+  }
   return {
-    manifest: { format: "doffi", formatVersion: 1, kind: "workbook", documentId, revision, chunks: [], styles: ["styles/theme.css"], metadata: "metadata.json", annotations: "annotations.json", assets: Object.entries(shared.assets ?? {}).map(([path, asset]) => ({ path, sha256: asset.sha256, mimeType: asset.mimeType })), ...(auxiliaryContent ? { content: "content.html" } : {}) },
-    metadata: { ...(shared.locale ? { locale: shared.locale } : {}), workbook: { calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem, ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}), numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"], names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"], sheets, objects, objectHyperlinks, charts, comments: current?.comments ?? comments,
-      ...(current ? { stories: current.stories, commentAuthors: current.commentAuthors } : {}) } },
-    styles: [{ path: "styles/theme.css", css: themeCss }], annotations: current?.annotations ?? annotations,
-    ...(auxiliaryContent ? { content: { path: "content.html", html: auxiliaryContent } } : {}),
+    documentId, revision, ...(shared.locale ? { locale: shared.locale } : {}), workbook, themeCss,
+    annotations: current?.annotations ?? annotations,
+    assets: Object.entries(shared.assets ?? {}).map(([path, { sha256, mimeType }]) => ({ path, sha256, mimeType })),
+    ...(contentHtml ? { contentHtml } : {}),
   };
 }

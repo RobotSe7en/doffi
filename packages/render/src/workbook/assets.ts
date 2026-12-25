@@ -1,6 +1,6 @@
 import { assetDigest, DocumentError } from "@doffi/core";
 import { captureWorkbookModel } from "@doffi/core/internal";
-import type { LegacyWorkbookModel, LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { LegacyWorkbookModel, WorkbookDisplayMetadata } from "@doffi/core/internal";
 import { checkWindowCancellation, checkWindowIdentity } from "./window-source.js";
 import { workbookImageFootprint } from "./image-footprint.js";
 
@@ -8,7 +8,7 @@ export interface WorkbookAssetRequest { readonly documentId: string; readonly re
 export interface WorkbookAssetResponse { readonly documentId: string; readonly revision: number; readonly path: string; readonly bytes: Uint8Array }
 /** This source owns an already validated, authorized immutable workbook. */
 export interface WorkbookAssetSource {
-  readonly snapshot: LegacyWorkbookSnapshot;
+  readonly snapshot: Pick<WorkbookDisplayMetadata, "documentId" | "revision" | "assets">;
   readAsset(request: WorkbookAssetRequest, signal: AbortSignal): Promise<WorkbookAssetResponse>;
 }
 export interface WorkbookAssetLimits {
@@ -25,14 +25,14 @@ export interface WorkbookPreparedAssets {
 
 export function modelAssetSource(model: LegacyWorkbookModel): WorkbookAssetSource {
   model = captureWorkbookModel(model);
-  const snapshot = model.snapshot();
+  const snapshot = model.snapshot().manifest;
   return Object.freeze({ snapshot, async readAsset(request: WorkbookAssetRequest, signal: AbortSignal): Promise<WorkbookAssetResponse> {
     checkWindowCancellation(signal); checkWindowIdentity(request, snapshot);
     if (!Number.isSafeInteger(request.maxBytes) || request.maxBytes < 1) throw new DocumentError("InvalidOperation", "Workbook resource requests require a positive byte budget.");
     const bytes = model.getAsset(request.path, request.maxBytes);
     if (!bytes) throw new DocumentError("AssetUnavailable", "The requested resource is not declared by this workbook.");
     checkWindowCancellation(signal);
-    return Object.freeze({ documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, path: request.path, bytes });
+    return Object.freeze({ documentId: snapshot.documentId, revision: snapshot.revision, path: request.path, bytes });
   } });
 }
 
@@ -48,7 +48,7 @@ export async function prepareWorkbookAssets(source: WorkbookAssetSource, paths: 
   if (paths.length > limits.maxPaths) throw new DocumentError("ResourceLimitExceeded", "Workbook resource references exceed their request budget.");
   const unique = [...new Set(paths)];
   if (unique.length > limits.maxAssets) throw new DocumentError("ResourceLimitExceeded", "Workbook resources exceed their asset-count budget.");
-  const snapshot = source.snapshot, descriptors = new Map(snapshot.manifest.assets.map(asset => [asset.path, asset]));
+  const snapshot = source.snapshot, descriptors = new Map(snapshot.assets.map(asset => [asset.path, asset]));
   for (const path of unique) {
     const descriptor = descriptors.get(path);
     if (!descriptor) throw new DocumentError("AssetUnavailable", "A workbook display requested an undeclared resource.");
@@ -61,7 +61,7 @@ export async function prepareWorkbookAssets(source: WorkbookAssetSource, paths: 
   signal.addEventListener("abort", abort, { once: true });
   try {
     checkWindowCancellation(signal);
-    const { documentId, revision } = snapshot.manifest;
+    const { documentId, revision } = snapshot;
     for (const path of unique) {
       const maxBytes = Math.min(limits.maxAssetBytes, limits.maxBytes - total);
       if (maxBytes <= 0) throw new DocumentError("ResourceLimitExceeded", "Workbook resources exceed their cumulative byte budget.");

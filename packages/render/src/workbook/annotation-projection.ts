@@ -36,7 +36,7 @@ export interface WorkbookAnnotationProjectionLimits {
  * to the UI owner. Resolved/closed annotations remain addressable here. */
 export function projectWorkbookAnnotations(snapshot: LegacyWorkbookSnapshot, frame: WorkbookWindowFrame,
   dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }, input: WorkbookAnnotationProjectionLimits = {}): WorkbookAnnotationWindow {
-  checkWindowIdentity(frame, snapshot);
+  checkWindowIdentity(frame, snapshot.manifest);
   const limits = { maxAnnotations: 5000, maxRanges: 20_000, maxFragments: 20_000, ...input };
   if (Object.keys(input).some(key => !["maxAnnotations", "maxRanges", "maxFragments"].includes(key))
     || !Object.values(limits).every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Workbook annotation projection requires supported positive budgets.");

@@ -244,7 +244,7 @@ export async function measureWorkbookAutoRows(surface: Pick<WorkbookSurface, "so
   }
   async function measureWindows(reads: readonly LegacyWorkbookWindow[]): Promise<void> {
     for await (const [window, response] of autoRowReads(source, reads, Math.min(limits.maxCodeUnits, 8 * 1024 * 1024), signal)) {
-      checkWindowCancellation(signal); checkWindowIdentity(response, snapshot);
+      checkWindowCancellation(signal); checkWindowIdentity(response, snapshot.manifest);
       checkReuse();
       if (response.cells.length > window.rows * window.columns) throw new DocumentError("InvalidDocument", "Automatic row data exceeds its requested coordinates.");
       const seen = new Set<number>();

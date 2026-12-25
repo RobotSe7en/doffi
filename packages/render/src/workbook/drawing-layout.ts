@@ -1,6 +1,5 @@
 import { DocumentError, evaluatePresentationPreset } from "@doffi/core";
 import type { DeepReadonly, WorkbookNumberFormatter, WorkbookObject } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
 import { strokeAttributes } from "../drawing/appearance.js";
@@ -14,7 +13,7 @@ import type { WorkbookChartBinding, WorkbookChartDataDiagnostic } from "./chart-
 import { layoutWorkbookChart } from "./chart-layout.js";
 import type { WorkbookChartLayout } from "./chart-layout.js";
 import type { WorkbookChartViewDiagnostic } from "./chart-view.js";
-import type { WorkbookContentSources } from "./content-source.js";
+import type { WorkbookContentSources, WorkbookDrawingMetadata } from "./content-source.js";
 import type { WorkbookDrawingDimensions } from "./drawing.js";
 import { projectWorkbookDrawing, workbookDrawingRect } from "./drawing.js";
 import type { WorkbookDrawingProjection } from "./drawing.js";
@@ -98,7 +97,7 @@ export class WorkbookDrawingLayoutCache {
 /** Build one detached object layer against the same dimensions and pane frame
  * as the cells. Source order controls stacking. All panes share one candidate
  * resource lease, while each owns fresh view nodes, projections and SVG IDs. */
-export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: LegacyWorkbookSnapshot,
+export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookDrawingMetadata,
   frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, assetSource: WorkbookAssetSource, chartSource: WorkbookChartSource,
   formatter: WorkbookNumberFormatter, signal: AbortSignal, input: WorkbookDrawingLayoutLimits = {}, forPrint = false,
@@ -113,10 +112,10 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
     throw new DocumentError("InvalidOperation", "Drawing composition requires one connected surface and supported finite budgets.");
   checkWindowCancellation(signal); checkWindowIdentity(frame, snapshot);
   checkWindowIdentity(sources.identity, snapshot);
-  checkWindowIdentity(assetSource.snapshot.manifest, snapshot); checkWindowIdentity(chartSource, snapshot);
-  const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
+  checkWindowIdentity(assetSource.snapshot, snapshot); checkWindowIdentity(chartSource, snapshot);
+  const sheet = snapshot.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
   if (!sheet) throw new DocumentError("InvalidOperation", "Drawing composition requires its owning worksheet.");
-  const objects = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === frame.sheetId && (!forPrint || object.printable !== false));
+  const objects = (snapshot.workbook.objects ?? []).filter(object => object.sheetId === frame.sheetId && (!forPrint || object.printable !== false));
   const projection = sources.project(surface.source, objects.map(object => object.nodeId), limits.maxSourceNodes, true);
   const element = markViewNode(document.createElement("div")), images: HTMLImageElement[] = [], prepared: PreparedDrawing[] = [];
   element.dataset.officeView = "workbook-drawings"; element.style.cssText = `position:absolute;left:0;top:0;width:${frame.layout.widthPt}pt;height:${frame.layout.heightPt}pt;pointer-events:none`;
@@ -238,7 +237,7 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
       }
     }
     lease = await prepareAssets(prepared.flatMap(item => item.imagePath ? [item.imagePath] : []));
-    const charts = new Map((snapshot.metadata.workbook.charts ?? []).map(chart => [chart.chartId, chart])), bound = new Map(bindings.map(binding => [binding.chartId, binding]));
+    const charts = new Map((snapshot.workbook.charts ?? []).map(chart => [chart.chartId, chart])), bound = new Map(bindings.map(binding => [binding.chartId, binding]));
     for (const item of prepared) {
       await checkpoint();
       const { object, source, style, rect, orientation, shadow } = item;
@@ -291,7 +290,7 @@ export async function layoutWorkbookDrawings(surface: Pick<WorkbookSurface, "sou
         element.append(fragment); displayed.push(Object.freeze({ nodeId: object.nodeId, projection: part, ...(text ? { text } : {}) }));
       }
     }
-    const nativeNotes = !forPrint && snapshot.metadata.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible) ? await layoutWorkbookNoteBoxes(surface, snapshot, frame, dimensions, sources, signal, {
+    const nativeNotes = !forPrint && snapshot.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible) ? await layoutWorkbookNoteBoxes(surface, snapshot, frame, dimensions, sources, signal, {
       maxNodes: remaining(), maxSourceNodes: limits.maxSourceNodes, maxCodeUnits: Math.max(1, limits.maxCodeUnits - units), maxExtentPt: limits.maxExtentPt, maxObjects: Math.max(0, limits.maxObjects - prepared.length),
     }) : undefined;
     if (nativeNotes) { account(nativeNotes.nodes); units += nativeNotes.codeUnits; fonts.push(...nativeNotes.fonts); element.append(nativeNotes.element); extentWidth = Math.max(extentWidth, nativeNotes.extent.widthPt); extentHeight = Math.max(extentHeight, nativeNotes.extent.heightPt); }

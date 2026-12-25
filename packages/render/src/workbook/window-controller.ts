@@ -8,7 +8,7 @@ import type { WorkbookAnnotationProjectionLimits, WorkbookAnnotationWindow } fro
 import type { WorkbookChartSource } from "./chart-source.js";
 import { measureWorkbookColumnFont } from "./column-font.js";
 import type { WorkbookColumnFont } from "./column-font.js";
-import { WorkbookContentSources } from "./content-source.js";
+import { WorkbookContentSources, type WorkbookDrawingMetadata } from "./content-source.js";
 import { worksheetDimensions } from "./dimensions.js";
 import { layoutWorkbookDrawings } from "./drawing-layout.js";
 import type { WorkbookDrawingLayout, WorkbookDrawingLayoutLimits } from "./drawing-layout.js";
@@ -79,6 +79,7 @@ export interface WorkbookWindowOwnership { readonly measurements?: ReadonlyMap<s
  * A slow, failed or cancelled request never replaces the published window. */
 export class WorkbookWindowController {
   private readonly snapshot: LegacyWorkbookSnapshot;
+  private readonly drawingMetadata: WorkbookDrawingMetadata;
   private readonly content: WorkbookContentSources;
   private readonly options: WorkbookWindowControllerOptions;
   private readonly maxNodes: number;
@@ -116,13 +117,19 @@ export class WorkbookWindowController {
     this.classStyles = this.snapshot.styles.every(style => /^(?:\s*\.[a-zA-Z_][-\w]*\s*\{[^{}]*\}\s*)*$/.test(style.css));
     this.textCache = ownership.textCache ?? new WorkbookCellTextCache(input.read?.maxCells ?? 5000, Math.min(this.maxNodes, input.cells?.maxNodes ?? this.maxNodes), input.cells?.maxTextCodeUnits ?? 8 * 1024 * 1024, surface.fontProbes);
     this.skewCoefficient = maximumWorkbookSkew(surface.document);
-    checkWindowIdentity(providers.assets.snapshot.manifest, this.snapshot); checkWindowIdentity(providers.charts, this.snapshot);
-    if (providers.rules) checkWindowIdentity(providers.rules.snapshot.manifest, this.snapshot);
+    checkWindowIdentity(providers.assets.snapshot, this.snapshot.manifest); checkWindowIdentity(providers.charts, this.snapshot.manifest);
+    if (providers.rules) checkWindowIdentity(providers.rules.snapshot.manifest, this.snapshot.manifest);
     this.options = Object.freeze({ ...input, read: Object.freeze({ ...input.read }), cells: Object.freeze({ ...input.cells }), annotations: Object.freeze({ ...input.annotations }), autoRows: Object.freeze({ ...input.autoRows }),
       drawings: Object.freeze({ ...input.drawings, ...(input.drawings?.assets ? { assets: Object.freeze({ ...input.drawings.assets }) } : {}) }) });
     // Validate read limits before retaining auxiliary content or starting work.
     const probe = new WorkbookWindowLoader(providers.cells, this.options.read, true); probe.dispose();
-    this.content = new WorkbookContentSources(surface.document, this.snapshot);
+    const { manifest, metadata, annotations, content } = this.snapshot;
+    if (content && content.path !== manifest.content) throw new DocumentError("InvalidDocument", "Workbook auxiliary HTML does not match its validated source structure.");
+    this.drawingMetadata = {
+      documentId: manifest.documentId, revision: manifest.revision, assets: manifest.assets,
+      workbook: metadata.workbook, annotations, ...(content ? { contentHtml: content.html } : {}),
+    };
+    this.content = new WorkbookContentSources(surface.document, this.drawingMetadata, content?.path);
     this.readAhead = new WorkbookReadAhead(surface.document.defaultView!);
     for (const chunk of this.snapshot.manifest.chunks) {
       let rows = this.chunkRows.get(chunk.sheetId); if (!rows) { rows = new Set(); this.chunkRows.set(chunk.sheetId, rows); } rows.add(chunk.row);
@@ -230,7 +237,7 @@ export class WorkbookWindowController {
       const walker = this.surface.document.createTreeWalker(cells.element, 0xffff_ffff); let nodes = 1;
       while (walker.nextNode()) if (++nodes >= this.maxNodes) throw new DocumentError("ResourceLimitExceeded", "The combined workbook window exceeds its node budget.");
       if (nodes >= this.maxNodes) throw new DocumentError("ResourceLimitExceeded", "The combined workbook window has no remaining object-layer budget.");
-      drawings = await layoutWorkbookDrawings(this.surface, this.snapshot, frame, dimensions, this.content, this.providers.assets, this.providers.charts,
+      drawings = await layoutWorkbookDrawings(this.surface, this.drawingMetadata, frame, dimensions, this.content, this.providers.assets, this.providers.charts,
         this.formatter, abort.signal, { ...this.options.drawings, maxNodes: Math.min(this.maxNodes - nodes, this.options.drawings?.maxNodes ?? this.maxNodes) }, !!print);
       if (!current()) return false;
       nodes += drawings.nodes; cells.element.append(drawings.element);

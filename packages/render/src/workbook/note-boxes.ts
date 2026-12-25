@@ -1,5 +1,4 @@
 import { DocumentError } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { resolvePreviewFontsInScope } from "../fonts.js";
 import { addArrows, property } from "../drawing/appearance.js";
@@ -7,7 +6,7 @@ import { svgElement } from "../drawing/svg.js";
 import { markViewNode } from "../view-nodes.js";
 import { createWorkbookCommentText } from "./comment-text.js";
 import type { WorkbookCommentText } from "./comment-text.js";
-import type { WorkbookContentSources } from "./content-source.js";
+import type { WorkbookContentSources, WorkbookDrawingMetadata } from "./content-source.js";
 import type { WorkbookDrawingDimensions } from "./drawing.js";
 import { projectWorkbookDrawing, workbookDrawingRect } from "./drawing.js";
 import type { WorkbookDrawingProjection } from "./drawing.js";
@@ -29,13 +28,13 @@ export interface WorkbookNoteBoxLayout {
 /** Native, visible classic notes use their selected source box. The regular
  * comment panel remains responsible for hidden notes and modern threads.
  * Every pane owns fresh text and exact UTF-16 projections; no VML reaches DOM. */
-export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: LegacyWorkbookSnapshot,
+export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "source" | "view" | "fontProbes">, snapshot: WorkbookDrawingMetadata,
   frame: WorkbookWindowFrame, dimensions: WorkbookDrawingDimensions,
   sources: WorkbookContentSources, signal: AbortSignal,
   limits: { readonly maxNodes: number; readonly maxSourceNodes: number; readonly maxCodeUnits: number; readonly maxExtentPt: number; readonly maxObjects: number }): Promise<WorkbookNoteBoxLayout | undefined> {
-  if (!snapshot.metadata.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) return;
+  if (!snapshot.workbook.comments?.some(comment => comment.format === "classic" && comment.box?.visible)) return;
   const annotations = new Map(snapshot.annotations.map(annotation => [annotation.annotationId, annotation]));
-  const selected = (snapshot.metadata.workbook.comments ?? []).flatMap(comment => {
+  const selected = (snapshot.workbook.comments ?? []).flatMap(comment => {
     const annotation = annotations.get(comment.annotationId);
     return comment.format === "classic" && comment.box?.visible && annotation?.status !== "needs_reanchor"
       && annotation?.anchor.kind === "cells" && annotation.anchor.sheetId === frame.sheetId && annotation.bodyNodeId
@@ -129,7 +128,7 @@ export async function layoutWorkbookNoteBoxes(surface: Pick<WorkbookSurface, "so
             }
           }
           finally { content.remove(); measurement.remove(); nodes--; }
-          const fragment = createWorkbookDrawingFragment(document, item.bodyNodeId, part, frame.layout.widthPt, { rotationDegrees: 0, flipH: false, flipV: false, hidden: false }, snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId)!.rightToLeft, content);
+          const fragment = createWorkbookDrawingFragment(document, item.bodyNodeId, part, frame.layout.widthPt, { rotationDegrees: 0, flipH: false, flipV: false, hidden: false }, snapshot.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId)!.rightToLeft, content);
           account(count(fragment) - count(content)); fragment.dataset.officeView = "workbook-note"; fragment.style.zIndex = content.style.zIndex;
           if (partIndex) fragment.setAttribute("aria-hidden", "true"); else { fragment.setAttribute("role", "note"); if (item.box.altText) fragment.setAttribute("aria-label", item.box.altText); }
           element.append(fragment); notes.push(Object.freeze({ annotationId: item.annotation.annotationId, projection: part, text }));

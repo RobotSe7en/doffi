@@ -1,9 +1,12 @@
 import { DEFAULT_DOCUMENT_READ_LIMITS, DocumentError, SourceStyleResolver } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import { packagePath } from "../preview-package.js";
 import { markViewNode } from "../view-nodes.js";
 import { workbookDrawingOrientation } from "./drawing-view.js";
 import type { WorkbookDrawingOrientation } from "./drawing-view.js";
+
+export type WorkbookDrawingMetadata = Pick<WorkbookDisplayMetadata,
+  "documentId" | "revision" | "workbook" | "assets" | "annotations" | "contentHtml">;
 
 export interface WorkbookContentProjection {
   readonly nodes: number;
@@ -33,20 +36,19 @@ export class WorkbookContentSources {
   private readonly active = new Set<WorkbookContentProjection>();
   private readonly themeCssClass: string;
   private disposed = false;
-  constructor(private readonly document: Document, snapshot: LegacyWorkbookSnapshot, maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
-    this.version = { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision };
-    this.themeCssClass = snapshot.metadata.workbook.themeCssClass ?? "";
+  constructor(private readonly document: Document, snapshot: WorkbookDrawingMetadata, contentPath = "content.html", maxNodes: number = 100_000, maxCodeUnits: number = 8 * 1024 * 1024) {
+    this.version = { documentId: snapshot.documentId, revision: snapshot.revision };
+    this.themeCssClass = snapshot.workbook.themeCssClass ?? "";
     if (![maxNodes, maxCodeUnits].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Auxiliary source budgets must be positive safe integers.");
-    const content = snapshot.content;
+    const content = snapshot.contentHtml;
     if (!content) return;
-    if (content.path !== snapshot.manifest.content) invalid();
-    if (content.html.length > maxCodeUnits) throw new DocumentError("ResourceLimitExceeded", "Workbook auxiliary HTML exceeds its source budget.");
-    const template = document.createElement("template"); template.innerHTML = content.html;
+    if (content.length > maxCodeUnits) throw new DocumentError("ResourceLimitExceeded", "Workbook auxiliary HTML exceeds its source budget.");
+    const template = document.createElement("template"); template.innerHTML = content;
     const candidates = template.content.querySelectorAll<HTMLElement>('[data-office-kind="workbook-content"]');
     if (candidates.length !== 1) invalid();
     const root = candidates[0]!;
     if (!root.dataset.nodeId) invalid();
-    const stack = [{ node: root as Node, depth: 0 }], ids = new Set<string>(), assets = new Set(snapshot.manifest.assets.map(asset => asset.path));
+    const stack = [{ node: root as Node, depth: 0 }], ids = new Set<string>(), assets = new Set(snapshot.assets.map(asset => asset.path));
     const inlineStyles = new SourceStyleResolver([], { ...DEFAULT_DOCUMENT_READ_LIMITS, maxFileBytes: Math.max(DEFAULT_DOCUMENT_READ_LIMITS.maxFileBytes, maxCodeUnits * 4), maxPackageBytes: Math.max(DEFAULT_DOCUMENT_READ_LIMITS.maxPackageBytes, maxCodeUnits * 4) });
     let count = 0;
     while (stack.length) {
@@ -64,13 +66,13 @@ export class WorkbookContentSources {
       if (element.localName === "img") {
         const src = element.getAttribute("src"); if (!src) invalid();
         let path: string;
-        try { path = packagePath(src!, content.path); } catch { return invalid(); }
+        try { path = packagePath(src!, contentPath); } catch { return invalid(); }
         if (!assets.has(path)) invalid();
         this.images.set(id!, path); element.removeAttribute("src");
       }
       for (const child of [...node.childNodes].reverse()) stack.push({ node: child, depth: depth + 1 });
     }
-    const declared = new Set([...(snapshot.metadata.workbook.objects ?? []).map(object => object.nodeId), ...(snapshot.metadata.workbook.stories ?? []).map(story => story.rootNodeId)]);
+    const declared = new Set([...(snapshot.workbook.objects ?? []).map(object => object.nodeId), ...(snapshot.workbook.stories ?? []).map(story => story.rootNodeId)]);
     for (const node of root.childNodes) {
       if (node.nodeType === 3 && !node.textContent?.trim()) continue;
       const element = node as HTMLElement, id = element.dataset?.nodeId;

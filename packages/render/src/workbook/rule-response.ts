@@ -15,7 +15,7 @@ function invalid(): never { throw new DocumentError("InvalidDocument", "The work
 export function checkedWorkbookRules(value: unknown, request: WorkbookRuleReadRequest, snapshot: LegacyWorkbookSnapshot): WorkbookRuleReadResponse {
   if (!isRecord(value) || !keys(value, ["documentId", "revision", "sheetId", "cells", "steps", "readCells", "evaluatedCells"])
     || typeof value.documentId !== "string" || !Number.isSafeInteger(value.revision) || value.sheetId !== request.sheetId || !Array.isArray(value.cells)) invalid();
-  checkWindowIdentity(value as unknown as { documentId: string; revision: number }, snapshot);
+  checkWindowIdentity(value as unknown as { documentId: string; revision: number }, snapshot.manifest);
   for (const [name, maximum] of [["steps", request.maxSteps], ["readCells", request.maxValues], ["evaluatedCells", request.maxValues]] as const)
     if (!Number.isSafeInteger(value[name]) || (value[name] as number) < 0 || (value[name] as number) > maximum) invalid();
   if (value.cells.length > request.maxCells) throw new DocumentError("ResourceLimitExceeded", "Workbook rule results exceed their coordinate budget.");

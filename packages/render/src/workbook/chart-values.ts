@@ -1,6 +1,6 @@
+import type { WorkbookDrawingMetadata } from "./content-source.js";
 import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WorkbookChart, WorkbookChartVector, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookValue } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
 import type { BasicChartData } from "../chart.js";
 import { checkWindowIdentity } from "./window-source.js";
 import type { WorkbookChartCell, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartReferenceData, WorkbookChartReferenceSlot } from "./chart-source.js";
@@ -46,16 +46,16 @@ const slotKey = (role: Role, seriesId?: string): string => `${role}:${seriesId ?
  * and errors stay distinct; removing a source position retains its original
  * index for point styling. Reference caches are never consulted, including
  * when a current reference is unresolved or a formula result is stale. */
-export function bindWorkbookChartData(snapshot: LegacyWorkbookSnapshot, response: WorkbookChartReadResponse, formatter: WorkbookNumberFormatter,
+export function bindWorkbookChartData(snapshot: WorkbookDrawingMetadata, response: WorkbookChartReadResponse, formatter: WorkbookNumberFormatter,
   input: Partial<WorkbookChartBindingLimits> = {}): readonly WorkbookChartBinding[] {
   checkWindowIdentity(response, snapshot);
   const limits = { maxCharts: 128, maxReferences: 5000, maxPoints: 50_000, maxCodeUnits: 8 * 1024 * 1024, ...input };
   if (Object.keys(input).some(key => !["maxCharts", "maxReferences", "maxPoints", "maxCodeUnits"].includes(key)) || !Object.values(limits).every(value => Number.isSafeInteger(value) && value > 0))
     throw new DocumentError("InvalidOperation", "Workbook chart binding requires positive supported budgets.");
   if (response.charts.length > limits.maxCharts) throw new DocumentError("ResourceLimitExceeded", "Workbook chart binding exceeds its chart budget.");
-  const charts = new Map((snapshot.metadata.workbook.charts ?? []).map(chart => [chart.chartId, chart]));
-  const owners = new Map((snapshot.metadata.workbook.objects ?? []).filter(object => object.kind === "chart").map(object => [object.chartId, object.sheetId]));
-  const formats = new Map(snapshot.metadata.workbook.numberFormats.map(format => [format.formatId, format]));
+  const charts = new Map((snapshot.workbook.charts ?? []).map(chart => [chart.chartId, chart]));
+  const owners = new Map((snapshot.workbook.objects ?? []).filter(object => object.kind === "chart").map(object => [object.chartId, object.sheetId]));
+  const formats = new Map(snapshot.workbook.numberFormats.map(format => [format.formatId, format]));
   let points = 0, derivedPoints = 0, units = 0, references = 0;
   const accountPoints = (count: number, derived = false): void => {
     if (derived) derivedPoints += count; else points += count;

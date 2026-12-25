@@ -69,7 +69,7 @@ export function checkDeclarations(packages) {
     if (checked.has(target)) return;
     checked.add(target);
     const name = target.getName();
-    if (forbidden.has(target) || /^(?:LegacyWorkbook(?:Model|Cell|Snapshot|Window)|WorkbookModel|ContentDocumentModel)$/.test(name)) {
+    if (forbidden.has(target) || /^(?:LegacyWorkbook(?:Model|Cell|Snapshot|Window)|Workbook(?:Model|ReadView|DisplayMetadata|Projection|DisplayCell)|ContentDocumentModel)$/.test(name)) {
       errors.add("Internal signature " + [...chain, name].join(" -> "));
       return;
     }

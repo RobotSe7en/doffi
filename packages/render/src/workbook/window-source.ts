@@ -24,8 +24,9 @@ export function windowLimits(input: Partial<WorkbookWindowLimits> = {}): Workboo
   if (Object.keys(input).some(key => !Object.hasOwn(DEFAULT_WINDOW_LIMITS, key)) || !Object.values(result).every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Workbook window limits must be supported positive safe integers.");
   return Object.freeze(result);
 }
-export function checkWindowIdentity(source: { readonly documentId: string; readonly revision: number }, snapshot: LegacyWorkbookSnapshot): void {
-  if (source.documentId !== snapshot.manifest.documentId || source.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Workbook window data belongs to another document or revision.");
+type WorkbookIdentity = Pick<WorkbookWindowRequest, "documentId" | "revision">;
+export function checkWindowIdentity(source: WorkbookIdentity, expected: WorkbookIdentity): void {
+  if (source.documentId !== expected.documentId || source.revision !== expected.revision) throw new DocumentError("RevisionConflict", "Workbook window data belongs to another document or revision.");
 }
 export function checkWindowCancellation(signal: AbortSignal): void {
   if (signal.aborted) throw new DocumentError("OperationCancelled", "The workbook window read was cancelled.");
@@ -37,7 +38,7 @@ export function cellSourceUnits(cell: LegacyWorkbookCell): number {
 /** Check the whole batch before reading its first cell. Coordinate expansion is
  * bounded by the viewport budget, including sparse gaps and repeated queries. */
 function validateRequest(request: WorkbookWindowRequest, snapshot: LegacyWorkbookSnapshot): void {
-  checkWindowIdentity(request, snapshot); windowLimits({ maxCells: request.maxCells, maxCodeUnits: request.maxCodeUnits });
+  checkWindowIdentity(request, snapshot.manifest); windowLimits({ maxCells: request.maxCells, maxCodeUnits: request.maxCodeUnits });
   const sheets = new Set(snapshot.metadata.workbook.sheets.map(sheet => sheet.sheetId)); let total = 0;
   if (request.windows.length > request.maxCells) throw new DocumentError("ResourceLimitExceeded", "Too many workbook window queries.");
   for (const window of request.windows) {
