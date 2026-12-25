@@ -141,7 +141,7 @@ export async function readWorkbookRules(model: WorkbookReadView, input: Workbook
   const remainingUnits = (): number => { checkLimit(units, limits.maxCodeUnits); return limits.maxCodeUnits - units; };
   const remainingSteps = (): number => { checkLimit(steps + 1, limits.maxSteps); return limits.maxSteps - steps; };
   function current(coordinate: WorkbookCoordinate, owner = sheetId): WorkbookRuleValue {
-    step(); const key = JSON.stringify([owner, coordinateKey(coordinate)]), known = currentValues.get(key); if (known) return known;
+    step(); const key = owner + "\0" + coordinateKey(coordinate), known = currentValues.get(key); if (known) return known;
     checkLimit(currentValues.size + 1, limits.maxValues);
     const value = accept(evaluator.cell({ ...location(coordinate), sheetId: owner }, { ...(signal ? { signal } : {}), maxSteps: remainingSteps(), maxCodeUnits: remainingUnits() })); currentValues.set(key, value); return value;
   }
@@ -258,6 +258,6 @@ export async function readWorkbookRules(model: WorkbookReadView, input: Workbook
       cells.push({ row: coordinate.row, column: coordinate.column, current: value, conditional: conditionalResults, ...(validationResult ? { validation: validationResult } : {}) });
       await yieldIfNeeded();
     }
-    step(); return freeze({ documentId, revision, sheetId, cells, steps, readCells, evaluatedCells: currentValues.size });
+    step(); model.assertCurrent(); return freeze({ documentId, revision, sheetId, cells, steps, readCells, evaluatedCells: currentValues.size });
   } finally { evaluator.dispose(); currentValues.clear(); samples.clear(); }
 }

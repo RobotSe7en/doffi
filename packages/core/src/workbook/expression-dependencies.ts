@@ -3,7 +3,13 @@ import type { WorkbookReadView } from "./read-view.js";
 import type { FormulaExpression } from "./formula.js";
 import { parseFormula } from "./formula.js";
 import { type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
-import type { WorkbookDefinedName } from "../contracts/workbook.js";
+import type { WorkbookAutoFilter, WorkbookDefinedName } from "../contracts/workbook.js";
+
+export function filterInputs(sheetId: string, filter: DeepReadonly<WorkbookAutoFilter>, add: (area: WorkbookReferenceArea) => void): void {
+  if (filter.range.from.row >= filter.range.to.row) return;
+  for (const { column, criterion } of filter.columns) if (criterion)
+    add({ sheetId, from: { row: filter.range.from.row + 1, column }, to: { row: filter.range.to.row, column } });
+}
 
 /** Shared, bounded source-reference discovery for calculation and validation.
  * Reference rectangles stay compact; function evaluation remains separate. */
@@ -17,7 +23,7 @@ export function workbookExpressionDependencies(model: Pick<WorkbookReadView, "re
     const identity = [area.sheetId, area.from.row, area.from.column, area.to.row, area.to.column].join(".");
     if (!seen.has(identity)) { seen.add(identity); add(area); }
   };
-  const pending: { ast: FormulaExpression; at: WorkbookReferenceLocation; names: readonly string[]; context: WorkbookNameContext }[] = [{ ast: expression, at: origin, names: [], context: options.context ?? {} }];
+  const pending: { ast: FormulaExpression; at: WorkbookReferenceLocation; names: readonly { nameId: string; sheetId: string; unbound: boolean }[]; context: WorkbookNameContext }[] = [{ ast: expression, at: origin, names: [], context: options.context ?? {} }];
   while (pending.length) {
     step(); const { ast, at, names, context } = pending.pop()!;
     if (ast.kind === "call") {
@@ -30,9 +36,7 @@ export function workbookExpressionDependencies(model: Pick<WorkbookReadView, "re
         }
       }
       if (name === "SUBTOTAL" && options.includeFilterRanges !== false) for (const sheet of sheets) for (const filter of [...sheet.autoFilter ? [sheet.autoFilter] : [], ...sheet.tables?.flatMap(table => table.autoFilter ? [table.autoFilter] : []) ?? []]) {
-        for (const column of filter.columns) if (column.criterion && filter.range.from.row < filter.range.to.row) {
-          step(); emit({ sheetId: sheet.sheetId, from: { row: filter.range.from.row + 1, column: column.column }, to: { row: filter.range.to.row, column: column.column } });
-        }
+        filterInputs(sheet.sheetId, filter, area => { step(); emit(area); });
       }
       for (const argument of ast.arguments) if (argument) pending.push({ ast: argument, at, names, context });
     } else if (ast.kind === "unary") pending.push({ ast: ast.operand, at, names, context });
@@ -49,8 +53,8 @@ export function workbookExpressionDependencies(model: Pick<WorkbookReadView, "re
         if (boundName?.kind === "name") {
           const definition = boundName.definition;
           options.onName?.(definition, boundName.location, boundName.context);
-          const identity = JSON.stringify([definition.nameId, boundName.location.sheetId, boundName.context.unboundSheet === true]);
-          if (!names.includes(identity)) pending.push({ ast: parseFormula(definition.expression, definition.origin), at: boundName.location, names: [...names, identity], context: boundName.context });
+          const identity = { nameId: definition.nameId, sheetId: boundName.location.sheetId, unbound: !!boundName.context.unboundSheet };
+          if (!names.some(item => item.nameId === identity.nameId && item.sheetId === identity.sheetId && item.unbound === identity.unbound)) pending.push({ ast: parseFormula(definition.expression, definition.origin), at: boundName.location, names: [...names, identity], context: boundName.context });
         }
       }
     }

@@ -56,7 +56,10 @@ export function printReadView(model: LegacyWorkbookModel): WorkbookReadView {
     documentId: manifest.documentId, revision: manifest.revision, topologyRevision: 0, owner: model,
     residency: { size: chunks.length, evictionVersion: 0 }, workbook: metadata.workbook,
     ...(metadata.locale ? { locale: metadata.locale } : {}), references: workbookReferences(metadata.workbook),
-    assertCurrent() {}, getCell: model.getCell, readWindow: model.readWindow, storedCells: scan, displayCells: scan,
+    assertCurrent() {}, getCell: model.getCell, readWindow: model.readWindow, displayCells: scan,
+    *storedCells(area) {
+      for (const cell of scan(area)) if (cell.formula || cell.value.type !== "blank") yield cell;
+    },
     *formulaCells() {
       for (const { sheetId, path } of chunks) for (const { row, column } of source.chunks.get(path)!.formulaLocations())
         yield { sheetId, row, column, expression: model.getCell(sheetId, row, column)!.formula!.expression };

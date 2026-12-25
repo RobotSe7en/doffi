@@ -41,17 +41,16 @@ interface FormulaRecord { readonly key: string; readonly location: WorkbookRefer
   readonly dependencies: readonly DeepReadonly<WorkbookReferenceArea>[]; readonly lazy: boolean; readonly volatile: boolean }
 interface Graph { readonly model: WorkbookReadView; readonly records: Map<string, FormulaRecord>;
   readonly reverse: WorkbookDependencyIndex; readonly points: WorkbookDependencyIndex; readonly dependencies: number; readonly volatile: boolean }
-interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly contextKey: string; readonly localeKey: string;
+interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly context: WorkbookScalarContext; readonly localeKey: string;
   readonly expressionCodeUnits: number; readonly outputCodeUnits: number }
-interface BatchState extends CalculationSeed { readonly context: WorkbookScalarContext }
 
 // The private brand survives disposal of the calculator. Neither copying public
 // fields nor inheriting the result prototype conveys ownership of its values.
 const publishBatch = Symbol();
-let batchState: (result: WorkbookCalculationResult) => BatchState;
+let batchState: (result: WorkbookCalculationResult) => CalculationSeed;
 class CalculationBatch {
-  readonly #state: BatchState;
-  constructor(token: symbol, state: BatchState, result: WorkbookCalculationResult) {
+  readonly #state: CalculationSeed;
+  constructor(token: symbol, state: CalculationSeed, result: WorkbookCalculationResult) {
     if (token !== publishBatch) throw new DocumentError("InvalidOperation", "Only a calculator can publish a batch.");
     this.#state = state;
     Object.defineProperties(this, Object.getOwnPropertyDescriptors(result));
@@ -92,7 +91,7 @@ export function createWorkbookCalculator(source: WorkbookReadView | (() => Workb
   let provider: (() => WorkbookReadView) | undefined = typeof source === "function" ? source : () => source;
   const seed = previous === undefined ? undefined : batchState(previous);
   if (seed && seed.graph.model !== current()) throw new DocumentError("RevisionConflict", "The calculation seed belongs to another workbook capture.");
-  let graph = seed?.graph, values: ReadonlyMap<string, ScalarResolved> = seed?.values ?? new Map(), contextKey = seed?.contextKey ?? "", localeKey = seed?.localeKey ?? "", batch = previous?.batchId ?? 0, publishedBatch = batch;
+  let graph = seed?.graph, values: ReadonlyMap<string, ScalarResolved> = seed?.values ?? new Map(), clock = seed?.context.now, localeKey = seed?.localeKey ?? "", batch = previous?.batchId ?? 0, publishedBatch = batch;
   let expressionCodeUnits = seed?.expressionCodeUnits ?? 0, outputCodeUnits = seed?.outputCodeUnits ?? 0;
   function current(): WorkbookReadView { if (!provider) throw new DocumentError("InvalidOperation", "This workbook calculator has been disposed."); const view = provider(); view.assertCurrent(); return view; }
   function recordResult(model: WorkbookReadView, location: WorkbookReferenceLocation, result?: ScalarResolved, resultBatch = publishedBatch): WorkbookCalculatedCell {
@@ -149,14 +148,16 @@ export function createWorkbookCalculator(source: WorkbookReadView | (() => Workb
         const result: WorkbookCalculationResult = Object.freeze({ documentId: model.documentId, revision: model.revision, batchId: mine, engineVersion: WORKBOOK_CALCULATION_VERSION,
           get cells() { return cells ??= Object.freeze([...next.records.values()].map(record => recordResult(model, record.location, calculatedValues.get(record.key)!, mine))); },
           calculated, reused, steps, dependencies: next.dependencies, codeUnits: units, readCells: readCells.size });
-        guard(); graph = next; values = calculatedValues; contextKey = JSON.stringify(calculationContext); localeKey = resolvedLocale; publishedBatch = mine;
+        guard(); graph = next; values = calculatedValues; clock = calculationContext.now; localeKey = resolvedLocale; publishedBatch = mine;
         expressionCodeUnits = nextExpressionUnits; outputCodeUnits = nextOutputUnits;
         return new CalculationBatch(publishBatch, {
           graph: next, values: calculatedValues, context: calculationContext,
-          contextKey, localeKey, expressionCodeUnits, outputCodeUnits,
+          localeKey, expressionCodeUnits, outputCodeUnits,
         }, result);
       };
-      if (graph?.model === model && !changedLocale && (JSON.stringify(calculationContext) === contextKey || !graph.volatile)) {
+      const sameClock = calculationContext.now?.unixMilliseconds === clock?.unixMilliseconds &&
+        calculationContext.now?.utcOffsetMinutes === clock?.utcOffsetMinutes;
+      if (graph?.model === model && !changedLocale && (sameClock || !graph.volatile)) {
         checkLimit(graph.records.size, limits.maxFormulas); checkLimit(graph.dependencies, limits.maxDependencies);
         // The completed seed already measured these immutable records and
         // values. Charge the full budget without visiting every formula again.
@@ -313,6 +314,6 @@ export function createWorkbookCalculator(source: WorkbookReadView | (() => Workb
       try { for (let result = iterator.next();; result = iterator.next()) if (result.done) return result.value; }
       finally { const cleanup: Iterator<unknown> = iterator; cleanup.return?.(); }
     },
-    dispose(): void { provider = undefined; graph = undefined; values = new Map(); contextKey = ""; localeKey = ""; batch++; },
+    dispose(): void { provider = undefined; graph = undefined; values = new Map(); clock = undefined; localeKey = ""; batch++; },
   });
 }

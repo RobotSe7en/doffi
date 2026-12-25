@@ -268,9 +268,10 @@ export class WorkbookFormulaEngine {
      * can be evicted without losing an updated cache on export or reload. */
     restoreResults(updates: readonly RangeFormulaUpdate[]): void {
         for (const entry of updates) {
-            if (!entry.expression || this.formulas.get(key(entry.at))?.expression !== entry.expression) continue;
-            if (entry.result) this.cacheResult(ownWorkbookRecord(entry));
-            else this.clearPublishedValue(entry.at);
+            const formula = this.formulas.get(key(entry.at));
+            if (!formula || formula.expression !== entry.expression) continue;
+            if (entry.result) this.cacheResult({ at: formula.at, expression: formula.expression, result: { ...entry.result } });
+            else this.clearPublishedValue(formula.at);
         }
     }
     results(): readonly RangeFormulaUpdate[] { return [...this.calculated.values()]; }
@@ -328,7 +329,7 @@ export class WorkbookFormulaEngine {
     publishRange(updates: readonly PreparedUpdate[]): void {
         for (const { templateId, ...entry } of updates) {
             this.indexFormula(entry.at, entry.expression, templateId);
-            if (entry.result) this.cacheResult(ownWorkbookRecord(entry));
+            if (entry.result) this.cacheResult(entry);
             else this.clearPublishedValue(entry.at);
         }
     }
@@ -487,7 +488,7 @@ export class WorkbookFormulaEngine {
         return [...owners].map(owner => this.formulas.get(owner)!.at);
     }
     formulaIndex() { return [...this.formulas.values()].map(({ at, expression }) => ({ ...at, expression })); }
-    recalculate(changes: readonly WorkbookReferenceLocation[]): readonly WorkbookReferenceLocation[] {
+    recalculate(changes: readonly WorkbookReferenceLocation[], scope: "dependents" | "selected" = "dependents"): readonly WorkbookReferenceLocation[] {
         // A decision-only batch has no cell dependencies to discover.
         if (!changes.length) return [];
         this.ensureIndex();
@@ -496,6 +497,7 @@ export class WorkbookFormulaEngine {
             const at = queue[i]!;
             if (this.formulas.has(key(at)))
                 affected.add(key(at));
+            if (scope === "selected") continue;
             for (const owner of this.dependencies.query({ sheetId: at.sheetId, from: at, to: at }, () => { }))
                 if (!affected.has(owner)) {
                     affected.add(owner);
@@ -540,11 +542,14 @@ export class WorkbookFormulaEngine {
         this.metadata = freeze({ ...this.metadata, sheets: this.metadata.sheets.map(value => value === sheet ? updated : value) });
         this.dirtyFilterDependencies = this.visibilityDependent.size > 0;
     }
-    recalculateFilterChanges(): readonly WorkbookReferenceLocation[] {
+    visibilityTargets(): WorkbookReferenceLocation[] {
         this.ensureIndex();
-        if (this.visibilityDependent.size === 0)
-            return [];
-        return this.recalculate([...this.visibilityDependent].map(owner => this.formulas.get(owner)!.at));
+        return [...this.visibilityDependent].map(owner => this.formulas.get(owner)!.at);
+    }
+    assertLoaded(areas: readonly WorkbookReferenceArea[]): void { this.index.assertLoaded(areas); }
+    recalculateFilterChanges(): readonly WorkbookReferenceLocation[] {
+        const targets = this.visibilityTargets();
+        return targets.length ? this.recalculate(targets) : [];
     }
     changedCells(): readonly WorkbookReferenceLocation[] { return [...this.changed.values()].map(value => ({ ...value })); }
     dispose(): void { this.formatter.dispose(); this.formulas.clear(); }
@@ -552,17 +557,20 @@ export class WorkbookFormulaEngine {
 
 /** Scoped planning and refresh for native chart caches. The caller loads the
  * returned inputs before calculation. No formula engine crosses the package API. */
-export function prepareWorkbookChartCalculation(store: ColumnarWorkbookStore) {
+export function prepareWorkbookChartCalculation(store: ColumnarWorkbookStore,
+    filters?: ReadonlyMap<string, import("./filter-state.js").WorkbookFilterState>) {
     const engine = new WorkbookFormulaEngine(store);
+    for (const [sheetId, state] of filters ?? []) engine.updateAutoFilter(sheetId, state.autoFilter);
     return {
         resolve: engine.references.resolve.bind(engine.references),
         plan(areas: readonly WorkbookReferenceArea[]) {
             const required = engine.requiredAreas(engine.formulaLocations(areas), "upstream");
             return { required, locations: engine.formulaLocations([...areas, ...required]) };
         },
-        calculate(filters: ReadonlyMap<string, import("./filter-state.js").WorkbookFilterState>, locations?: readonly WorkbookReferenceLocation[]) {
-            for (const [sheetId, state] of filters) engine.updateAutoFilter(sheetId, state.autoFilter);
-            const calculatedCells = engine.recalculate(locations ?? engine.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column })));
+        calculate(locations?: readonly WorkbookReferenceLocation[]) {
+            // Chart refresh is a read of a selected closure. Traversing reverse
+            // edges would also evaluate dependents outside the admission plan.
+            const calculatedCells = engine.recalculate(locations ?? engine.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column })), "selected");
             return { calculatedCells, view: engine.capture() };
         },
         dispose: () => engine.dispose(),

@@ -142,7 +142,7 @@ export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, s
     if (!sources.length) return {references:0,points:0,calculatedCells:[]};
     // A chart may name a distant, otherwise cold sheet. Resolve only its data
     // dependencies before the synchronous native cache writer projects cells.
-    const calculation = prepareWorkbookChartCalculation(session.store);
+    const calculation = prepareWorkbookChartCalculation(session.store, filters);
     try {
         const areas = sources.flatMap(chart => chart.references.flatMap(source => {
             const resolved = calculation.resolve(source.expression, {sheetId:source.originSheetId ?? chart.sheetId,row:0,column:0});
@@ -159,76 +159,77 @@ export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, s
                 }
         }
         if (ids.size) await session.ensureChunksLoaded([...ids]);
-        return refreshWorkbookChartCaches(files,shared,session.store,filters,limits,sources,locations);
+        return writeChartCaches(files, limits, sources, calculation, locations);
     } finally { calculation.dispose(); }
 }
 
-export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookSharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookFilterState>, limits: Limits, sources: ChartSource[] = readChartSources(files,shared,limits), locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
-    if (!sources.length)
-        return { references: 0, points: 0, calculatedCells: [] };
-    const calculation = prepareWorkbookChartCalculation(store);
-    try {
-        const { calculatedCells, view } = calculation.calculate(filters, locations);
-        const fresh = new Set(calculatedCells.map(locationKey));
-        let pointCount = 0, referenceCount = 0;
-        for (const chart of sources) {
-            let projectedBytes = nativeTextLength(chart.source, chart.encoding) + (chart.encoding === "utf-8" ? (chart.utf8Bom ? 3 : 0) : 2);
-            const patches: {
-                slot: CacheSlot;
-                text: string;
-            }[] = [];
-            for (let i = 0; i < chart.references.length; i++) {
-                const source = chart.references[i]!, slot = chart.slots[i]!, origin = { sheetId: source.originSheetId ?? chart.sheetId, row: 0, column: 0 };
-                const resolved = calculation.resolve(source.expression, origin);
-                if (resolved.kind !== "ranges")
-                    unavailable(chart.part, "A current chart reference cannot be resolved without guessing.");
-                const count = resolved.areas.reduce((sum, area) => sum + (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1), 0);
-                if (count > limits.source.maxNodes - pointCount)
-                    limited();
-                pointCount += count;
-                referenceCount++;
-                const p = slot.prefix, format = source.valueType === "number" ? textElement(p + "formatCode", xstring(source.cache?.numberFormat ?? "General")) : "";
-                const pointFormats = new Map(source.cache?.points.filter(point => point.numberFormat !== undefined).map(point => [point.index, point.numberFormat!]) ?? []);
-                const points: string[] = [];
-                let index = 0, cacheBytes = nativeTextLength(element(p + (slot.numeric ? "numCache" : "strCache"), format + empty(p + "ptCount", { val: count })), chart.encoding);
-                for (const area of resolved.areas)
-                    for (let row = area.from.row; row <= area.to.row; row++)
-                        for (let column = area.from.column; column <= area.to.column; column++, index++) {
-                            const at = { sheetId: area.sheetId, row, column }, cell = view.getCell(at.sheetId, row, column);
-                            if (cell?.formula && !fresh.has(locationKey(at)))
-                                unavailable(chart.part, "A chart's formula cell cannot be recalculated by the current source model.");
-                            if (!cell || cell.value.type === "blank" || source.valueType === "number" && cell.value.type === "text") continue;
-                            const value = cell.value.value;
-                            const rendered = typeof value === "boolean" ? source.valueType === "text" ? value ? "TRUE" : "FALSE" : String(Number(value)) : String(value);
-                            const pointFormat = pointFormats.get(index);
-                            const point = element(p + "pt", textElement(p + "v", xstring(rendered)), { idx: index, ...pointFormat !== undefined ? { formatCode: xstring(pointFormat) } : {} });
-                            cacheBytes += nativeTextLength(point, chart.encoding);
-                            if (cacheBytes > limits.native.maxMetadataBytes)
-                                limited();
-                            points.push(point);
-                        }
-                const cache = element(p + (slot.numeric ? "numCache" : "strCache"), format + empty(p + "ptCount", { val: count }) + points.join(""));
-                if (chart.encoding === "utf-8" ? utf8ByteLength(cache) > limits.native.maxMetadataBytes : cache.length * 2 > limits.native.maxMetadataBytes)
-                    limited();
-                projectedBytes += nativeTextLength(cache, chart.encoding) - nativeTextLength(chart.source.slice(slot.start, slot.end), chart.encoding);
-                if (projectedBytes > limits.native.maxMetadataBytes)
-                    limited();
-                patches.push({ slot, text: cache });
-            }
-            patches.sort((a, b) => b.slot.start - a.slot.start);
-            let output = chart.source;
-            for (const { slot, text } of patches)
-                output = output.slice(0, slot.start) + text + output.slice(slot.end);
-            const bytes = encodeChartSource(output, chart.encoding, chart.utf8Bom);
-            if (bytes.length > limits.native.maxMetadataBytes)
+export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookSharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookFilterState>, limits: Limits): WorkbookChartCacheUpdate {
+    const sources = readChartSources(files, shared, limits);
+    if (!sources.length) return { references: 0, points: 0, calculatedCells: [] };
+    const calculation = prepareWorkbookChartCalculation(store, filters);
+    try { return writeChartCaches(files, limits, sources, calculation); }
+    finally { calculation.dispose(); }
+}
+
+function writeChartCaches(files: Map<string, Uint8Array>, limits: Limits, sources: ChartSource[],
+    calculation: ReturnType<typeof prepareWorkbookChartCalculation>, locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
+    const { calculatedCells, view } = calculation.calculate(locations);
+    const fresh = new Set(calculatedCells.map(locationKey));
+    let pointCount = 0, referenceCount = 0;
+    for (const chart of sources) {
+        let projectedBytes = nativeTextLength(chart.source, chart.encoding) + (chart.encoding === "utf-8" ? (chart.utf8Bom ? 3 : 0) : 2);
+        const patches: {
+            slot: CacheSlot;
+            text: string;
+        }[] = [];
+        for (let i = 0; i < chart.references.length; i++) {
+            const source = chart.references[i]!, slot = chart.slots[i]!, origin = { sheetId: source.originSheetId ?? chart.sheetId, row: 0, column: 0 };
+            const resolved = calculation.resolve(source.expression, origin);
+            if (resolved.kind !== "ranges")
+                unavailable(chart.part, "A current chart reference cannot be resolved without guessing.");
+            const count = resolved.areas.reduce((sum, area) => sum + (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1), 0);
+            if (count > limits.source.maxNodes - pointCount)
                 limited();
-            files.set(chart.part, bytes);
+            pointCount += count;
+            referenceCount++;
+            const p = slot.prefix, format = source.valueType === "number" ? textElement(p + "formatCode", xstring(source.cache?.numberFormat ?? "General")) : "";
+            const pointFormats = new Map(source.cache?.points.filter(point => point.numberFormat !== undefined).map(point => [point.index, point.numberFormat!]) ?? []);
+            const points: string[] = [];
+            let index = 0, cacheBytes = nativeTextLength(element(p + (slot.numeric ? "numCache" : "strCache"), format + empty(p + "ptCount", { val: count })), chart.encoding);
+            for (const area of resolved.areas)
+                for (let row = area.from.row; row <= area.to.row; row++)
+                    for (let column = area.from.column; column <= area.to.column; column++, index++) {
+                        const at = { sheetId: area.sheetId, row, column }, cell = view.getCell(at.sheetId, row, column);
+                        if (cell?.formula && !fresh.has(locationKey(at)))
+                            unavailable(chart.part, "A chart's formula cell cannot be recalculated by the current source model.");
+                        if (!cell || cell.value.type === "blank" || source.valueType === "number" && cell.value.type === "text") continue;
+                        const value = cell.value.value;
+                        const rendered = typeof value === "boolean" ? source.valueType === "text" ? value ? "TRUE" : "FALSE" : String(Number(value)) : String(value);
+                        const pointFormat = pointFormats.get(index);
+                        const point = element(p + "pt", textElement(p + "v", xstring(rendered)), { idx: index, ...pointFormat !== undefined ? { formatCode: xstring(pointFormat) } : {} });
+                        cacheBytes += nativeTextLength(point, chart.encoding);
+                        if (cacheBytes > limits.native.maxMetadataBytes)
+                            limited();
+                        points.push(point);
+                    }
+            const cache = element(p + (slot.numeric ? "numCache" : "strCache"), format + empty(p + "ptCount", { val: count }) + points.join(""));
+            if (chart.encoding === "utf-8" ? utf8ByteLength(cache) > limits.native.maxMetadataBytes : cache.length * 2 > limits.native.maxMetadataBytes)
+                limited();
+            projectedBytes += nativeTextLength(cache, chart.encoding) - nativeTextLength(chart.source.slice(slot.start, slot.end), chart.encoding);
+            if (projectedBytes > limits.native.maxMetadataBytes)
+                limited();
+            patches.push({ slot, text: cache });
         }
-        return { references: referenceCount, points: pointCount, calculatedCells };
+        patches.sort((a, b) => b.slot.start - a.slot.start);
+        let output = chart.source;
+        for (const { slot, text } of patches)
+            output = output.slice(0, slot.start) + text + output.slice(slot.end);
+        const bytes = encodeChartSource(output, chart.encoding, chart.utf8Bom);
+        if (bytes.length > limits.native.maxMetadataBytes)
+            limited();
+        files.set(chart.part, bytes);
     }
-    finally {
-        calculation.dispose();
-    }
+    return { references: referenceCount, points: pointCount, calculatedCells };
 }
 function encodeChartSource(source: string, encoding: ChartSource["encoding"], utf8Bom: boolean): Uint8Array { if (encoding === "utf-8") {
     const bytes = encodeUtf8(source);

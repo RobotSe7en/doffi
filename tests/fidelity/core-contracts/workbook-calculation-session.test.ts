@@ -1,0 +1,259 @@
+import { expect, it, vi } from "vitest";
+import { createWorkbookReadView, prepareWorkbookChartCalculation, readWorkbookRules } from "../../../packages/core/src/internal.js";
+import { DEFAULT_WORKBOOK_RULE_LIMITS } from "../../../packages/core/src/workbook/rule-reader.js";
+import {
+  ColumnarWorkbookStore, WorkbookFormulaEngine, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
+  type WorkbookCell, type WorkbookSharedData, type WorkbookNativeVisualRule,
+} from "../../../packages/core/src/workbook/columnar/index.js";
+import { RangeTask } from "../../../packages/core/src/workbook/columnar/range-task.js";
+import type { KernelValue } from "../../../packages/core/src/kernel/types.js";
+import * as scalar from "../../../packages/core/src/workbook/scalar.js";
+
+const origin = { row: 0, column: 0 };
+const at = (row = 0, column = 0) => ({ sheetId: "s", row, column });
+const range = { from: origin, to: { row: 2, column: 0 } };
+const filter = { range, columns: [{ column: 0, hiddenButton: false, showButton: true,
+  criterion: { kind: "values" as const, blank: false, dates: [], values: ["keep"] } }] };
+const formula = (expression: string, value: WorkbookCell["value"] = null) => ({ formula: expression, value });
+type Entry = [row: number, column: number, cell: WorkbookCell];
+
+async function fixture(cells: Entry[], metadata = {}, visualRules?: WorkbookNativeVisualRule[]) {
+  const data: WorkbookSharedData = {
+    sheets: [{ sheetId: "s", name: "Source", rowCount: 40000, columnCount: 96, tileIds: [],
+      metadata: { defaultColumnWidth: 8.43, rowDimensions: [], columnDimensions: [], ...metadata } }],
+    dateSystem: "1900", strings: [""], styles: [null, { cssClass: "cell-default" }],
+    ...(visualRules ? { visualRules } : {}),
+    formulaIndex: cells.flatMap(([row, column, cell]) => cell.formula ? [{ ...at(row, column), expression: cell.formula }] : []),
+  };
+  const engine = new ColumnarWorkbookStore(data);
+  for (const [row, column, cell] of cells) engine.setCell("s", row, column, cell);
+  const ids = [...engine.tiles.keys()];
+  const store = new InMemoryWorkbookChunkStore({
+    formatVersion: 2, documentId: "reading", kind: "workbook", outline: [], assetIndex: {}, versionVector: {},
+    chunkIndex: Object.fromEntries(ids.map(id => [id, { snapshotPath: "chunks/" + id + ".snap.bin" }])),
+  });
+  const shared = { ...data, sheets: [{ ...data.sheets[0]!, tileIds: ids }], strings: engine.strings.snapshot() };
+  await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: {
+    format: "doffi-workbook-chunks", version: 1, data: shared as unknown as KernelValue,
+  } }, "");
+  for (const [id, tile] of engine.tiles) await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), 0);
+  const session = createWorkbookKernelSession({ actorId: "user", store, maxResidentTiles: 1, clientOptions: { inlineFallback: true } });
+  await session.open();
+  return { session, store };
+}
+
+const inputs: Entry[] = [[0, 0, { value: "Key" }], [1, 0, { value: "keep" }], [2, 0, { value: "omit" }],
+  [1, 32, { value: 10 }], [2, 32, { value: 20 }], [0, 1, formula("=SUBTOTAL(9,AG2:AG3)")],
+  [0, 2, formula("=SUBTOTAL(109,AG2:AG3)")], [0, 3, formula("=C1+1")]];
+
+it("admits cold subtotal inputs before publishing filter state, history or changes", async () => {
+  const { session, store } = await fixture(inputs);
+  const changed = vi.fn();
+  session.onChange(changed);
+  try {
+    const read = store.readChunk.bind(store);
+    const spy = vi.spyOn(store, "readChunk").mockImplementation(async id => {
+      if (id === "s.t0.1") throw new Error("cannot read AG");
+      return read(id);
+    });
+    await expect(session.applyFilter("s", filter)).rejects.toThrow("cannot read AG");
+    expect(session.canUndo).toBe(false);
+    expect(changed).not.toHaveBeenCalled();
+    expect(await session.readFilterState("s")).toBeUndefined();
+    expect(session.store.filteredRows.get("s")!.get(2)).toBe(false);
+    spy.mockRestore();
+    await session.applyFilter("s", filter);
+    expect(session.store.getCell("s", 0, 3).value).toBe(11);
+    expect(changed).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await session.dispose(); }
+});
+
+it("publishes manual and table visibility changes to subtotals and dependents through undo and redo", async () => {
+  const { session } = await fixture(inputs, { tables: [{ tableId: "sales", name: "Sales", range, header: true, totals: false,
+    totalsPreviouslyShown: false, columns: [{ columnId: "key", name: "Key", totalFunction: "none" }],
+    rowStripes: true, columnStripes: false, showFirstColumn: false, showLastColumn: false }] });
+  const values = () => [1, 2, 3].map(column => {
+    const cell = createWorkbookReadView(session.store).getCell("s", 0, column)!;
+    expect(cell.formula?.cacheState).toBe("valid");
+    return cell.value.type === "number" ? cell.value.value : undefined;
+  });
+  try {
+    await session.recalculate();
+    expect(values()).toEqual([30, 30, 31]);
+    await session.setAxisHidden("s", "row", [1], true);
+    expect(values()).toEqual([30, 20, 21]);
+    await session.undo(); expect(values()).toEqual([30, 30, 31]);
+    await session.redo(); expect(values()).toEqual([30, 20, 21]);
+    await session.applyFilter("s", filter, "sales");
+    expect(values()).toEqual([10, 0, 1]);
+    await session.undo(); expect(values()).toEqual([30, 20, 21]);
+    await session.redo(); expect(values()).toEqual([10, 0, 1]);
+  } finally { await session.dispose(); }
+});
+
+it("loads transitive dependencies of conditional rules and validation candidates", async () => {
+  const { session } = await fixture([[0, 0, { value: 4 }], [0, 32, formula("=BM1")], [0, 64, { value: 42 }]], {
+    conditionalRules: [{ kind: "expression", ruleId: "color", priority: 1, origin, ranges: [range], expression: "=AG1=42", stopIfTrue: false }],
+    dataValidations: [{ kind: "custom", ruleId: "allowed", origin, ranges: [range], expression: "=A1=AG1", allowBlank: false,
+      errorTitle: "", error: "", promptTitle: "", prompt: "", errorStyle: "stop", showInputMessage: true, showErrorMessage: true }],
+  });
+  try {
+    expect((await session.readConditionalRules("s", [origin])).cells[0]!.conditional[0]!.state).toBe("match");
+    session.releaseCleanTiles();
+    expect((await session.validateCellInput("s", 0, 0, { value: 42 }))?.state).toBe("valid");
+  } finally { await session.dispose(); }
+});
+
+it("does not visit unrelated cold downstream formulas while refreshing native chart data", async () => {
+  const { session } = await fixture([[0, 0, formula("=2")], [0, 1, formula("=A1+BM1", 77)], [0, 64, { value: 40 }]]);
+  const chart = prepareWorkbookChartCalculation(session.store);
+  try {
+    const { locations } = chart.plan([{ sheetId: "s", from: origin, to: origin }]);
+    const { calculatedCells, view } = chart.calculate(locations);
+    expect(calculatedCells).toEqual([at()]);
+    expect(view.getCell("s", 0, 0)?.value).toEqual({ type: "number", value: 2 });
+    expect(view.getCell("s", 0, 1)?.value).toEqual({ type: "number", value: 77 });
+    expect(session.loadedChunkIds).toEqual(["s.t0.0"]);
+  } finally { chart.dispose(); await session.dispose(); }
+});
+
+it("includes the effective filter and its formula inputs in native chart admission", async () => {
+  const { session } = await fixture([[0, 0, formula("=SUBTOTAL(9,B2:B3)")], [1, 1, { value: 3 }], [2, 1, { value: 4 }],
+    [1, 32, formula("=BM2")], [1, 64, { value: "keep" }], [2, 32, { value: "omit" }]]);
+  const autoFilter = { range: { from: origin, to: { row: 2, column: 32 } }, columns: [{ ...filter.columns[0]!, column: 32 }] };
+  const chart = prepareWorkbookChartCalculation(session.store, new Map([["s", { autoFilter }]]));
+  try {
+    const { required, locations } = chart.plan([{ sheetId: "s", from: origin, to: origin }]);
+    expect(required.some(area => area.from.column === 64)).toBe(true);
+    expect(locations).toContainEqual(at(1, 32));
+    await session.ensureChunksLoaded(["s.t0.0", "s.t0.1", "s.t0.2"]);
+    expect(chart.calculate(locations).view.getCell("s", 0, 0)?.value).toEqual({ type: "number", value: 3 });
+  } finally { chart.dispose(); await session.dispose(); }
+});
+
+it("reloads the current visual eligibility inputs after eviction without reading outside the rule", async () => {
+  const { session } = await fixture([[0, 0, formula("=AG1")], [0, 32, { value: 12 }], [1, 0, { value: 90 }],
+    [0, 64, { value: 42 }]], {}, [{
+    ruleId: "arrows", sheetId: "s", ranges: [range], origin, priority: 1, showValue: true, stopIfTrue: false,
+    dialect: "legacy", kind: "iconSet", iconSet: "3Arrows", percent: true, reverse: false,
+    thresholds: [0, 33, 67].map(value => ({ type: "percent", gte: true, value })),
+  }]);
+  try {
+    const first = await session.readVisualRules("s", [origin]);
+    expect(first.cells).toEqual([{ ...origin, ruleIds: ["arrows"] }]);
+    session.releaseCleanTiles();
+    const second = await session.readVisualRules("s", [origin, { row: 0, column: 64 }]);
+    expect(second).toEqual(first);
+    expect(session.loadedChunkIds).not.toContain("s.t0.2");
+  } finally { await session.dispose(); }
+});
+
+it("uses current formulas for streamed session data bars, thresholds and eligibility without publishing", async () => {
+  const ranges = [{ from: origin, to: { row: 39999, column: 0 } }];
+  const { session } = await fixture([[0, 0, formula("=90", 10)], [1, 0, formula('="hidden"', 55)], [39999, 0, { value: 60 }]], {
+    conditionalRules: [{ ruleId: "scale", kind: "colorScale", ranges, origin, priority: 2, stopIfTrue: false,
+      stops: [{ kind: "min", cssClass: "low" }, { kind: "max", cssClass: "high" }] }],
+  }, [{
+    ruleId: "bar", sheetId: "s", ranges, origin, priority: 1, showValue: true, stopIfTrue: false,
+    dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90, fillClass: "fill", gradient: false, border: false,
+    direction: "context", axisPosition: "none", negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true,
+    thresholds: [{ gte: true, type: "min" }, { gte: true, type: "formula", expression: "=A1+100" }],
+  }]);
+  try {
+    const result = await session.readVisualRules("s", [origin, { row: 1, column: 0 }]);
+    expect(result.rules[0]).toMatchObject({ minimum: 60, maximum: 190 });
+    expect(result.cells).toEqual([{ ...origin, ruleIds: ["bar"] }]);
+    const colors = await session.readConditionalRules("s", [{ row: 39999, column: 0 }]);
+    expect(colors.cells[0]!.conditional[0]).toMatchObject({ state: "match", scale: { fromStop: 0, toStop: 0 } });
+    expect((await session.getCell("s", 0, 0)).value).toBe(10);
+    expect(await session.readCalculatedCells()).toEqual([]);
+  } finally { await session.dispose(); }
+});
+
+it.each([4, 32])("allows only independent input during streaming when column %i changes", async column => {
+  const { session, store } = await fixture([[0, 0, formula("=AG1", 10)], [0, 32, { value: 12 }], [39999, 0, { value: 90 }]], {}, [{
+    ruleId: "arrows", sheetId: "s", ranges: [{ from: origin, to: { row: 39999, column: 0 } }], origin,
+    priority: 1, showValue: true, stopIfTrue: false, dialect: "legacy", kind: "iconSet", iconSet: "3Arrows", percent: true, reverse: false,
+    thresholds: [0, 50, 75].map(value => ({ type: "percent", gte: true, value })),
+  }]);
+  const read = store.readChunk.bind(store);
+  let written = false;
+  const spy = vi.spyOn(store, "readChunk").mockImplementation(async id => {
+    if (!written && id === "s.t156.0") {
+      written = true;
+      await session.setCell("s", 0, column, { value: 44 });
+    }
+    return read(id);
+  });
+  try {
+    const result = session.readVisualRules("s", [origin]);
+    if (column === 32) await expect(result).rejects.toMatchObject({ code: "RevisionConflict" });
+    else expect((await result).rules[0]).toMatchObject({ cuts: [{ value: 51 }, { value: 70.5 }] });
+    expect(written).toBe(true);
+  } finally { spy.mockRestore(); await session.dispose(); }
+});
+
+it("rejects a rule response when the source changes during the last asynchronous step", async () => {
+  const store = new ColumnarWorkbookStore({ dateSystem: "1900", strings: [""], styles: [null],
+    sheets: [{ sheetId: "s", name: "Source", rowCount: 1, columnCount: 1, tileIds: [] }] });
+  const view = createWorkbookReadView(store);
+  const result = readWorkbookRules(view, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: view.documentId, revision: view.revision,
+    sheetId: "s", coordinates: [origin], includeCurrent: true });
+  store.setCell("s", 0, 0, { value: 1 });
+  await expect(result).rejects.toMatchObject({ code: "RevisionConflict" });
+});
+
+it("restages a range across an unrelated foreground write after 128 formula evaluations", async () => {
+  const { session } = await fixture([[0, 0, { value: 5 }], [1, 0, { value: 2 }],
+    ...Array.from({ length: 160 }, (_, row): Entry => [row, 1, formula("=A1+1")])]);
+  let count = 0, interleaved = false;
+  const create = scalar.createWorkbookScalarKernel, checkpoint = RangeTask.prototype.checkpoint;
+  vi.spyOn(scalar, "createWorkbookScalarKernel").mockImplementation((...args) => {
+    const kernel = create(...args);
+    return { ...kernel, evaluateExpression(...args) { count++; return kernel.evaluateExpression(...args); } };
+  });
+  vi.spyOn(RangeTask.prototype, "checkpoint").mockImplementation(async function (this: RangeTask) {
+    if (count >= 128 && !interleaved) {
+      interleaved = true;
+      await session.setCell("s", 0, 3, { value: 11 });
+    }
+    await checkpoint.call(this);
+  });
+  try {
+    await session.sortRange({ sheetId: "s", from: origin, to: { row: 1, column: 0 } }, 0);
+    expect(interleaved).toBe(true);
+    expect((await session.getCell("s", 159, 1)).value).toBe(3);
+    expect((await session.getCell("s", 0, 3)).value).toBe(11);
+  } finally { vi.restoreAllMocks(); await session.dispose(); }
+});
+
+it("does not publish a staged subtotal over a later filter change", async () => {
+  const { session } = await fixture([[1, 0, { value: 2 }], [2, 0, { value: 1 }],
+    [1, 1, { value: "keep" }], [2, 1, { value: "omit" }], [0, 2, formula("=SUBTOTAL(9,A2:A3)", 3)]]);
+  const prepare = WorkbookFormulaEngine.prototype.prepareRange;
+  const spy = vi.spyOn(WorkbookFormulaEngine.prototype, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaEngine, ...args) {
+    const draft = await prepare.apply(this, args);
+    await session.applyFilter("s", { range: { from: origin, to: { row: 2, column: 1 } }, columns: [{ ...filter.columns[0]!, column: 1 }] });
+    expect((await session.getCell("s", 0, 2)).value).toBe(2);
+    return draft;
+  });
+  try {
+    await session.sortRange({ sheetId: "s", from: { row: 1, column: 0 }, to: { row: 2, column: 0 } }, 0);
+    expect((await session.getCell("s", 0, 2)).value).toBe(1);
+    expect((await session.getCell("s", 1, 0)).value).toBe(1);
+  } finally { spy.mockRestore(); await session.dispose(); }
+});
+
+it("keeps styled blanks in print layout but excludes them from current COUNTA", async () => {
+  const { store, session } = await fixture([[0, 0, { value: 2 }], [1, 0, { value: null, styleId: 1 }],
+    [0, 1, formula("=COUNTA(A1:A2)", 99)]]);
+  await session.dispose();
+  const { openDocument, printReadView, createWorkbookCalculator } = await import("@doffi/core/internal");
+  const { assembleWorkbookForRender } = await import("../../../packages/node/src/chunked/assembly.js");
+  const view = printReadView(openDocument(await assembleWorkbookForRender(store), { kind: "workbook" }));
+  const calculator = createWorkbookCalculator(view);
+  try {
+    expect([...view.displayCells({ sheetId: "s", ...range })]).toHaveLength(2);
+    expect(calculator.calculateSync().cells[0]).toMatchObject({ state: "valid", value: { type: "number", value: 1 } });
+  } finally { calculator.dispose(); }
+});

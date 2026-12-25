@@ -83,6 +83,14 @@ export class WorkbookReadIndex {
   private generation: number | undefined;
   private pendingTileGeneration: number | undefined;
 
+  assertLoaded(areas: readonly WorkbookReferenceArea[]): void {
+    const index = this.capture();
+    for (const { sheetId, from, to } of areas) {
+      const sheet = index.get(sheetId) ?? invalid("Unknown worksheet.");
+      requireLoaded(sheet, from.row >>> 8, to.row >>> 8, from.column >>> 5, to.column >>> 5);
+    }
+  }
+
   constructor(readonly store: ColumnarWorkbookStore) {}
 
   capture(tiles?: ReadonlyMap<string, ColumnarTile>): ReadonlyMap<string, SheetIndex> {
@@ -128,6 +136,12 @@ interface ReadOptions {
   readonly cacheState?: (at: WorkbookReferenceLocation, cell: WorkbookCell) => WorkbookFormulaSource["cacheState"];
   /** Imported runs require affirmative provenance from the loaded session. */
   readonly untouched?: (id: string, row: number, column: number) => boolean;
+}
+
+/** A read lease expired. Range tasks distinguish this from a write conflict
+ * before retrying a private projection. */
+export class WorkbookReadConflict extends DocumentError {
+  constructor() { super("RevisionConflict", "The workbook changed during a read."); }
 }
 
 function unavailable(): never {
@@ -231,7 +245,7 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
       || size !== store.tiles.size || evictionVersion !== store.evictionVersion
       || pendingTileGeneration !== directory?.pendingTileGeneration
       || directory && (directory.journal !== journal || journal?.generation !== generation || directory.chunks !== chunks))
-      throw new DocumentError("RevisionConflict", "The workbook changed during a read.");
+      throw new WorkbookReadConflict();
   }
   function sheet(id: string): SheetIndex {
     assertCurrent();
