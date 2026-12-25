@@ -114,7 +114,7 @@ interface RangePublication {
     readonly journal: WorkbookRangeJournal;
     readonly ids: Set<string>;
     readonly replacements: Map<string, ColumnarTile>;
-    readonly formulas: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
+    readonly formulas: readonly import("./types.js").RangeFormulaUpdate[];
     readonly sourceClock: number;
 }
 interface Edit {

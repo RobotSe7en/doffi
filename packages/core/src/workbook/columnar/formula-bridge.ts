@@ -1,5 +1,5 @@
 import { DocumentError } from "../../errors.js";
-import type { ColumnarTile, WorkbookCell, WorkbookCellValue } from "./types.js";
+import type { RangeFormulaUpdate, ColumnarTile, WorkbookCell } from "./types.js";
 import type { RangeTask } from "./range-task.js";
 import { createWorkbookScalarKernel, type ScalarResolved } from "../scalar.js";
 import { createFormulaTemplatePool, parseFormula, type FormulaExpression } from "../formula.js";
@@ -15,11 +15,6 @@ import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { CellValueType, workbookTileId } from "./types.js";
 import type { WorkbookSharedData } from "./types.js";
 import { readTileCell, tileOffset } from "./tile.js";
-export interface RangeFormulaUpdate {
-    readonly at: WorkbookReferenceLocation;
-    readonly expression?: string;
-    readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
-}
 interface PreparedUpdate extends RangeFormulaUpdate {
     readonly templateId?: number;
 }

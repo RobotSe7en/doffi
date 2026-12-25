@@ -5,14 +5,13 @@ import { decodeText } from "../document/package.js";
 import { checkLimit, invalid } from "../document/validation.js";
 import type { FormulaExpression, FormulaTemplatePool } from "./formula.js";
 import type { WorkbookFormulaSource, WorkbookValue } from "../contracts/workbook.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import type { WorkbookChunkTextCache } from "./chunk-text-cache.js";
 
 // Private R3 storage baseline. The workbook reader will additionally validate
 // formula syntax, styles, resources and cross-chunk references before opening.
 export const CHUNK_ROWS = 256;
 export const CHUNK_COLUMNS = 32;
-export const MAX_SHEET_ROWS = 1_048_576;
-export const MAX_SHEET_COLUMNS = 16_384;
 export interface ChunkPosition { readonly sheetId: string; readonly row: number; readonly column: number }
 export interface ChunkWindow { readonly row: number; readonly column: number; readonly rows: number; readonly columns: number }
 export interface IndexedCellSource { readonly row: number; readonly column: number; readonly html: string }

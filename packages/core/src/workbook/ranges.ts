@@ -1,6 +1,6 @@
 import type { WorkbookRange } from "../contracts/workbook.js";
 import { invalid } from "../document/validation.js";
-import { MAX_SHEET_COLUMNS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS } from "./limits.js";
 
 export function checkRange(range: WorkbookRange): void {
   if (range.from.row > range.to.row || range.from.column > range.to.column) invalid("Workbook ranges must be ordered.");

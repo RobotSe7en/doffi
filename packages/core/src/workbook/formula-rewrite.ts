@@ -1,6 +1,6 @@
 import { WorkbookSheetSchema } from "../contracts/workbook.js";
 import { checkLimit, invalid } from "../document/validation.js";
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import { parseFormula, type FormulaCell, type FormulaExpression, type FormulaOrigin } from "./formula.js";
 import { checkFormulaOrigin, printFormula } from "./formula-print.js";
 import { bindStructuredReference, type FormulaTableDefinition } from "./formula-table-binding.js";

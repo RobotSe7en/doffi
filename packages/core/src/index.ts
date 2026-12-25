@@ -254,7 +254,7 @@ export type { ContractSchemas, ContractName, ContractValue, ContractJsonSchema }
 export { DEFAULT_DOCUMENT_READ_LIMITS } from "./document-model.js";
 export { createPresentation } from "./presentation/create-presentation.js";
 export type { CreatePresentationOptions } from "./presentation/create-presentation.js";
-export { DEFAULT_WORKBOOK_READ_LIMITS } from "./workbook/model.js";
+export { DEFAULT_WORKBOOK_READ_LIMITS } from "./workbook/limits.js";
 export { resolveWorkbookCommentMention } from "./workbook/comment-mentions.js";
 export type { NumberDisplayPart as WorkbookNumberDisplayPart } from "./workbook/format-numeric.js";
 export { createWorkbookNumberFormatter } from "./workbook/number-formatter.js";

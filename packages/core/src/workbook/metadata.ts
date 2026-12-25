@@ -1,7 +1,8 @@
 import { validateWorkbookHyperlink } from "./hyperlinks.js";
-import type { WorkbookMetadata, WorkbookPrint } from "../contracts/workbook.js";
+import type { WorkbookMetadata } from "../contracts/workbook.js";
 import { checkLimit, invalid } from "../document/validation.js";
-import { checkRange, checkNonOverlappingRanges } from "./ranges.js";
+import { validatePrint } from "./columnar/print.js";
+import { checkNonOverlappingRanges } from "./ranges.js";
 import { validateWorkbookRules } from "./rules.js";
 import { validateWorkbookTables } from "./tables.js";
 import { parseFormula } from "./formula.js";
@@ -58,30 +59,4 @@ export function validateWorkbookMetadata(workbook: WorkbookMetadata, classes: Re
   items += validateWorkbookTables(workbook, classExists, formatExists, maxItems);
   checkLimit(items + formats.size, maxItems);
   return { formats, cellStyleClasses: cellStyles.classes, items: items + formats.size };
-}
-
-export function validatePrint(print: WorkbookPrint, classExists: (name: string) => void): number {
-  let items = print.areas.length + print.rowBreaks.length + print.columnBreaks.length + 1;
-  for (const area of print.areas) checkRange(area);
-  for (const span of [print.repeatRows, print.repeatColumns]) if (span && span.from > span.to) invalid("Print title ranges must be ordered.");
-  if (print.paper && print.marginsPt && print.orientation !== "default") {
-    const width = print.orientation === "portrait" ? print.paper.widthPt : print.paper.heightPt;
-    const height = print.orientation === "portrait" ? print.paper.heightPt : print.paper.widthPt;
-    if (print.marginsPt.left + print.marginsPt.right >= width || print.marginsPt.top + print.marginsPt.bottom >= height
-      || print.marginsPt.header >= height || print.marginsPt.footer >= height) invalid("Print margins leave no page content area.");
-  }
-  for (const breaks of [print.rowBreaks, print.columnBreaks]) {
-    let previous = -1;
-    for (const pageBreak of breaks) {
-      if (pageBreak.before <= previous || pageBreak.from > pageBreak.to) invalid("Print breaks must have ordered positions and valid spans.");
-      previous = pageBreak.before;
-    }
-  }
-  for (const key of ["oddHeader", "oddFooter", "evenHeader", "evenFooter", "firstHeader", "firstFooter"] as const) {
-    const band = print.headerFooter[key]; if (!band) continue;
-    for (const runs of [band.left, band.center, band.right]) for (const run of runs) {
-      items++; if (run.cssClass !== undefined) classExists(run.cssClass);
-    }
-  }
-  return items;
 }

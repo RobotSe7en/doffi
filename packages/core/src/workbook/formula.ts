@@ -1,5 +1,5 @@
 import { checkLimit, freeze, invalid, unsupported } from "../document/validation.js";
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import { parseStructuredReference, readStructuredToken, type FormulaStructuredReference } from "./structured-reference.js";
 
 /** First-party A1 grammar. Relative positions remain offsets for template sharing. */

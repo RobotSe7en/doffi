@@ -19,6 +19,11 @@ export interface WorkbookCell {
     readonly error?: boolean;
     readonly styleId?: number;
 }
+export interface RangeFormulaUpdate {
+    readonly at: import("../reference.js").WorkbookReferenceLocation;
+    readonly expression?: string;
+    readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
+}
 export interface ColumnarTile {
     readonly tileRow: number;
     readonly tileCol: number;
@@ -105,7 +110,7 @@ export interface WorkbookSharedData {
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;
     readonly numberFormats?: KernelValue;
-    readonly calculatedResults?: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
+    readonly calculatedResults?: readonly RangeFormulaUpdate[];
     readonly formulaIndex?: readonly {
         readonly sheetId: string;
         readonly row: number;

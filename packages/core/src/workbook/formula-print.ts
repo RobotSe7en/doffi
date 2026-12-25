@@ -1,5 +1,5 @@
 import { checkLimit, invalid } from "../document/validation.js";
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import { type FormulaExpression, type FormulaOrigin } from "./formula.js";
 import { printStructuredReference } from "./structured-reference.js";
 

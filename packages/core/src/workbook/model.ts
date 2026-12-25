@@ -12,16 +12,14 @@ import type { ParsedHtml } from "../document/html.js";
 import { validateWorkbookMetadata } from "./metadata.js";
 import { validateWorkbookContent } from "./content.js";
 import { createFormulaTemplatePool } from "./formula.js";
-import { CHUNK_ROWS, CHUNK_COLUMNS, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS, indexWorkbookChunk } from "./chunk-index.js";
+import { CHUNK_ROWS, CHUNK_COLUMNS, indexWorkbookChunk } from "./chunk-index.js";
+import { DEFAULT_WORKBOOK_READ_LIMITS, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import type { ChunkIndex } from "./chunk-index.js";
 import { workbookReferences } from "./reference.js";
 import { WorkbookCellReadCache } from "./cell-read-cache.js";
 import { WorkbookChunkTextCache } from "./chunk-text-cache.js";
 import { registerSerializedWorkbook, registerWorkbookSource, workbookSource } from "./source.js";
 
-export const DEFAULT_WORKBOOK_READ_LIMITS: WorkbookReadLimits = Object.freeze({
-  maxCells: 250_000, maxFormulas: 25_000, maxWindowCells: 5000, maxFormulaTemplates: 25_000, maxFormulaKeyCodeUnits: 4 * 1024 * 1024,
-});
 function readLimits(input: Partial<WorkbookReadLimits> = {}): WorkbookReadLimits {
   for (const [key, value] of Object.entries(input)) if (!Object.hasOwn(DEFAULT_WORKBOOK_READ_LIMITS, key) || !Number.isSafeInteger(value) || value <= 0) invalid("Workbook limits must be positive safe integers with supported names.");
   return Object.freeze({ ...DEFAULT_WORKBOOK_READ_LIMITS, ...input });
