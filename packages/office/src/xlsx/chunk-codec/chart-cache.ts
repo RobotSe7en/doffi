@@ -97,7 +97,6 @@ function references(root: XmlNode, budget: ChartDataBudget): WorkbookChartRefere
     }
     return result;
 }
-const locationKey = (at: WorkbookReferenceLocation): string => JSON.stringify([at.sheetId, at.row, at.column]);
 /** Reuse the existing first-party reference and topological calculation model,
  * then replace only numRef/strRef caches against current columnar values. */
 function readChartSources(files: Map<string, Uint8Array>, shared: WorkbookSharedData, limits: Limits): ChartSource[] {
@@ -174,7 +173,6 @@ export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, share
 function writeChartCaches(files: Map<string, Uint8Array>, limits: Limits, sources: ChartSource[],
     calculation: ReturnType<typeof prepareWorkbookChartCalculation>, locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
     const { calculatedCells, view } = calculation.calculate(locations);
-    const fresh = new Set(calculatedCells.map(locationKey));
     let pointCount = 0, referenceCount = 0;
     for (const chart of sources) {
         let projectedBytes = nativeTextLength(chart.source, chart.encoding) + (chart.encoding === "utf-8" ? (chart.utf8Bom ? 3 : 0) : 2);
@@ -200,7 +198,7 @@ function writeChartCaches(files: Map<string, Uint8Array>, limits: Limits, source
                 for (let row = area.from.row; row <= area.to.row; row++)
                     for (let column = area.from.column; column <= area.to.column; column++, index++) {
                         const at = { sheetId: area.sheetId, row, column }, cell = view.getCell(at.sheetId, row, column);
-                        if (cell?.formula && !fresh.has(locationKey(at)))
+                        if (cell?.formula && cell.formula.cacheState !== "valid")
                             unavailable(chart.part, "A chart's formula cell cannot be recalculated by the current source model.");
                         if (!cell || cell.value.type === "blank" || source.valueType === "number" && cell.value.type === "text") continue;
                         const value = cell.value.value;

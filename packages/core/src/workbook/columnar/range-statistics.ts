@@ -49,25 +49,22 @@ export async function rangeStatistics(sheetId: string, ranges: readonly Workbook
         // A live scan can evict its preceding batch. Bind a fresh reader
         // only on slices containing formulas, after admitting their inputs.
         const resolved = !tile.formulaAstIds ? undefined : typeof source === "function" ? await source(part) : source;
-        const evaluator = typeof source === "function" ? resolved?.evaluator() : undefined;
-        try {
-            for (let column = part.column; column < part.endColumn; column++) for (let row = part.row; row < part.endRow; row++) {
-                const at = tileOffset(row, column), type = tile.types[at];
-                const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula
-                    ? resolved!.number(sheetId, row, column, evaluator)
-                    : undefined;
-                if (typeof value !== "number") continue;
-                if (seen) {
-                    const bit = 1 << (at & 31);
-                    if (seen[at >>> 5]! & bit) continue;
-                    seen[at >>> 5]! |= bit;
-                }
-                minimum = Math.min(minimum, value);
-                maximum = Math.max(maximum, value);
-                if (sample) sample[count] = value;
-                count++;
+        for (let column = part.column; column < part.endColumn; column++) for (let row = part.row; row < part.endRow; row++) {
+            const at = tileOffset(row, column), type = tile.types[at];
+            const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula
+                ? resolved!.number(sheetId, row, column)
+                : undefined;
+            if (typeof value !== "number") continue;
+            if (seen) {
+                const bit = 1 << (at & 31);
+                if (seen[at >>> 5]! & bit) continue;
+                seen[at >>> 5]! |= bit;
             }
-        } finally { evaluator?.dispose(); }
+            minimum = Math.min(minimum, value);
+            maximum = Math.max(maximum, value);
+            if (sample) sample[count] = value;
+            count++;
+        }
     }
     const values = new Map<number, number>();
     if (count && sample) for (const percent of new Set(percentiles)) {

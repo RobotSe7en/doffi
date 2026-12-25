@@ -5,7 +5,7 @@ import type { WorkbookReadView } from "./read-view.js";
 import type { WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookRange } from "../contracts/workbook.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
-import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./calculated-evaluator.js";
+import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator, type WorkbookResolvedValues } from "./calculated-evaluator.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
 import type { WorkbookScalarContext, WorkbookScalarResult } from "./scalar.js";
 import { scalarToNumber, scalarToText } from "./scalar-values.js";
@@ -83,7 +83,8 @@ function proportion(value: number, from: number, to: number): number {
 /** Evaluate only requested source coordinates and the dependencies needed by
  * their rules. No rule operation modifies imported values or their caches.
  * Request identity and all batch budgets are captured before the first yield. */
-export async function readWorkbookRules(model: WorkbookReadView, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}): Promise<WorkbookRuleReadResponse> {
+export async function readWorkbookRules(source: WorkbookReadView | WorkbookResolvedValues, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}): Promise<WorkbookRuleReadResponse> {
+  const model = "view" in source ? source.view : source;
   model.assertCurrent();
   if (!input || typeof input !== "object" || !options || typeof options !== "object" || options.yield !== undefined && typeof options.yield !== "function"
     || options.signal !== undefined && (!options.signal || typeof options.signal.aborted !== "boolean")) throw new DocumentError("InvalidOperation", "Invalid workbook rule query options.");
@@ -129,7 +130,8 @@ export async function readWorkbookRules(model: WorkbookReadView, input: Workbook
   }
   const evaluatorLimits = { maxSteps: limits.maxSteps, maxCells: limits.maxValues, maxCodeUnits: limits.maxCodeUnits };
   const evaluator = calculation !== undefined ? createWorkbookCalculatedEvaluator(model, calculation, evaluatorLimits)
-    : options.cachedValues !== undefined ? createWorkbookCachedEvaluator(model, evaluatorLimits, options.cachedValues) : createWorkbookScalarEvaluator(model, evaluatorLimits);
+    : options.cachedValues !== undefined ? createWorkbookCachedEvaluator(model, evaluatorLimits, options.cachedValues)
+    : "view" in source ? source.evaluator(evaluatorLimits) : createWorkbookScalarEvaluator(model, evaluatorLimits);
   const currentValues = new Map<string, WorkbookRuleValue>(), samples = new Map<string, Samples>();
   const location = (coordinate: WorkbookCoordinate): WorkbookReferenceLocation => ({ sheetId, row: coordinate.row, column: coordinate.column });
   function accept(result: WorkbookScalarResult): WorkbookRuleValue {

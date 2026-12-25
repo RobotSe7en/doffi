@@ -1,7 +1,8 @@
 import type { WorkbookReadView, WorkbookScalarCell } from "./read-view.js";
 import { workbookCalculationSource, type WorkbookCalculationResult } from "./calculation.js";
 import { calculationCellKey } from "./calculation-source.js";
-import { createWorkbookScalarEvaluator, createWorkbookScalarKernel } from "./scalar.js";
+import type { WorkbookReferenceLocation } from "./reference.js";
+import { createWorkbookScalarKernel } from "./scalar.js";
 import type { ScalarResolved, WorkbookScalarContext, WorkbookScalarEvaluator, WorkbookScalarLimits } from "./scalar.js";
 
 /** Read rules, charts and expressions against one completed batch, including
@@ -30,32 +31,26 @@ function savedValue(cell: Pick<WorkbookScalarCell, "formula" | "value">): Scalar
 
 /** Plane scans and visual point reads use the same authorized value table as
  * expressions. An unavailable result never falls through to an imported number. */
-export function createWorkbookResolvedValues(view: WorkbookReadView, calculation?: WorkbookCalculationResult | "current", cachedValues: WorkbookScalarContext = {}) {
-  const source = calculation === undefined || calculation === "current" ? undefined : workbookCalculationSource(view, calculation);
-  const evaluator = (limits?: Partial<WorkbookScalarLimits>) => calculation === "current"
-    ? createWorkbookScalarEvaluator(view, limits)
+export function createWorkbookResolvedValues(view: WorkbookReadView,
+  calculation?: WorkbookCalculationResult | ((at: WorkbookReferenceLocation) => ScalarResolved), cachedValues: WorkbookScalarContext = {}) {
+  const source = typeof calculation === "object" ? workbookCalculationSource(view, calculation) : undefined;
+  const evaluator = (limits?: Partial<WorkbookScalarLimits>): WorkbookScalarEvaluator => typeof calculation === "function"
+    ? createWorkbookScalarKernel(view, limits, {}, { cachedCell: calculation })
     : calculation === undefined ? createWorkbookCachedEvaluator(view, limits, cachedValues)
     : createWorkbookCalculatedEvaluator(view, calculation, limits);
-  const read = (sheetId: string, row: number, column: number, active?: WorkbookScalarEvaluator): ScalarResolved => {
+  const read = (sheetId: string, row: number, column: number): ScalarResolved => {
     const cell = view.getCell(sheetId, row, column);
     if (!cell?.formula) return cell?.value ?? { type: "blank" };
-    if (calculation === "current") {
-      const reader = active ?? evaluator();
-      try {
-        const result = reader.cell({ sheetId, row, column });
-        return result.kind === "value" ? result.value : result;
-      } finally { if (!active) reader.dispose(); }
-    }
+    if (typeof calculation === "function") return calculation(cell);
     if (!source) return savedValue(cell);
     return source.values.get(calculationCellKey(cell)) ?? { kind: "unavailable", reason: "calculation-required" };
   };
   return Object.freeze({
-    view, read,
-    number(sheetId: string, row: number, column: number, active?: WorkbookScalarEvaluator) {
-      const value = read(sheetId, row, column, active);
+    view, read, evaluator,
+    number(sheetId: string, row: number, column: number) {
+      const value = read(sheetId, row, column);
       return "type" in value && value.type === "number" ? value.value : undefined;
     },
-    evaluator,
   });
 }
 export type WorkbookResolvedValues = ReturnType<typeof createWorkbookResolvedValues>;

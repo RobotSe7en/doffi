@@ -170,7 +170,8 @@ it("uses current formulas for streamed session data bars, thresholds and eligibi
   } finally { await session.dispose(); }
 });
 
-it.each([4, 32])("allows only independent input during streaming when column %i changes", async column => {
+it.each([[4, { value: 44 }], [32, { value: 44 }], [32, formula("=AG1")]] as const)(
+  "allows only independent input during streaming when column %i changes to %j", async (column, edit) => {
   const { session, store } = await fixture([[0, 0, formula("=AG1", 10)], [0, 32, { value: 12 }], [39999, 0, { value: 90 }]], {}, [{
     ruleId: "arrows", sheetId: "s", ranges: [{ from: origin, to: { row: 39999, column: 0 } }], origin,
     priority: 1, showValue: true, stopIfTrue: false, dialect: "legacy", kind: "iconSet", iconSet: "3Arrows", percent: true, reverse: false,
@@ -181,7 +182,7 @@ it.each([4, 32])("allows only independent input during streaming when column %i 
   const spy = vi.spyOn(store, "readChunk").mockImplementation(async id => {
     if (!written && id === "s.t156.0") {
       written = true;
-      await session.setCell("s", 0, column, { value: 44 });
+      await session.setCell("s", 0, column, edit);
     }
     return read(id);
   });
@@ -191,6 +192,101 @@ it.each([4, 32])("allows only independent input during streaming when column %i 
     else expect((await result).rules[0]).toMatchObject({ cuts: [{ value: 51 }, { value: 70.5 }] });
     expect(written).toBe(true);
   } finally { spy.mockRestore(); await session.dispose(); }
+});
+
+it("filters formula criteria by current inputs and keeps the same rows as SUBTOTAL after reload", async () => {
+  const { session } = await fixture([[0, 0, formula("=SUBTOTAL(9,B2:B3)")], [1, 1, { value: 3 }], [2, 1, { value: 4 }],
+    [1, 32, formula("=BM2")], [1, 64, { value: "keep" }], [2, 32, { value: "omit" }]]);
+  try {
+    await session.applyFilter("s", { range: { from: origin, to: { row: 2, column: 32 } }, columns: [{ ...filter.columns[0]!, column: 32 }] });
+    const hidden = session.store.filteredRows.get("s")!;
+    expect((await session.getCell("s", 0, 0)).value).toBe(3);
+    expect([hidden.get(1), hidden.get(2)]).toEqual([false, true]);
+    session.releaseCleanTiles();
+    await session.ensureChunksLoaded(["s.t0.1"]);
+    expect(hidden.get(1)).toBe(false);
+    await session.filterRows("s", 32, { operator: "eq", value: "keep" });
+    expect([hidden.get(1), hidden.get(2)]).toEqual([false, true]);
+    await session.setCell("s", 1, 64, { value: "omit" });
+    expect(hidden.get(1)).toBe(true);
+    expect((await session.getCell("s", 0, 0)).value).toBe(0);
+  } finally { await session.dispose(); }
+});
+
+it("applies a remote filter and a disjoint write in one batch using the current formula criteria", async () => {
+  const { session } = await fixture([[0, 0, { value: "header" }], [1, 0, formula("=AG2")], [2, 0, formula("=AG3", "keep")],
+    [1, 32, { value: "keep" }], [2, 32, { value: "omit" }]]);
+  const op = { actorKind: "human", branchId: "main", chunkId: "s.t0.0" } as const;
+  try {
+    await session.applyRemoteOps([
+      { ...op, opId: { actor: "remote", seq: 1 }, clock: 1, payload: { kind: "map-set", key: "filter", nodeId: "s", value: { sheetId: "s", state: { autoFilter: filter } } } },
+      { ...op, opId: { actor: "remote", seq: 2 }, clock: 2, payload: { kind: "map-set", key: "cell", nodeId: "0.1", value: { ...at(0, 1), cell: { value: 42 } } } },
+    ]);
+    const hidden = session.store.filteredRows.get("s")!;
+    expect([hidden.get(1), hidden.get(2)]).toEqual([false, true]);
+    expect((await session.getCell("s", 0, 1)).value).toBe(42);
+  } finally { await session.dispose(); }
+});
+
+it("uses current formula results for aggregate filter thresholds and their comparisons", async () => {
+  const { session } = await fixture([[0, 0, { value: "header" }], [1, 0, formula("=AG2", -2)], [1, 32, { value: 55 }], [2, 0, { value: 20 }]]);
+  try {
+    await session.applyFilter("s", { range, columns: [{ ...filter.columns[0]!, criterion: { kind: "top", count: 1, top: true, percent: false } }] });
+    const hidden = session.store.filteredRows.get("s")!;
+    expect([hidden.get(1), hidden.get(2)]).toEqual([false, true]);
+    expect(await session.readCalculatedCells()).toEqual([]);
+  } finally { await session.dispose(); }
+});
+
+it("admits a color-scale stop at its fixed origin with its upstream formula inputs", async () => {
+  const { session } = await fixture([[0, 0, { value: 0 }], [299, 0, { value: 5 }], [0, 32, formula("=BM1")], [0, 64, { value: 2 }]], {
+    conditionalRules: [{ ruleId: "scale", kind: "colorScale", ranges: [{ from: origin, to: { row: 299, column: 0 } }], origin,
+      priority: 1, stopIfTrue: false, stops: [{ kind: "formula", expression: "=AG1", cssClass: "low" }, { kind: "number", value: 8, cssClass: "high" }] }],
+  });
+  try {
+    const result = await session.readConditionalRules("s", [{ row: 299, column: 0 }]);
+    expect(result.cells[0]!.conditional[0]).toMatchObject({ state: "match", scale: { fromStop: 0, toStop: 1, ratio: 0.5 } });
+  } finally { await session.dispose(); }
+});
+
+const bars = (lastRow: number): WorkbookNativeVisualRule => ({
+  ruleId: "bar", sheetId: "s", ranges: [{ from: origin, to: { row: lastRow, column: 0 } }], origin, priority: 1,
+  showValue: true, stopIfTrue: false, dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90, fillClass: "fill",
+  gradient: false, border: false, direction: "context", axisPosition: "none", negativeBarColorSameAsPositive: true,
+  negativeBarBorderColorSameAsPositive: true, thresholds: [{ gte: true, type: "min" }, { gte: true, type: "max" }],
+});
+
+it("binds visual evaluation after admitting a cold persisted delta", async () => {
+  const { session: writer, store } = await fixture([[0, 0, { value: 1 }], [299, 0, { value: 2 }]], {}, [bars(299)]);
+  try {
+    await writer.setCell("s", 299, 0, { value: 42 });
+    await writer.flush();
+  } finally { await writer.dispose(); }
+  const session = createWorkbookKernelSession({ actorId: "reader", store, clientOptions: { inlineFallback: true } });
+  try {
+    await session.open();
+    expect(session.loadedChunkIds).toEqual(["s.t0.0"]);
+    const result = await session.readVisualRules("s", [origin]);
+    expect(result.rules[0]).toMatchObject({ minimum: 1, maximum: 42 });
+  } finally { await session.dispose(); }
+});
+
+it("resolves long formula chains privately for streamed samples and eligible points", async () => {
+  const last = { row: 299, column: 0 };
+  const { session } = await fixture([[0, 0, { value: 1 }], ...Array.from({ length: 299 },
+    (_, i): Entry => [i + 1, 0, formula("=A" + (i + 1) + "+1", -1)])], {
+    conditionalRules: [{ ruleId: "scale", kind: "colorScale", ranges: [{ from: origin, to: { row: 39999, column: 0 } }], origin,
+      priority: 2, stopIfTrue: false, stops: [{ kind: "min", cssClass: "low" }, { kind: "max", cssClass: "high" }] }],
+  }, [bars(39999)]);
+  try {
+    const result = await session.readVisualRules("s", [last]);
+    expect(result.rules[0]).toMatchObject({ minimum: 1, maximum: 300 });
+    expect(result.cells).toEqual([{ ...last, ruleIds: ["bar"] }]);
+    const colors = await session.readConditionalRules("s", [last]);
+    expect(colors.cells[0]!.conditional[0]).toMatchObject({ state: "match", scale: { fromStop: 1, toStop: 1 } });
+    expect(await session.readCalculatedCells()).toEqual([]);
+    expect((await session.getCell("s", 299, 0)).value).toBe(-1);
+  } finally { await session.dispose(); }
 });
 
 it("rejects a rule response when the source changes during the last asynchronous step", async () => {

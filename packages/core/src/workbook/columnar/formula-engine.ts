@@ -1,3 +1,4 @@
+import { createWorkbookResolvedValues } from "../calculated-evaluator.js";
 import { DocumentError } from "../../errors.js";
 import type { RangeFormulaUpdate, ColumnarTile, WorkbookCell } from "./types.js";
 import type { RangeTask } from "./range-task.js";
@@ -488,7 +489,23 @@ export class WorkbookFormulaEngine {
         return [...owners].map(owner => this.formulas.get(owner)!.at);
     }
     formulaIndex() { return [...this.formulas.values()].map(({ at, expression }) => ({ ...at, expression })); }
-    recalculate(changes: readonly WorkbookReferenceLocation[], scope: "dependents" | "selected" = "dependents"): readonly WorkbookReferenceLocation[] {
+    /** A private value table for admitted rule and filter inputs. Share one
+     * iterative walk per slice, with no writes to tiles or published caches. */
+    currentValues(targets: readonly WorkbookReferenceLocation[] = []) {
+        this.ensureIndex();
+        const view = this.capture(), calculated = new Map<string, ScalarResolved>();
+        const resolve = (ids: string[]) => {
+            const order = this.ordered(ids, calculated, undefined, true);
+            for (const _formula of this.evaluate(view, order, calculated)) { /* recorded in calculated */ }
+        };
+        if (targets.length) resolve(targets.map(key));
+        return createWorkbookResolvedValues(view, at => {
+            const id = key(at);
+            if (!calculated.has(id)) resolve([id]);
+            return calculated.get(id) ?? { kind: "unavailable", reason: "calculation-required" };
+        });
+    }
+    recalculate(changes: readonly WorkbookReferenceLocation[], options: { selectedOnly?: boolean; includeCleared?: boolean } = {}): readonly WorkbookReferenceLocation[] {
         // A decision-only batch has no cell dependencies to discover.
         if (!changes.length) return [];
         this.ensureIndex();
@@ -497,7 +514,7 @@ export class WorkbookFormulaEngine {
             const at = queue[i]!;
             if (this.formulas.has(key(at)))
                 affected.add(key(at));
-            if (scope === "selected") continue;
+            if (options.selectedOnly) continue;
             for (const owner of this.dependencies.query({ sheetId: at.sheetId, from: at, to: at }, () => { }))
                 if (!affected.has(owner)) {
                     affected.add(owner);
@@ -523,6 +540,7 @@ export class WorkbookFormulaEngine {
             const value = calculated.get(id)!;
             if (!("type" in value)) {
                 this.clearPublishedValue(formula.at);
+                if (options.includeCleared) result.push(formula.at);
                 continue;
             }
             this.cacheResult({ at: formula.at, expression: formula.expression, result: {
@@ -549,7 +567,7 @@ export class WorkbookFormulaEngine {
     assertLoaded(areas: readonly WorkbookReferenceArea[]): void { this.index.assertLoaded(areas); }
     recalculateFilterChanges(): readonly WorkbookReferenceLocation[] {
         const targets = this.visibilityTargets();
-        return targets.length ? this.recalculate(targets) : [];
+        return this.recalculate(targets, { includeCleared: true });
     }
     changedCells(): readonly WorkbookReferenceLocation[] { return [...this.changed.values()].map(value => ({ ...value })); }
     dispose(): void { this.formatter.dispose(); this.formulas.clear(); }
@@ -570,7 +588,7 @@ export function prepareWorkbookChartCalculation(store: ColumnarWorkbookStore,
         calculate(locations?: readonly WorkbookReferenceLocation[]) {
             // Chart refresh is a read of a selected closure. Traversing reverse
             // edges would also evaluate dependents outside the admission plan.
-            const calculatedCells = engine.recalculate(locations ?? engine.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column })), "selected");
+            const calculatedCells = engine.recalculate(locations ?? engine.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column })), { selectedOnly: true });
             return { calculatedCells, view: engine.capture() };
         },
         dispose: () => engine.dispose(),

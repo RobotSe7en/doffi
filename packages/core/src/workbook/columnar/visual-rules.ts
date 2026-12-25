@@ -75,7 +75,7 @@ export interface WorkbookVisualRuleReader {
 }
 
 import { DocumentError } from "../../errors.js";
-import { createWorkbookResolvedValues, type WorkbookResolvedValues } from "../calculated-evaluator.js";
+import type { WorkbookResolvedValues } from "../calculated-evaluator.js";
 import { parseFormula } from "../formula.js";
 import { workbookExpressionDependencies } from "../expression-dependencies.js";
 import { DEFAULT_WORKBOOK_RULE_LIMITS } from "../rule-reader.js";
@@ -192,7 +192,6 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     const definitions = (this.store.shared.visualRules ?? []).filter(rule => rule.sheetId === sheetId && coordinates.some(point => inside(rule, point))).slice().sort((a, b) => a.priority - b.priority);
     if (!definitions.length) return { rules: [], cells: [], issues: [] };
     if (definitions.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxRules) throw new DocumentError("ResourceLimitExceeded", "Visual rule count exceeds its budget.");
-    const revision = this.store.revision;
     const metadata = (this.values?.view.workbook ?? this.formulas.workbook).sheets.find(sheet => sheet.sheetId === sheetId)!;
     const needsScalar = metadata.conditionalRules?.some(rule => rule.stopIfTrue && definitions.some(definition => rule.priority < definition.priority));
     const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
@@ -202,13 +201,13 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     const unavailable = new Map<string, string>();
     const resident = (rule: WorkbookNativeVisualRule) => {
       const cached = this.cache.get(rule.ruleId);
-      return cached?.revision === revision && cached.evictionVersion === this.store.evictionVersion &&
+      return cached?.revision === this.store.revision && cached.evictionVersion === this.store.evictionVersion &&
         !rule.activeFormula && !samples?.has(rule.ruleId);
     };
     if (!definitions.every(resident)) {
       const areas: WorkbookReferenceArea[] = [];
       for (const rule of definitions) {
-        const cached = this.cache.get(rule.ruleId)?.revision === revision;
+        const cached = this.cache.get(rule.ruleId)?.revision === this.store.revision;
         try {
           const points = coordinates.filter(point => inside(rule, point));
           for (const area of this.inputs(rule, points, !!samples?.has(rule.ruleId), cached)) areas.push(area);
@@ -216,7 +215,11 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       }
       if (areas.length) await this.loadAreas(areas);
     }
-    const values = this.values ?? createWorkbookResolvedValues(this.formulas.capture(), "current");
+    // Admitting a cold tile may replay its committed delta. Bind the lease
+    // only after admission, before the first asynchronous evaluation.
+    task?.guard();
+    const values = this.values ?? this.formulas.currentValues();
+    const revision = values.view.revision;
     const rules: WorkbookResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookResolvedVisualRule>();
     for (const definition of definitions) {
       try {
@@ -237,7 +240,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       const cells: { row: number; column: number; ruleIds: string[] }[] = [];
       for (const point of coordinates) {
         if (!rules.some(rule => inside(rule, point))) continue;
-        const value = values.number(sheetId, point.row, point.column, evaluator);
+        const value = values.number(sheetId, point.row, point.column);
         if (typeof value !== "number") continue;
         const ruleIds: string[] = [], claimed = new Set<string>();
         for (const definition of definitions) {
@@ -250,7 +253,6 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
         if (ruleIds.length) cells.push({ ...point, ruleIds });
       }
       values.view.assertCurrent();
-      if (revision !== this.store.revision) throw new DocumentError("RevisionConflict", "Visual rules changed while the viewport was read.");
       return { rules, cells, issues };
     } finally { evaluator.dispose(); }
   }
