@@ -6,6 +6,7 @@ import { DEFAULT_WORKBOOK_READ_LIMITS, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from 
 import type { WorkbookDisplayCell, WorkbookReadView, WorkbookRegion } from "../read-view.js";
 import { workbookReferences, type WorkbookReferenceArea, type WorkbookReferenceLocation } from "../reference.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
+import { SessionColumnarStore } from "./session-store.js";
 import { ownWorkbookRecord } from "./owned-record.js";
 import { workbookSheetMetadata } from "./structure.js";
 import { readTileCell, tileOffset } from "./tile.js";
@@ -18,6 +19,23 @@ interface SheetIndex {
 }
 
 const compare = (a: WorkbookRegion, b: WorkbookRegion) => a.tileRow - b.tileRow || a.tileCol - b.tileCol;
+
+type Directory = SessionColumnarStore["activeDirectory"];
+
+function* indexedTiles(store: ColumnarWorkbookStore, directory?: Directory) {
+  if (!directory) {
+    for (const sheet of store.shared.sheets) yield* sheet.tileIds;
+    return;
+  }
+  const { chunks, journal } = directory;
+  yield* Object.keys(chunks);
+  // A saved descriptor may still mention a destination deactivated by undo.
+  // Only the journal can account for such a nonphysical tile. Otherwise
+  // keep a missing indexed source cold so it cannot become implicit zero.
+  for (const sheet of store.shared.sheets) for (const id of sheet.tileIds)
+    if (!Object.hasOwn(chunks, id) && !journal.has(id)) yield id;
+  for (const id of journal.tileIds()) if (!Object.hasOwn(chunks, id)) yield id;
+}
 
 function buildIndex(store: ColumnarWorkbookStore, indexed: Iterable<string>, tiles?: ReadonlyMap<string, ColumnarTile>,
   previous?: ReadonlyMap<string, SheetIndex>): ReadonlyMap<string, SheetIndex> {
@@ -59,14 +77,25 @@ export class WorkbookReadIndex {
   private size = -1;
   private evictions = -1;
 
-  constructor(readonly store: ColumnarWorkbookStore,
-    private readonly indexed = (): Iterable<string> => store.shared.sheets.flatMap(sheet => sheet.tileIds)) {}
+  private chunks: Directory["chunks"] | undefined;
+  private journal: Directory["journal"] | undefined;
+  private generation: number | undefined;
+
+  constructor(readonly store: ColumnarWorkbookStore) {}
 
   capture(tiles?: ReadonlyMap<string, ColumnarTile>): ReadonlyMap<string, SheetIndex> {
     const store = this.store;
-    if (tiles) return buildIndex(store, this.indexed(), tiles, this.previous);
-    if (!this.previous || this.size !== store.tiles.size || this.evictions !== store.evictionVersion || this.shared !== store.shared) {
-      this.previous = buildIndex(store, this.indexed(), undefined, this.previous);
+    const directory = store instanceof SessionColumnarStore ? store.activeDirectory : undefined;
+    if (tiles) return buildIndex(store, indexedTiles(store, directory), tiles, this.previous);
+    const journal = directory?.journal;
+    // Staging creates a new journal whose numerical generation may equal
+    // the previous one. Opening a package can also populate it in place.
+    if (!this.previous || this.size !== store.tiles.size || this.evictions !== store.evictionVersion || this.shared !== store.shared
+      || this.chunks !== directory?.chunks || this.journal !== journal || this.generation !== journal?.generation) {
+      this.previous = buildIndex(store, indexedTiles(store, directory), undefined, this.previous);
+      this.chunks = directory?.chunks;
+      this.journal = journal;
+      this.generation = journal?.generation;
       this.size = store.tiles.size;
       this.evictions = store.evictionVersion;
       this.shared = store.shared;
@@ -164,6 +193,8 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   const source = options.index ?? new WorkbookReadIndex(store);
   if (source.store !== store) throw new DocumentError("RevisionConflict", "A workbook index belongs to another store.");
   const index = source.capture(tiles);
+  const directory = store instanceof SessionColumnarStore ? store.activeDirectory : undefined;
+  const journal = directory?.journal, generation = journal?.generation, chunks = directory?.chunks;
   const input: DeepReadonly<WorkbookMetadata> = options.workbook ?? {
     dateSystem: shared.dateSystem, calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId,
     numberFormats: (shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"],
@@ -177,7 +208,8 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   const filters = new Map([...store.filteredRows].map(([id, bits]) => [id, bits.words.slice()]));
   function assertCurrent(): void {
     if (shared !== store.shared || revision !== store.revision || topologyRevision !== (topology?.() ?? 0)
-      || size !== store.tiles.size || evictionVersion !== store.evictionVersion)
+      || size !== store.tiles.size || evictionVersion !== store.evictionVersion
+      || directory && (directory.journal !== journal || journal?.generation !== generation || directory.chunks !== chunks))
       throw new DocumentError("RevisionConflict", "The workbook changed during a read.");
   }
   function sheet(id: string): SheetIndex {
@@ -256,8 +288,9 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
         return !!(filters.get(id)![row >>> 5]! & (1 << (row & 31)));
       },
       withCandidate(id, row, column, cell) {
-        sheet(id);
         checkWorkbookCoordinate(row, column);
+        // The surrounding range and point reads share the same admission rule.
+        requireLoaded(sheet(id), row >>> 8, row >>> 8, column >>> 5, column >>> 5);
         checkWorkbookCell(cell);
         const value = cell.value !== null || cell.formula || cell.styleId ? freeze(project(id, row, column, cell, true)) : undefined;
         const sheets = metadata.sheets.map(s => s.sheetId === id ? Object.freeze({ ...s, conditionalRules: Object.freeze([]) }) : s);
@@ -275,7 +308,8 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
             }
             yield current;
           }
-          if (insert) yield value!;
+          assertCurrent();
+          if (insert) { yield value!; assertCurrent(); }
         });
       },
     };

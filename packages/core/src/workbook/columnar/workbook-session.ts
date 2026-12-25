@@ -61,7 +61,8 @@ import { resolveWorkbookSortLayout } from "../sort-layout.js";
 import type { WorkbookAxisSize, WorkbookFilter, WorkbookSheetRange } from "./types.js";
 import { createWorkbookWorkerSession } from "./worker.js";
 import type { WorkbookWorkerClientOptions } from "./worker.js";
-import { ColumnarWorkbookStore } from "./columnar-store.js";
+import type { ColumnarWorkbookStore } from "./columnar-store.js";
+import { SessionColumnarStore } from "./session-store.js";
 import { WorkbookFormulaBridge } from "./formula-bridge.js";
 import { prepareWorkbookTileReplay, winsCell } from "./tile-replay.js";
 import type { WorkbookCellOperationValue } from "./cell-operations.js";
@@ -169,7 +170,7 @@ export class WorkbookKernelSession {
     private tokens!: ChunkStyleTokens;
     private themeCss = "";
     private sharedStyles!: WorkbookSharedData;
-    private engine!: ColumnarWorkbookStore;
+    private engine!: SessionColumnarStore;
     private formulas!: WorkbookFormulaBridge;
     private filterState!: WorkbookFilterEngine;
     private visualRules!: WorkbookVisualRuleEngine;
@@ -248,6 +249,13 @@ export class WorkbookKernelSession {
     get suggestionVersion(): number { return this.overlayVersion; }
     getStyles() { return { tokens: this.tokens, themeCss: this.themeCss, workbook: this.sharedStyles }; }
     getManifest(): ChunkManifest { return this.manifest; }
+    private createStore(shared: WorkbookSharedData, previous?: ColumnarWorkbookStore): SessionColumnarStore {
+        const session = this;
+        return new SessionColumnarStore(shared, {
+            get chunks() { return session.manifest.chunkIndex; },
+            get journal() { return session.journal; },
+        }, previous);
+    }
     async open(firstViewport?: WorkbookViewport): Promise<void> {
         this.manifest = decodeChunkManifest(await this.options.store.readManifest());
         if (this.manifest.kind !== "workbook")
@@ -258,7 +266,8 @@ export class WorkbookKernelSession {
         const shared = readWorkbookStyles(this.tokens);
         if (shared.retiredAgentStyles) this.retiredAgentStyles = new Set(shared.retiredAgentStyles);
         this.sharedStyles = shared; this.chartPreview = undefined; this.chartTiles = undefined;
-        this.engine = new ColumnarWorkbookStore(shared);
+        this.engine?.retire();
+        this.engine = this.createStore(shared);
         for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
         this.formulas = new WorkbookFormulaBridge(this.engine, this.options.hostLocale);
         this.formulas.restoreResults(shared.calculatedResults ?? []);
@@ -982,7 +991,7 @@ export class WorkbookKernelSession {
             this.axisSizes.clear(); for (const [key, size] of next) this.axisSizes.set(key, size);
             return;
         }
-        const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx, old.useNormalRowHeight), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
+        const engine = this.createStore(shared, old), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         const a = previous.axisEdits, b = catalog.axisEdits;
         const moved = a.length !== b.length || a.some(({ shift }, i) =>
             shift?.clock !== b[i]?.shift?.clock || shift?.opId.actor !== b[i]?.shift?.opId.actor || shift?.opId.seq !== b[i]?.shift?.opId.seq);
@@ -1002,6 +1011,9 @@ export class WorkbookKernelSession {
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
         const filterState = new WorkbookFilterEngine(engine, formulas);
         const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
+        // Retained planes now belong to the new catalog. No previous read
+        // lease may observe edits made through their new owner.
+        old.retire();
         this.formulas.dispose(); this.engine = engine; this.sharedStyles = shared;
         this.tokens = { ...this.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: shared as unknown as KernelValue } };
         this.axisSizes.clear(); for (const size of catalog.axisSizes) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
@@ -2862,6 +2874,7 @@ export class WorkbookKernelSession {
         this.listeners.clear();
         this.presenceListeners.clear();
         this.formulas?.dispose();
+        this.engine?.retire();
         this.engine?.tiles.clear();
         this.clean.clear();
         this.journal.dispose();

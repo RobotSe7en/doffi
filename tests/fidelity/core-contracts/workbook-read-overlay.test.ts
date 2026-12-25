@@ -92,3 +92,92 @@ it("uses the range-journal winner after editing text back to its imported value,
     expect(read(reopened)?.runs).toBeUndefined();
   } finally { await reopened.dispose(); }
 });
+
+it.each(["revision", "topology"] as const)("rejects a %s change between chained trailing candidates", change => {
+  const store = new ColumnarWorkbookStore({ ...shared, sheets: [{ ...shared.sheets[0]!, tileIds: [] }] });
+  let topology = 0;
+  const view = createWorkbookReadView(store, { topologyRevision: () => topology })
+    .withCandidate("s", 0, 1, { formula: "=1", value: null })
+    .withCandidate("s", 0, 2, { formula: "=2", value: null });
+  const cells = view.storedCells(range), formulas = view.formulaCells(), complete = view.displayCells(range);
+  expect(cells.next().value).toMatchObject({ column: 1 });
+  expect(formulas.next().value).toMatchObject({ column: 1 });
+  expect(complete.next().value).toMatchObject({ column: 1 });
+  expect(complete.next().value).toMatchObject({ column: 2 });
+  if (change === "revision") store.setCell("s", 0, 0, { value: 3 });
+  else topology++;
+  for (const iterator of [cells, formulas, complete])
+    expect(() => iterator.next()).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
+});
+
+it("requires an indexed candidate target to be loaded just like its surrounding range", () => {
+  const store = new ColumnarWorkbookStore(shared), view = createWorkbookReadView(store);
+  expect(() => view.withCandidate("s", 0, 0, { value: 7 })).toThrowError(expect.objectContaining({ code: "AssetUnavailable" }));
+});
+
+async function sparseSession() {
+  const id = "s.t0.0", data = { ...shared, sheets: [{ ...shared.sheets[0]!, rowCount: 40000 }] };
+  const store = new InMemoryWorkbookChunkStore({
+    formatVersion: 2, documentId: "sparse", kind: "workbook", outline: [], assetIndex: {}, versionVector: {},
+    chunkIndex: { [id]: { snapshotPath: "chunks/" + id + ".snap.bin" } },
+  });
+  const source = new ColumnarWorkbookStore(data);
+  source.setCell("s", 0, 0, { value: 17 });
+  await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {},
+    workbook: { format: "doffi-workbook-chunks", version: 1, data: data as never } }, "");
+  await store.commitChunkSnapshot(id, encodeWorkbookTile(source.tiles.get(id)!), 0);
+  const session = createWorkbookKernelSession({ store, actorId: "human", clientOptions: { inlineFallback: true } });
+  await session.open();
+  return session;
+}
+
+it("tracks journal-only destinations across fill, cold reads, loading and undo, even with unchanged residency", async () => {
+  const session = await sparseSession();
+  try {
+    const index = new WorkbookReadIndex(session.store), read = () => createWorkbookReadView(session.store, { index });
+    const from = { row: 0, column: 0 }, to = { row: 33000, column: 0 }, id = "s.t128.0";
+    const end = { sheetId: "s", from: to, to };
+    const fill = () => session.fillRange("s", { from, to: from }, { from, to }, { axis: "row", format: "source", mode: "copy" });
+    const cold = () => {
+      expect(session.getManifest().chunkIndex[id]).toBeUndefined();
+      expect(session.store.tiles.has(id)).toBe(false);
+      for (const view of [read(), createWorkbookReadView(session.store)]) {
+        expect(() => view.getCell("s", to.row, 0)).toThrowError(expect.objectContaining({ code: "AssetUnavailable" }));
+        expect(() => [...view.storedCells(end)]).toThrowError(expect.objectContaining({ code: "AssetUnavailable" }));
+      }
+    };
+    expect(read().getCell("s", to.row, 0)).toBeUndefined();
+    await fill();
+    cold();
+    const residency = read().residency;
+    await session.undo();
+    expect(read().residency).toEqual(residency);
+    expect(read().getCell("s", to.row, 0)).toBeUndefined();
+    expect([...read().storedCells(end)]).toEqual([]);
+    await session.redo();
+    expect(read().residency).toEqual(residency);
+    cold();
+    await session.ensureChunksLoaded([id]);
+    expect(read().getCell("s", to.row, 0)?.text).toBe("17");
+    expect([...read().storedCells(end)].map(c => c.text)).toEqual(["17"]);
+    await session.undo();
+    expect(read().getCell("s", to.row, 0)).toBeUndefined();
+    expect([...read().storedCells(end)]).toEqual([]);
+  } finally { await session.dispose(); }
+});
+
+it("retires captures when catalog replacement transfers a tile to a new store", async () => {
+  const session = await sparseSession();
+  try {
+    const original = session.store, view = createWorkbookReadView(original);
+    const retained = original.tiles.get("s.t0.0");
+    expect(view.getCell("s", 0, 0)?.text).toBe("17");
+    await session.addSheet("Added");
+    expect(session.store).not.toBe(original);
+    expect(session.store.tiles.get("s.t0.0")).toBe(retained);
+    await session.setCell("s", 0, 0, { value: 23 });
+    expect(createWorkbookReadView(session.store).getCell("s", 0, 0)?.text).toBe("23");
+    for (const read of [() => view.getCell("s", 0, 0), () => [...view.storedCells(range)], () => createWorkbookReadView(original)])
+      expect(read).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
+  } finally { await session.dispose(); }
+});
