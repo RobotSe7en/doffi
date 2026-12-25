@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, WorkbookFormulaBridge, createWorkbookKernelSession, encodeWorkbookTile } from "../../../packages/core/src/workbook/columnar/index.js";
+import { ColumnarWorkbookStore, WorkbookFormulaEngine, createWorkbookKernelSession, encodeWorkbookTile } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookSharedData, WorkbookPackageStore } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookAutoFilter } from "../../../packages/core/src/contracts/workbook.js";
 import * as discovery from "../../../packages/core/src/workbook/expression-dependencies.js";
@@ -13,17 +13,17 @@ const at = (row: number, column: number) => ({ sheetId: "s", row, column });
 function filter(column: number): WorkbookAutoFilter {
     return { range: { from: { row: 0, column: 0 }, to: { row: 2, column: 4 } }, columns: [{ column, hiddenButton: false, showButton: true, criterion: { kind: "custom", and: false, tests: [{ operator: "greaterThan", value: "1" }] } }] };
 }
-it("reuses ordinary formula dependencies and scalar chunk descriptors across revisions and filters", () => {
+it("reuses ordinary formula dependencies and resident tile descriptors across revisions and filters", () => {
     const data = shared(), formulas = Array.from({ length: 128 }, (_, row) => ({ ...at(row, 1), expression: `=A${row + 1}+1` }));
     const store = new ColumnarWorkbookStore({ ...data, formulaIndex: formulas });
     for (const formula of formulas) {
         store.setCell("s", formula.row, 0, { value: formula.row });
         store.setCell("s", formula.row, 1, { value: formula.row + 1, formula: formula.expression });
     }
-    const bridge = new WorkbookFormulaBridge(store), dependency = vi.spyOn(discovery, "workbookExpressionDependencies"), evaluator = vi.spyOn(scalar, "createWorkbookScalarKernel");
+    const bridge = new WorkbookFormulaEngine(store), dependency = vi.spyOn(discovery, "workbookExpressionDependencies"), evaluator = vi.spyOn(scalar, "createWorkbookScalarKernel");
     try {
         expect(bridge.templates.size).toBe(1);
-        const original = bridge.model.snapshot();
+        const original = bridge.capture(), regions = original.regions("s");
         for (const state of [filter(0), null, filter(2)]) {
             bridge.updateAutoFilter("s", state);
             store.revision++;
@@ -32,13 +32,13 @@ it("reuses ordinary formula dependencies and scalar chunk descriptors across rev
         }
         expect(dependency).not.toHaveBeenCalled();
         expect(evaluator).not.toHaveBeenCalled();
-        const updated = bridge.model.snapshot();
-        expect(updated.manifest.revision).toBeGreaterThan(original.manifest.revision);
-        expect(updated.manifest.chunks).toBe(original.manifest.chunks);
+        const updated = bridge.capture();
+        expect(updated.revision).toBeGreaterThan(original.revision);
+        expect(updated.regions("s")).toBe(regions);
         store.setCell("s", 300, 0, { value: 5 });
-        const loaded = bridge.model.snapshot();
-        expect(loaded.manifest.chunks).toHaveLength(2);
-        expect(loaded.manifest.chunks[0]).toBe(original.manifest.chunks[0]);
+        const loaded = bridge.capture();
+        expect(loaded.regions("s")).toHaveLength(2);
+        expect(loaded.regions("s")[0]).toBe(regions[0]);
         // A changed/deleted formula must still replace/remove its old edges.
         store.setCell("s", 0, 1, { value: null, formula: "=C1+2" });
         bridge.register(at(0, 1), "=C1+2");
@@ -61,7 +61,7 @@ it("updates only visibility-dependent references, including defined names, after
     }
     const expressions = ["=SUBTOTAL(9,A2:A3)", "=FilteredTotal", "=AGGREGATE(9,5,A2:A3)", "=FilteredAggregate"];
     expressions.forEach((formula, row) => store.setCell("s", row, 3, { value: null, formula }));
-    const bridge = new WorkbookFormulaBridge(store);
+    const bridge = new WorkbookFormulaEngine(store);
     expressions.forEach((formula, row) => bridge.register(at(row, 3), formula));
     bridge.recalculate([at(0, 3), at(1, 3)]);
     expect(store.getCell("s", 0, 3).value).toBe(4);

@@ -1,3 +1,4 @@
+import { printReadView } from "@doffi/core/internal";
 import { copyWorkbookScalarContext, createWorkbookNumberFormatter, DocumentError, WorkbookRangeSchema } from "@doffi/core";
 import { captureWorkbookModel, collectWorkbookFilteredRows, createWorkbookCalculatedEvaluator, createWorkbookCalculator, iterateWorkbookRows } from "@doffi/core/internal";
 import type { DeepReadonly, WorkbookCalculationResult, WorkbookRange, WorkbookSheet } from "@doffi/core";
@@ -76,7 +77,7 @@ async function usedArea(model: LegacyWorkbookModel, sheet: Sheet, dimensions: Pr
     to.row = Math.max(to.row, b); to.column = Math.max(to.column, e);
   };
   let rows = 0;
-  for (const cells of iterateWorkbookRows(model, sheet.sheetId)) {
+  for (const cells of iterateWorkbookRows(printReadView(model), sheet.sheetId)) {
     if (++rows % 128 === 0) { await nextTask(); checkWindowCancellation(signal); }
     for (const cell of cells) if (dimensions.rows.size(cell.row) && dimensions.columns.size(cell.column))
       include(cell.row, cell.column, cell.row, cell.column);
@@ -230,9 +231,9 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
   };
   try {
     let calculation = options.calculation;
-    if (calculation !== undefined) createWorkbookCalculatedEvaluator(model, calculation).dispose();
+    if (calculation !== undefined) createWorkbookCalculatedEvaluator(printReadView(model), calculation).dispose();
     if (mode === "current" && !calculation) {
-      const calculator = createWorkbookCalculator(model);
+      const calculator = createWorkbookCalculator(printReadView(model));
       try { calculation = await calculator.calculate({ signal, context, yield: nextTask }); }
       finally { calculator.dispose(); }
     }
@@ -252,7 +253,7 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     const rowsHiddenByFilter = (sheetId: string): Promise<ReadonlySet<number> | undefined> => {
       const saved = filtered.get(sheetId);
       if (saved) return saved;
-      const pending = collectWorkbookFilteredRows(model, sheetId, { signal, yield: nextTask,
+      const pending = collectWorkbookFilteredRows(printReadView(model), sheetId, { signal, yield: nextTask,
         ...(calculation ? { calculation } : { context, cachedValues: true }) }).then(result => {
         if (result.unresolved) {
           if (mode === "current") throw new DocumentError("UnsupportedFeature", "A worksheet filter has no current formula result.");
@@ -268,7 +269,7 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     check();
     const base = createWorkbookPreviewSource(model, calculation), cached = mode === "cached" ? context : undefined;
     const providers = { ...base, ...(cached ? { rules: modelRuleSource(model, undefined, cached) } : {}),
-      charts: modelChartSource(model, calculation, cached, rowsHiddenByFilter) };
+      charts: modelChartSource(printReadView(model), calculation, cached, rowsHiddenByFilter) };
     const cellBudget = Math.min(MAX_PAGE_CELLS, Math.floor(limits.maxPrintNodes / 2) || 1);
     controller = new WorkbookWindowController(surface, providers, formatter,
       { maxNodes: Math.min(limits.maxNodes, limits.maxPrintNodes), readAheadRows: 0, read: { maxCells: cellBudget } }, undefined, { deferPublication: true });

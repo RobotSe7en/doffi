@@ -18,3 +18,17 @@ it("binds completed calculation batches to the exact capture even with identical
     expect(reader.cell({ sheetId: "sheet-1", row: 0, column: 0 })).toMatchObject({ value: { type: "number", value: 3 } });
   } finally { reader.dispose(); }
 });
+
+it("rejects seed reuse across captures and source replacement at an asynchronous checkpoint", async () => {
+  const cells = [{ row: 0, column: 0, formula: "=1+2", value: { type: "number" as const, value: 72 } }];
+  let active = scalarWorkbook(cells);
+  const calculator = createWorkbookCalculator(() => active);
+  try {
+    const seed = calculator.calculateSync();
+    const replacement = scalarWorkbook(cells);
+    expect(() => createWorkbookCalculator(replacement, {}, seed)).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
+    await expect(calculator.calculate({ yield: async () => { active = replacement; } })).rejects.toMatchObject({ code: "RevisionConflict" });
+    expect(calculator.getCell({ sheetId: "sheet-1", row: 0, column: 0 })).toMatchObject({ state: "stale" });
+    expect(calculator.calculateSync()).toMatchObject({ calculated: 1, reused: 0 });
+  } finally { calculator.dispose(); }
+});

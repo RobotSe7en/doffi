@@ -1,3 +1,5 @@
+import { workbookScalarValue } from "./read-view.js";
+import { resolveWorkbookCellFormat } from "../cell-format.js";
 import { ownWorkbookRecord } from "./owned-record.js";
 import type { TileScanner, RangeTask } from "./range-task.js";
 import { BitSet } from "./bitset.js";
@@ -9,14 +11,14 @@ import type { WorkbookSheetDescriptor } from "./types.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType } from "./types.js";
 import { WorkbookAutoFilterSchema } from "../../contracts/workbook-tables.js";
-import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookSheet, WorkbookValue } from "../../contracts/workbook.js";
+import type { WorkbookAutoFilter, WorkbookFilterCriterion, WorkbookSheet } from "../../contracts/workbook.js";
 import { createWorkbookRowFilter } from "../filters.js";
 import { matchesWorkbookCriterion } from "../scalar-criteria.js";
 import { scalarToNumber } from "../scalar-values.js";
 import type { OpEnvelope, ItemId } from "../../kernel/types.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import type { WorkbookFilter, WorkbookCellValue } from "./types.js";
-import type { WorkbookFormulaBridge } from "./formula-bridge.js";
+import type { WorkbookFormulaEngine } from "./formula-engine.js";
 export function encodeFilterRows(rows: BitSet): string {
     const data = new Uint32Array(Math.ceil(rows.length / 24));
     for (const row of rows.indices()) data[Math.floor(row / 24)]! |= 1 << (row % 24);
@@ -85,11 +87,10 @@ export function createWorkbookFilterState(store: ColumnarWorkbookStore, sheetId:
     validateWorkbookFilterState(state);
     return state;
 }
-const scalar = (value: WorkbookCellValue, error = false): WorkbookValue => value === null ? { type: "blank" } : error ? { type: "error", value: value as "#REF!" } : typeof value === "number" ? { type: "number", value } : typeof value === "boolean" ? { type: "boolean", value } : { type: "text", value };
 /** One LWW worksheet filter value; the bitmap is derived and never serialized as cell nodes. */
 export class WorkbookFilterEngine {
     private readonly records = new Map<string, WorkbookFilterRecord>();
-    constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaBridge) {
+    constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
             const sheet = store.sheet(sheetId);
             validateWorkbookFilterState(record.state);
@@ -123,24 +124,21 @@ export class WorkbookFilterEngine {
                 if (typeof v === "number" && typeof target === "number") {
                     return operator === "eq" ? v === target : operator === "ne" ? v !== target : operator === "gt" ? v > target : operator === "gte" ? v >= target : operator === "lt" ? v < target : operator === "lte" ? v <= target : false;
                 }
-                return matchesWorkbookCriterion(scalar(v), criterion, () => { });
+                return matchesWorkbookCriterion(workbookScalarValue({ value: v }), criterion, () => { });
             };
         }
-        const metadata = { sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: 15, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...source, ...filter ? { autoFilter: filter } : { autoFilter: undefined } } as WorkbookSheet;
-        delete (metadata as {
-            autoFilter?: WorkbookAutoFilter;
-        }).autoFilter;
-        if (filter)
-            metadata.autoFilter = filter;
-        if (single) delete metadata.tables;
+        const current = this.formulas.workbook.sheets.find(s => s.sheetId === sheetId)!;
+        const { autoFilter: _filter, tables, ...base } = current;
+        const metadata = { ...base, ...(filter ? { autoFilter: filter } : {}), ...(!single && tables ? { tables } : {}) };
         const formats = new Map(((this.store.shared.numberFormats ?? []) as unknown as WorkbookNumberFormat[]).map(format => [format.formatId, format]));
-        const rowFilter = createWorkbookRowFilter(metadata, { dateSystem: this.store.shared.dateSystem, read: at => { const value = this.store.getCell(at.sheetId, at.row, at.column); return scalar(value.value, value.error); }, display: (_at, value) => {
+        const rowFilter = createWorkbookRowFilter(metadata, { dateSystem: this.store.shared.dateSystem, read: at => { return workbookScalarValue(this.store.getCell(at.sheetId, at.row, at.column)); }, display: (_at, value) => {
                 if (value.type === "blank")
                     return "";
                 if (value.type === "boolean" || value.type === "error")
                     return String(value.value);
                 const style = this.store.styles.get(this.store.getCell(_at.sheetId, _at.row, _at.column).styleId ?? 0) as { numberFormatId?: string } | null;
-                const display = this.formulas.formatter.format(value.value, formats.get(style?.numberFormatId ?? ""));
+                const formatId = style?.numberFormatId ?? resolveWorkbookCellFormat(current, _at).numberFormatId;
+                const display = this.formulas.formatter.format(value.value, formats.get(formatId ?? ""));
                 return display.kind === "parts" ? display.parts.map(part => "text" in part ? part.text : "").join("") : undefined;
             }, stored: function* (area) {
                 for (let row = area.from.row; row <= area.to.row; row++)

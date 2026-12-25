@@ -1,3 +1,4 @@
+import { printReadView } from "@doffi/core/internal";
 import { captureWorkbookModel, readWorkbookRules } from "@doffi/core/internal";
 import type { WorkbookCalculationResult, WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse, WorkbookScalarContext } from "@doffi/core";
 import type { LegacyWorkbookModel, LegacyWorkbookSnapshot } from "@doffi/core/internal";
@@ -35,7 +36,7 @@ export function modelRuleSource(model: LegacyWorkbookModel, calculation?: Workbo
     // Retiring each task's ports prevents a repeatedly refilled queue from
     // starving cancellation traffic on another port. Port tasks also avoid
     // browser nesting delays, and no query retains another query's queue.
-    return await readWorkbookRules(model, request, { signal, yield: () => new Promise<void>(resolve => {
+    return await readWorkbookRules(printReadView(model), request, { signal, yield: () => new Promise<void>(resolve => {
       const channel = new MessageChannel();
       channel.port1.onmessage = () => { channel.port1.close(); channel.port2.close(); resolve(); };
       channel.port2.postMessage(0);

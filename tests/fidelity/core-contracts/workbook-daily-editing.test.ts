@@ -247,8 +247,8 @@ it("updates appearance and numeric projections in place while preserving formula
   const { session: s } = await fixture(), engine = s.store, bridge = (s as any).formulas, rows = engine.rowHeights.get("s"), columns = engine.columnWidths.get("s");
   await s.formatRanges([range(0, 0)], { color: "#123456" }, { numberFormatCode: "0.00%" });
   expect(s.store).toBe(engine); expect((s as any).formulas).toBe(bridge); expect(engine.rowHeights.get("s")).toBe(rows); expect(engine.columnWidths.get("s")).toBe(columns);
-  const format = bridge.model.snapshot().metadata.workbook.numberFormats.find((format: any) => format.code === "0.00%"); expect(format).toBeDefined(); expect(bridge.model.getCell("s", 0, 0).formatId).toBe(format.formatId);
-  await s.adjustDecimals([range(0, 0)], 1); expect(s.store).toBe(engine); expect(bridge.model.snapshot().metadata.workbook.numberFormats.some((format: any) => format.code === "0.000%")).toBe(true);
+  const format = bridge.workbook.numberFormats.find((format: any) => format.code === "0.00%"); expect(format).toBeDefined(); expect(bridge.capture().getCell("s", 0, 0).formatId).toBe(format.formatId);
+  await s.adjustDecimals([range(0, 0)], 1); expect(s.store).toBe(engine); expect(bridge.workbook.numberFormats.some((format: any) => format.code === "0.000%")).toBe(true);
   await s.setAxisSizes("s", "row", [2], 33); await s.setAxisHidden("s", "row", [2], true); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(0); await s.undo(); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(33); await s.redo(); expect(rows!.get(2)).toBe(0); await s.undo(); await s.undo(); expect(rows!.get(2)).toBe(20);
   await s.dispose();
 });

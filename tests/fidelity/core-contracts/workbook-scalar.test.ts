@@ -29,13 +29,13 @@ describe('read-only workbook scalar kernel', () => {
     const model = scalarWorkbook([{ row: 0, column: 0, value: { type: 'number', value: 2 } },
       { row: 0, column: 1, value: { type: 'number', value: 999 }, formula: '=A1+1' },
       { row: 0, column: 2, value: { type: 'number', value: 999 }, formula: '=B1*2' }]);
-    const before = model.serialize(), evaluator = createWorkbookScalarEvaluator(model);
+    const before = model.sourceBytes(), evaluator = createWorkbookScalarEvaluator(model);
     expect(evaluator.cell({ ...location, column: 2 })).toMatchObject({ kind: 'value', value: { type: 'number', value: 6 }, readCells: 3 });
     expect(evaluator.evaluate('=AND(C1=6,NOT(FALSE))', location)).toMatchObject({ kind: 'value', value: { type: 'boolean', value: true } });
     expect(evaluator.cell({ ...location, row: 10 })).toMatchObject({ kind: 'value', value: { type: 'blank' } });
     expect(evaluator.evaluate('=E11', location)).toMatchObject({ kind: 'value', value: { type: 'number', value: 0 } });
     expect(model.getCell('sheet-1', 0, 2)!.value).toEqual({ type: 'number', value: 999 });
-    expect(model.serialize()).toEqual(before); evaluator.dispose();
+    expect(model.sourceBytes()).toEqual(before); evaluator.dispose();
   });
   it('keeps unsupported capability separate from legal formula errors and short circuits only conditional branches', () => {
     const evaluator = createWorkbookScalarEvaluator(scalarWorkbook([]));
@@ -69,7 +69,7 @@ describe('read-only workbook scalar kernel', () => {
     expect(evaluator.evaluate('=Cycle', location)).toMatchObject({ kind: 'unavailable', reason: 'circular-name' }); evaluator.dispose();
   });
   it('fails bounded or cancelled queries without modifying the source or contaminating later queries', () => {
-    const model = scalarWorkbook([{ row: 0, column: 0, value: { type: 'text', value: 'long text' } }, { row: 1, column: 0, value: { type: 'number', value: 2 } }]), before = model.serialize();
+    const model = scalarWorkbook([{ row: 0, column: 0, value: { type: 'text', value: 'long text' } }, { row: 1, column: 0, value: { type: 'number', value: 2 } }]), before = model.sourceBytes();
     for (const limits of [{ maxSteps: 1 }, { maxCodeUnits: 1 }, { maxDepth: 1 }, { maxCells: 1 }]) {
       const evaluator = createWorkbookScalarEvaluator(model, limits);
       expect(() => evaluator.evaluate('=SUM(A:A)+1', location)).toThrowError(expect.objectContaining({ code: 'ResourceLimitExceeded' })); evaluator.dispose();
@@ -78,6 +78,6 @@ describe('read-only workbook scalar kernel', () => {
     expect(() => evaluator.evaluate('=1', location, { signal: { aborted: true } })).toThrowError(expect.objectContaining({ code: 'OperationCancelled' }));
     expect(evaluator.evaluate('=1', location)).toMatchObject({ kind: 'value', value: { type: 'number', value: 1 }, readCells: 0 });
     expect(() => evaluator.evaluate('=1+2+3', location, { maxSteps: 2 })).toThrowError(expect.objectContaining({ code: 'ResourceLimitExceeded' }));
-    expect(model.serialize()).toEqual(before); evaluator.dispose();
+    expect(model.sourceBytes()).toEqual(before); evaluator.dispose();
   });
 });

@@ -1,16 +1,17 @@
-import type { DeepReadonly, LegacyWorkbookModel } from "../runtime.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookReadView } from "./read-view.js";
 import type { FormulaExpression } from "./formula.js";
 import { parseFormula } from "./formula.js";
-import { workbookReferences, type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
+import { type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
 import type { WorkbookDefinedName } from "../contracts/workbook.js";
 
 /** Shared, bounded source-reference discovery for calculation and validation.
  * Reference rectangles stay compact; function evaluation remains separate. */
-export function workbookExpressionDependencies(model: LegacyWorkbookModel, expression: FormulaExpression, origin: WorkbookReferenceLocation,
+export function workbookExpressionDependencies(model: Pick<WorkbookReadView, "references" | "workbook">, expression: FormulaExpression, origin: WorkbookReferenceLocation,
   step: () => void, add: (area: DeepReadonly<WorkbookReferenceArea>) => void, call?: (name: string) => void,
-  resolve: (expression: FormulaExpression, at: WorkbookReferenceLocation, context: WorkbookNameContext) => WorkbookReferenceResult = (expression, at, context) => workbookReferences(model.snapshot().metadata.workbook).resolveExpression(expression, at, context),
+  resolve: (expression: FormulaExpression, at: WorkbookReferenceLocation, context: WorkbookNameContext) => WorkbookReferenceResult = (expression, at, context) => model.references.resolveExpression(expression, at, context),
   options: { readonly onName?: (definition: DeepReadonly<WorkbookDefinedName>, location: WorkbookReferenceLocation, context: WorkbookNameContext) => void; readonly includeFilterRanges?: boolean; readonly context?: WorkbookNameContext } = {}): void {
-  const workbook = model.snapshot().metadata.workbook, sheets = workbook.sheets, references = workbookReferences(workbook);
+  const workbook = model.workbook, sheets = workbook.sheets, references = model.references;
   const seen = new Set<string>();
   const emit = (area: DeepReadonly<WorkbookReferenceArea>): void => {
     const identity = [area.sheetId, area.from.row, area.from.column, area.to.row, area.to.column].join(".");

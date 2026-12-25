@@ -1,8 +1,8 @@
-import { captureWorkbookModel } from "./source.js";
 import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./calculated-evaluator.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, LegacyWorkbookModel, LegacyWorkbookSnapshot } from "../runtime.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookReadView } from "./read-view.js";
 import type { WorkbookChart, WorkbookChartLiteral, WorkbookChartVector, WorkbookFormulaSource, WorkbookSheet, WorkbookValue } from "../contracts/workbook.js";
 import type { WorkbookReferenceArea, WorkbookReferenceResult } from "./reference.js";
 import type { WorkbookScalarContext, WorkbookScalarEvaluator, WorkbookScalarResult, WorkbookScalarUnavailable } from "./scalar.js";
@@ -46,7 +46,8 @@ export interface WorkbookChartReadResponse {
   readonly documentId: string; readonly revision: number; readonly charts: readonly WorkbookChartData[];
 }
 export interface WorkbookChartSource {
-  readonly snapshot: LegacyWorkbookSnapshot;
+  readonly documentId: string;
+  readonly revision: number;
   read(request: WorkbookChartReadRequest, signal: { readonly aborted: boolean }): Promise<WorkbookChartReadResponse>;
 }
 
@@ -79,17 +80,18 @@ function references(chart: DeepReadonly<WorkbookChart>, add: (slot: WorkbookChar
  * admit the entire batch before its first cell read. Imported chart caches stay
  * in the snapshot; they never replace unresolved references or current cells.
  * The response is structured-cloneable for a host-owned Worker transport. */
-export function createWorkbookChartSource(model: LegacyWorkbookModel, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext,
+export function createWorkbookChartSource(source: WorkbookReadView, calculation?: WorkbookCalculationResult, cachedValues?: WorkbookScalarContext,
   resolveFilteredRows?: (sheetId: string) => Promise<Pick<ReadonlySet<number>, "has"> | undefined>,
-  prepare?: (areas: readonly DeepReadonly<WorkbookReferenceArea>[], budget: WorkbookChartReadLimits, signal: { readonly aborted: boolean }) => Promise<void>): WorkbookChartSource {
-  model = captureWorkbookModel(model);
-  const snapshot = model.snapshot(), workbook = snapshot.metadata.workbook;
+  prepare?: (areas: readonly DeepReadonly<WorkbookReferenceArea>[], budget: WorkbookChartReadLimits, signal: { readonly aborted: boolean }) => Promise<WorkbookReadView>): WorkbookChartSource {
+  const { documentId, revision, workbook } = source;
   const charts = new Map((workbook.charts ?? []).map(chart => [chart.chartId, chart]));
   const owners = new Map((workbook.objects ?? []).filter(object => object.kind === "chart").map(object => [object.chartId, object.sheetId]));
   const sheets = new Map(workbook.sheets.map(sheet => [sheet.sheetId, sheet]));
-  return Object.freeze({ snapshot, async read(input: WorkbookChartReadRequest, signal: { readonly aborted: boolean }): Promise<WorkbookChartReadResponse> {
+  return Object.freeze({ documentId, revision, async read(input: WorkbookChartReadRequest, signal: { readonly aborted: boolean }): Promise<WorkbookChartReadResponse> {
+    let model = source;
+    model.assertCurrent();
     cancelled(signal);
-    if (input.documentId !== snapshot.manifest.documentId || input.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Chart data belongs to another document or revision.");
+    if (input.documentId !== model.documentId || input.revision !== model.revision) throw new DocumentError("RevisionConflict", "Chart data belongs to another document or revision.");
     const budget = limits(input);
     if (input.chartIds.length > budget.maxCharts) throw new DocumentError("ResourceLimitExceeded", "The chart batch exceeds its chart budget.");
     const ids = [...input.chartIds];
@@ -117,7 +119,7 @@ export function createWorkbookChartSource(model: LegacyWorkbookModel, calculatio
       const entries: { slot: WorkbookChartReferenceSlot; resolved: ResolvedVector }[] = [];
       for (const { slot, reference } of chart.entries) {
         cancelled(signal);
-        const resolved = "expression" in reference ? model.resolveReference(reference.expression, { sheetId: reference.originSheetId ?? chart.sheetId, row: 0, column: 0 }) : reference;
+        const resolved = "expression" in reference ? model.references.resolve(reference.expression, { sheetId: reference.originSheetId ?? chart.sheetId, row: 0, column: 0 }) : reference;
         if (resolved.kind === "literal") {
           points += resolved.count;
           if (points > budget.maxPoints) throw new DocumentError("ResourceLimitExceeded", "Chart literals exceed their cumulative point budget.");
@@ -139,7 +141,8 @@ export function createWorkbookChartSource(model: LegacyWorkbookModel, calculatio
       }
       pending.push({ chartId: chart.chartId, sheetId: chart.sheetId, entries });
     }
-    if (prepare) await prepare(pending.flatMap(chart => chart.entries.flatMap(entry => entry.resolved.kind === "ranges" ? entry.resolved.areas : [])), budget, signal);
+    if (prepare) model = await prepare(pending.flatMap(chart => chart.entries.flatMap(entry => entry.resolved.kind === "ranges" ? entry.resolved.areas : [])), budget, signal);
+    model.assertCurrent();
     cancelled(signal);
     let visited = 0, yielded = 0, steps = 0, readCells = 0, checkpoint = now();
     let evaluator: WorkbookScalarEvaluator | undefined;
@@ -183,7 +186,7 @@ export function createWorkbookChartSource(model: LegacyWorkbookModel, calculatio
                 const numberFormatId = workbookCellFormat(sheet, { row: r, column: c }, cell).numberFormatId;
                 account((value.type === "text" || value.type === "error" ? value.value.length : 0) + (numberFormatId?.length ?? 0) + (issue?.reason.length ?? 0) + (issue?.functionName?.length ?? 0));
                 cells.push({ row: r, column: c, value, state: result ? result.kind === "value" ? cachedValues ? cell!.formula!.cacheState : "valid" : "unavailable" : "constant", ...(issue ? { issue } : {}),
-                  ...(numberFormatId === undefined ? {} : { numberFormatId }), rowHidden: filteredRows?.has(r) || hidden(sheet.rowDimensions, r, sheet.defaultRowsHidden), columnHidden: hidden(sheet.columnDimensions, c) });
+                  ...(numberFormatId === undefined ? {} : { numberFormatId }), rowHidden: (filteredRows?.has(r) ?? model.filtered(range.sheetId, r)) || model.manuallyHidden(range.sheetId, r), columnHidden: hidden(sheet.columnDimensions, c) });
                 if (now() - checkpoint >= 8) { await new Promise<void>(resolve => platform.setTimeout(resolve, 0)); checkpoint = now(); cancelled(signal); }
               }
               visited += rows * columns;
@@ -196,7 +199,8 @@ export function createWorkbookChartSource(model: LegacyWorkbookModel, calculatio
         results.push({ chartId: chart.chartId, sheetId: chart.sheetId, references: refs });
       }
       cancelled(signal);
-      return { documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, charts: results };
+      model.assertCurrent();
+      return { documentId, revision, charts: results };
     } finally { evaluator?.dispose(); evaluated.clear(); }
   } });
 }

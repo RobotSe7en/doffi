@@ -93,7 +93,7 @@ export class WorkbookTableAppearance {
     this.visibleRows = new AxisDimensions(1_048_576, sheet.defaultRowsHidden ? 0 : 1, sheet.rowDimensions.map(run => ({ from: run.from, to: run.to,
       sizePt: (run.hidden ?? sheet.defaultRowsHidden) || run.heightPt === 0 ? 0 : 1 })));
     this.visibleColumns = new AxisDimensions(16_384, 1, sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden || run.width === 0 ? 0 : 1 })));
-    this.format = createWorkbookTableFormatResolver(snapshot, sheet);
+    this.format = createWorkbookTableFormatResolver(snapshot.metadata.workbook, sheet);
   }
   private layers(table: Table, coordinate: WorkbookCoordinate): readonly Layer[] {
     const result: Layer[] = [], { row, column } = coordinate;

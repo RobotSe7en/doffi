@@ -7,6 +7,8 @@ import type { WorkbookSharedData } from "./types.js";
 /** A session's saved sheet descriptors can lag range publication and undo.
  * Keep the live directory off the public standalone store and out of DWT2. */
 interface TileDirectory {
+  readonly formulas: Pick<import("./formula-engine.js").WorkbookFormulaEngine,
+    "publicationRevision" | "topologyRevision" | "cacheState" | "workbook" | "references">;
   readonly chunks: ChunkManifest["chunkIndex"];
   readonly pendingCellTiles: ReadonlySet<string>;
   readonly pendingTileGeneration: number;

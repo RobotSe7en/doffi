@@ -13,11 +13,11 @@ describe('independent PR25 core review regressions', () => {
       metadata.workbook.sheets[0]!.conditionalRules = [{ ruleId: 'long', kind: 'expression', priority: 1, stopIfTrue: false,
         origin: { row: 0, column: 0 }, ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], expression: '=LEN(B1)>0' }];
     });
-    const before = model.serialize(), query = { documentId: model.snapshot().manifest.documentId, revision: 0, sheetId: 'sheet-1',
+    const before = model.sourceBytes(), query = { documentId: model.documentId, revision: 0, sheetId: 'sheet-1',
       coordinates: [{ row: 0, column: 0 }, { row: 1, column: 0 }], ...DEFAULT_WORKBOOK_RULE_LIMITS };
     await expect(readWorkbookRules(model, { ...query, maxCodeUnits: 100 })).rejects.toMatchObject({ code: 'ResourceLimitExceeded' });
     expect((await readWorkbookRules(model, { ...query, maxCodeUnits: 512 })).cells.map(cell => cell.conditional[0]!.state)).toEqual(['match', 'match']);
-    expect(model.serialize()).toEqual(before);
+    expect(model.sourceBytes()).toEqual(before);
   });
   it('reports consumed scalar text and honors remaining and zero text budgets', () => {
     const model = scalarWorkbook([{ row: 0, column: 0, value: { type: 'number', value: 1 } }, { row: 0, column: 1, value: { type: 'text', value: 'x'.repeat(60) } }]);

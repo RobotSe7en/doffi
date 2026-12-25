@@ -121,6 +121,8 @@ interface ReadOptions {
   readonly workbook?: DeepReadonly<WorkbookMetadata>;
   readonly topologyRevision?: () => number;
   readonly index?: WorkbookReadIndex;
+  readonly references?: WorkbookReadView["references"];
+  readonly publication?: () => number;
   /** Exclusive transaction-owned projection. Its owner must finish reading before publication. */
   readonly tiles?: ReadonlyMap<string, ColumnarTile>;
   readonly cacheState?: (at: WorkbookReferenceLocation, cell: WorkbookCell) => WorkbookFormulaSource["cacheState"];
@@ -190,29 +192,42 @@ function* bandCells(tiles: ColumnarTile[], area: WorkbookReferenceArea, display:
   }
 }
 
-export function createWorkbookReadView(store: ColumnarWorkbookStore, options: ReadOptions = {}): WorkbookReadView {
-  const { shared, revision, evictionVersion } = store;
-  const { tiles, cacheState, untouched, topologyRevision: topology } = options;
-  const size = store.tiles.size, topologyRevision = topology?.() ?? 0;
-  const source = options.index ?? new WorkbookReadIndex(store);
-  if (source.store !== store) throw new DocumentError("RevisionConflict", "A workbook index belongs to another store.");
-  const index = source.capture(tiles);
-  const directory = store instanceof SessionColumnarStore ? store.activeDirectory : undefined;
-  const journal = directory?.journal, generation = journal?.generation, chunks = directory?.chunks;
-  const pendingTileGeneration = directory?.pendingTileGeneration;
-  const input: DeepReadonly<WorkbookMetadata> = options.workbook ?? {
+export function workbookReadMetadata(shared: WorkbookSharedData): DeepReadonly<WorkbookMetadata> {
+  return freeze(ownWorkbookRecord({
     dateSystem: shared.dateSystem, calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId,
     numberFormats: (shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"],
     ...(shared.definedNames ? { names: shared.definedNames as NonNullable<WorkbookMetadata["names"]> } : {}),
     sheets: shared.sheets.map(workbookSheetMetadata),
-  };
+  }));
+}
+
+export function createWorkbookReferenceResolver(store: ColumnarWorkbookStore) {
+  const references = workbookReferences(workbookReadMetadata(store.shared));
+  return references.resolve.bind(references);
+}
+
+export function createWorkbookReadView(store: ColumnarWorkbookStore, options: ReadOptions = {}): WorkbookReadView {
+  const { shared, revision, evictionVersion } = store;
+  const directory = store instanceof SessionColumnarStore ? store.activeDirectory : undefined;
+  const { tiles, untouched } = options;
+  const formulas = directory?.formulas;
+  const topology = options.topologyRevision ?? (() => formulas?.topologyRevision ?? 0);
+  const published = options.publication ?? (() => formulas?.publicationRevision);
+  const cacheState = options.cacheState ?? formulas?.cacheState.bind(formulas);
+  const size = store.tiles.size, topologyRevision = topology(), publication = published();
+  const source = options.index ?? new WorkbookReadIndex(store);
+  if (source.store !== store) throw new DocumentError("RevisionConflict", "A workbook index belongs to another store.");
+  const index = source.capture(tiles);
+  const journal = directory?.journal, generation = journal?.generation, chunks = directory?.chunks;
+  const pendingTileGeneration = directory?.pendingTileGeneration;
+  const input = options.workbook ?? formulas?.workbook ?? workbookReadMetadata(shared);
   const workbook = isDeeplyFrozen(input) ? input : freeze(ownWorkbookRecord(input));
   const rich = untouched && shared.richTextCells?.length ? new Map(shared.richTextCells.map(cell =>
     [cell.sheetId + "\0" + cell.row + "\0" + cell.column, freeze(ownWorkbookRecord(cell))])) : undefined;
   // A derived bitmap can change during filter publication without a cell edit.
   const filters = new Map([...store.filteredRows].map(([id, bits]) => [id, bits.words.slice()]));
   function assertCurrent(): void {
-    if (shared !== store.shared || revision !== store.revision || topologyRevision !== (topology?.() ?? 0)
+    if (publication !== published() || shared !== store.shared || revision !== store.revision || topologyRevision !== topology()
       || size !== store.tiles.size || evictionVersion !== store.evictionVersion
       || pendingTileGeneration !== directory?.pendingTileGeneration
       || directory && (directory.journal !== journal || journal?.generation !== generation || directory.chunks !== chunks))
@@ -266,7 +281,7 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   function makeView(metadata: DeepReadonly<WorkbookMetadata>, point: WorkbookReadView["getCell"], scan: typeof cells): WorkbookReadView {
     const view: WorkbookReadView = {
       documentId: options.documentId ?? "workbook", revision, topologyRevision, owner: Object.freeze({}),
-      residency: Object.freeze({ size, evictionVersion }), workbook: metadata, references: workbookReferences(metadata),
+      residency: Object.freeze({ size, evictionVersion }), workbook: metadata, references: options.references ?? workbookReferences(workbook),
       ...(shared.locale ? { locale: shared.locale } : {}), assertCurrent,
       regions: id => sheet(id).resident, getCell: point,
       storedCells: area => scan(area, false, false), displayCells: area => scan(area, true, false),

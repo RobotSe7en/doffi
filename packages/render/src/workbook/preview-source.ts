@@ -1,3 +1,4 @@
+import { printReadView } from "@doffi/core/internal";
 import { DocumentError } from "@doffi/core";
 import { captureWorkbookModel, readWorkbookChangeImpact } from "@doffi/core/internal";
 import type { WorkbookCalculationResult, WorkbookChangeImpact } from "@doffi/core";
@@ -38,7 +39,7 @@ export function createWorkbookPreviewSource(model: LegacyWorkbookModel, calculat
     // ordinary read path remains available without the optional optimization.
     if (calculation !== undefined || before.calculation !== undefined || !(error instanceof DocumentError) || error.code !== "InvalidOperation") throw error;
   }
-  const result = Object.freeze({ kind: "workbook" as const, cells: modelWindowSource(model), assets: modelAssetSource(model), charts: modelChartSource(model, calculation), rules: modelRuleSource(model, calculation), ...(impact ? { impact } : {}) });
+  const result = Object.freeze({ kind: "workbook" as const, cells: modelWindowSource(model), assets: modelAssetSource(model), charts: modelChartSource(printReadView(model), calculation), rules: modelRuleSource(model, calculation), ...(impact ? { impact } : {}) });
   sources.set(result, { model, ...(calculation === undefined ? {} : { calculation }) });
   return impact && previous ? linkWorkbookPreviewSource(result, previous, impact) : result;
 }

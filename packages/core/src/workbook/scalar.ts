@@ -1,14 +1,14 @@
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, LegacyWorkbookCell, LegacyWorkbookModel } from "../runtime.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookReadView, WorkbookScalarCell } from "./read-view.js";
 import type { WorkbookDefinedName } from "../contracts/workbook.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { parseFormula } from "./formula.js";
 import type { FormulaExpression, FormulaOrigin } from "./formula.js";
-import { workbookReferences, type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
+import { type WorkbookNameContext, type WorkbookReferenceArea, type WorkbookReferenceLocation, type WorkbookReferenceResult } from "./reference.js";
 import { scalarBinary, scalarBlank, scalarError, scalarNumber, scalarToNumber } from "./scalar-values.js";
 import type { ScalarValue } from "./scalar-values.js";
 import { evaluateScalarFunction } from "./scalar-functions.js";
-import { currentWorkbookModel } from "./source.js";
 import { createWorkbookRowFilter } from "./filters.js";
 import { createWorkbookFilterDisplay } from "./filter-display.js";
 
@@ -79,7 +79,7 @@ export function copyWorkbookScalarContext(context: WorkbookScalarContext = {}): 
   return Object.freeze({ ...(context.now ? { now: Object.freeze({ ...context.now }) } : {}), ...(context.locale ? { locale: context.locale } : {}) });
 }
 const defaults: WorkbookScalarLimits = Object.freeze({ maxSteps: 1_000_000, maxCells: 250_000, maxDepth: 128, maxCodeUnits: 8 * 1024 * 1024, maxWindowCells: 4096 });
-type SourceCell = Pick<LegacyWorkbookCell, "value" | "formula">;
+type SourceCell = Pick<WorkbookScalarCell, "value" | "formula">;
 const unavailable = (reason: WorkbookScalarUnavailable["reason"]): WorkbookScalarUnavailable => ({ kind: "unavailable", reason });
 
 /** A bounded, read-only expression kernel shared by rule reading and later
@@ -97,26 +97,24 @@ export interface ScalarRuntimeHooks {
   evaluated?(location: WorkbookReferenceLocation, value: ScalarResolved): void;
   name?(definition: DeepReadonly<WorkbookDefinedName>): void;
 }
-export function createWorkbookScalarEvaluator(model: LegacyWorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}): WorkbookScalarEvaluator {
+export function createWorkbookScalarEvaluator(model: WorkbookReadView, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}): WorkbookScalarEvaluator {
   const kernel = createWorkbookScalarKernel(model, input, context);
   return Object.freeze({ evaluate: kernel.evaluate, cell: kernel.cell, dispose: kernel.dispose });
 }
 /** Internal batch hooks share budgets and evaluated dependencies, never caches
  * supplied by an imported file or a host-controlled cell-value provider. */
-export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}, hooks: ScalarRuntimeHooks = {}): WorkbookScalarKernel {
-  model = currentWorkbookModel(model);
+export function createWorkbookScalarKernel(model: WorkbookReadView, input: Partial<WorkbookScalarLimits> = {}, context: WorkbookScalarContext = {}, hooks: ScalarRuntimeHooks = {}): WorkbookScalarKernel {
+  model.assertCurrent();
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(key => !Object.hasOwn(defaults, key)) || !Object.values(input).every(value => Number.isSafeInteger(value) && value! > 0))
     throw new DocumentError("InvalidOperation", "Scalar evaluation requires supported positive safe-integer budgets.");
-  const limits = { ...defaults, ...input }, snapshot = model.snapshot(), workbook = snapshot.metadata.workbook;
+  const limits = { ...defaults, ...input }, workbook = model.workbook;
   const supplied = copyWorkbookScalarContext(context);
-  const calculationContext = { ...supplied, ...(!supplied.locale && snapshot.metadata.locale ? { locale: snapshot.metadata.locale } : {}) };
+  const calculationContext = { ...supplied, ...(!supplied.locale && model.locale ? { locale: model.locale } : {}) };
   if (limits.maxDepth > 128) throw new DocumentError("InvalidOperation", "This scalar kernel supports a maximum evaluation depth of 128.");
-  let sourceModel: LegacyWorkbookModel | undefined = model;
-  const documentId = snapshot.manifest.documentId, revision = snapshot.manifest.revision;
+  let sourceModel: WorkbookReadView | undefined = model;
+  const documentId = model.documentId, revision = model.revision;
   const sheets = new Map(workbook.sheets.map((sheet, index) => [sheet.sheetId, { sheet, index }]));
-  const references = workbookReferences(workbook);
-  const chunks = new Map<string, (typeof snapshot.manifest.chunks)[number][]>(workbook.sheets.map(sheet => [sheet.sheetId, []]));
-  for (const chunk of snapshot.manifest.chunks) chunks.get(chunk.sheetId)!.push(chunk);
+  const references = model.references;
   const parsed = new Map<string, { readonly ast: FormulaExpression; readonly units: number }>(); let parseUnits = 0, disposed = false;
   const checkLocation = (value: WorkbookReferenceLocation): void => {
     if (disposed) throw new DocumentError("InvalidOperation", "This scalar evaluator has been disposed.");
@@ -134,6 +132,7 @@ export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Pa
   function query(start: (visit: (node: FormulaExpression, location: WorkbookReferenceLocation, depth: number, nameContext?: WorkbookNameContext) => ScalarEvaluation,
     readCell: (location: WorkbookReferenceLocation, depth: number) => ScalarResolved) => ScalarEvaluation, location: WorkbookReferenceLocation, options: WorkbookScalarQueryOptions, initialUnits = 0, preserveBlank = false): WorkbookScalarResult {
     checkLocation(location);
+    sourceModel!.assertCurrent();
     if (Object.keys(options).some(key => !["at", "signal", "maxSteps", "maxCodeUnits"].includes(key)) || options.maxSteps !== undefined
       && (!Number.isSafeInteger(options.maxSteps) || options.maxSteps <= 0 || options.maxSteps > limits.maxSteps)) throw new DocumentError("InvalidOperation", "Scalar query received unsupported options or step limits.");
     if (options.maxCodeUnits !== undefined && (!Number.isSafeInteger(options.maxCodeUnits) || options.maxCodeUnits < 0 || options.maxCodeUnits > limits.maxCodeUnits))
@@ -204,22 +203,11 @@ export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Pa
       if ("type" in value || value.kind === "unavailable") { yield { value, count: 1, reference: false, hasContent: !("type" in value) || value.type !== "blank" }; return; }
       for (const area of value.areas) {
         let stored = 0;
-        for (const chunk of chunks.get(area.sheetId) ?? []) {
-          step(depth);
-          const firstRow = Math.max(area.from.row, chunk.row), lastRow = Math.min(area.to.row, chunk.row + 255), firstColumn = Math.max(area.from.column, chunk.column), lastColumn = Math.min(area.to.column, chunk.column + 31);
-          if (firstRow > lastRow || firstColumn > lastColumn) continue;
-          for (let column = firstColumn; column <= lastColumn;) {
-            const columns = Math.min(lastColumn - column + 1, limits.maxWindowCells), rows = Math.max(1, Math.floor(limits.maxWindowCells / columns));
-            for (let row = firstRow; row <= lastRow; row += rows) {
-              step(depth);
-              const cells = sourceModel!.readWindow({ sheetId: area.sheetId, row, column, rows: Math.min(rows, lastRow - row + 1), columns });
-              for (const cell of cells) {
-                step(depth); stored++; const location = { sheetId: area.sheetId, row: cell.row, column: cell.column }; remember(location, cell);
-                yield { value: presenceOnly ? scalarBlank : readCell(location, depth + 1), count: 1, reference: true, hasContent: !!cell.formula || cell.value.type !== "blank" };
-              }
-            }
-            column += columns;
-          }
+        for (const cell of sourceModel!.storedCells(area)) {
+          step(depth); stored++;
+          const location = { sheetId: area.sheetId, row: cell.row, column: cell.column };
+          remember(location, cell);
+          yield { value: presenceOnly ? scalarBlank : readCell(location, depth + 1), count: 1, reference: true, hasContent: true };
         }
         const missing = (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1) - stored;
         if (missing) yield { value: scalarBlank, count: missing, reference: true, hasContent: false };
@@ -231,19 +219,17 @@ export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Pa
     }
     function* stored(area: DeepReadonly<WorkbookReferenceArea>): Generator<WorkbookReferenceLocation> {
       hooks.reference?.(area);
-      for (const chunk of chunks.get(area.sheetId) ?? []) {
-        step(); const firstRow = Math.max(area.from.row, chunk.row), lastRow = Math.min(area.to.row, chunk.row + 255), firstColumn = Math.max(area.from.column, chunk.column), lastColumn = Math.min(area.to.column, chunk.column + 31);
-        if (firstRow > lastRow || firstColumn > lastColumn) continue;
-        const columns = lastColumn - firstColumn + 1, rows = Math.max(1, Math.floor(limits.maxWindowCells / columns));
-        for (let row = firstRow; row <= lastRow; row += rows) for (const cell of sourceModel!.readWindow({ sheetId: area.sheetId, row, column: firstColumn, rows: Math.min(rows, lastRow - row + 1), columns })) {
-          step(); const location = { sheetId: area.sheetId, row: cell.row, column: cell.column }; remember(location, cell); yield location;
-        }
+      for (const cell of sourceModel!.storedCells(area)) {
+        step();
+        const location = { sheetId: area.sheetId, row: cell.row, column: cell.column };
+        remember(location, cell);
+        yield location;
       }
     }
     function* orderedEntries(value: ScalarEvaluation, depth: number): Generator<ScalarEntry> {
       if ("type" in value || value.kind === "unavailable") { yield { value, count: 1, reference: false, hasContent: !("type" in value) || value.type !== "blank" }; return; }
       for (const area of value.areas) {
-        const locations = [...stored(area)].sort((a, b) => { step(depth); return a.row - b.row || a.column - b.column; });
+        const locations = stored(area);
         const columns = area.to.column - area.from.column + 1, total = (area.to.row - area.from.row + 1) * columns;
         let cursor = 0;
         for (const at of locations) {
@@ -290,7 +276,7 @@ export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Pa
         scalar: value => scalar(value, at, depth + 1), entries: (value, presenceOnly) => entries(value, depth + 1, presenceOnly),
         orderedEntries: value => orderedEntries(value, depth + 1),
         read: location => readCell(location, depth + 1), stored,
-        hidden: location => sheets.get(location.sheetId)!.sheet.rowDimensions.find(span => span.from <= location.row && span.to >= location.row)?.hidden ?? sheets.get(location.sheetId)!.sheet.defaultRowsHidden ?? false,
+        hidden: location => sourceModel!.manuallyHidden(location.sheetId, location.row),
         filtered: location => {
           const outer = filterDepth; filterDepth = depth + 1;
           try { return hooks.filtered?.(location) ?? getRowFilter(location.sheetId)(location.row); }
@@ -340,6 +326,6 @@ export function createWorkbookScalarKernel(model: LegacyWorkbookModel, input: Pa
       if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(key => key !== "signal" && key !== "maxSteps" && key !== "maxCodeUnits")) throw new DocumentError("InvalidOperation", "Scalar cell query received unsupported options.");
       return query((_visit, readCell) => readCell(location, 0), location, options, 0, true);
     },
-    dispose() { disposed = true; sourceModel = undefined; parsed.clear(); parseUnits = 0; sheets.clear(); chunks.clear(); },
+    dispose() { disposed = true; sourceModel = undefined; parsed.clear(); parseUnits = 0; sheets.clear(); },
   });
 }

@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import * as scalar from "../../../packages/core/src/workbook/scalar.js";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore,
-    tileOffset, WorkbookFormulaBridge, type WorkbookSharedData, writeTileCell,
+    tileOffset, WorkbookFormulaEngine, type WorkbookSharedData, writeTileCell,
 } from "../../../packages/core/src/workbook/columnar/index.js";
 import { RangeTask } from "../../../packages/core/src/workbook/columnar/range-task.js";
 import type { KernelValue } from "../../../packages/core/src/kernel/types.js";
@@ -27,7 +27,7 @@ function source(formulaIndex: Formula[], rowCount = 300) {
 }
 
 it.each([256, 299])("warms the full upstream chain at row index %i without publishing an extra cell or tile", row => {
-    const store = source(chain), bridge = new WorkbookFormulaBridge(store);
+    const store = source(chain), bridge = new WorkbookFormulaEngine(store);
     try {
         const expected = chain.slice(row - 1).map(item => at(item.row));
         expect(bridge.recalculate([at(row)])).toEqual(expected);
@@ -41,7 +41,7 @@ it.each([256, 299])("warms the full upstream chain at row index %i without publi
 });
 
 it("prepares a middle slice and a rewritten private chain without leaking either into the live graph", async () => {
-    const store = source(chain), bridge = new WorkbookFormulaBridge(store);
+    const store = source(chain), bridge = new WorkbookFormulaEngine(store);
     try {
         const updates = await bridge.prepareRange(new Map(), [at(261), at(255), at(261)], task());
         expect(updates.map(item => item.result?.value)).toEqual([262, 256]);
@@ -64,7 +64,7 @@ it("prepares a middle slice and a rewritten private chain without leaking either
 });
 
 it("reports an actual 300-cell cycle, evicts old results and still short-circuits inactive IF branches", async () => {
-    const store = source(chain), bridge = new WorkbookFormulaBridge(store);
+    const store = source(chain), bridge = new WorkbookFormulaEngine(store);
     const create = scalar.createWorkbookScalarKernel, reasons: string[] = [];
     const spy = vi.spyOn(scalar, "createWorkbookScalarKernel").mockImplementation((...args) => {
         const kernel = create(...args);
@@ -101,7 +101,7 @@ it("reports an actual 300-cell cycle, evicts old results and still short-circuit
 it("preserves typed errors on a cache hit and ignores volatile results including their dependents", async () => {
     const formulas = ["=1/0", "=A1+1", "=TODAY()", "=A3+1", "=A4+1", "=B1", "=A6+1"]
         .map((expression, row) => ({ ...at(row), expression }));
-    const store = source(formulas), bridge = new WorkbookFormulaBridge(store);
+    const store = source(formulas), bridge = new WorkbookFormulaEngine(store);
     try {
         bridge.recalculate([at(0)]);
         expect(bridge.recalculate([at(1)])).toEqual([at(1)]);
@@ -293,7 +293,7 @@ it("persists all 10,000 scattered sort formulas without a viewport or rule read 
         expect(calculatedResults).toHaveLength(10000);
         expect(await reader.getCell("s", 0, 19)).toMatchObject({ formula: "=(#REF!+B1)", value: "#REF!", error: true });
         expect(await reader.getCell("s", 28570, 19)).toMatchObject({ formula: "=(A28571+'Other'!A28571)", value: 5727 });
-        const queries = vi.spyOn(WorkbookFormulaBridge.prototype, "requiredAreas");
+        const queries = vi.spyOn(WorkbookFormulaEngine.prototype, "requiredAreas");
         try {
             await reader.ensureChunksLoaded(Array.from({ length: 8 }, (_, i) => "s.t" + (41 + i) + ".0"));
             expect(queries).toHaveBeenCalledTimes(1);
@@ -342,9 +342,9 @@ it.each(["before discovery", "after evaluation", "cancel"])("does not publish st
     await session.setCell("s", 0, 1, { value: 8 });
     await session.setCell("s", 1, 1, { value: 12 });
     await session.setCell("s", 1, 0, { value: 2 });
-    const bridge = WorkbookFormulaBridge.prototype, prepare = bridge.prepareRange;
+    const bridge = WorkbookFormulaEngine.prototype, prepare = bridge.prepareRange;
     const write = () => session.setCell("s", 1, 1, { value: 30 });
-    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaBridge, ...args) {
+    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaEngine, ...args) {
         if (phase === "before discovery") await write();
         const draft = await prepare.apply(this, args);
         if (phase === "after evaluation") await write();

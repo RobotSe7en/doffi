@@ -1,8 +1,12 @@
+import type { WorkbookReadView } from "./read-view.js";
+import type { WorkbookReferenceArea } from "./reference.js";
+import { workbookReferences } from "./reference.js";
 import type { LegacyWorkbookModel, DocumentReadLimits, WorkbookReadLimits, DocumentPackage } from "../runtime.js";
 import type { ChunkIndex } from "./chunk-index.js";
 import type { ParsedHtml } from "../document/html.js";
 
 export interface WorkbookSource {
+  printView?: WorkbookReadView;
   readonly files: DocumentPackage;
   readonly chunks: ReadonlyMap<string, ChunkIndex>;
   readonly classes: ReadonlySet<string>;
@@ -28,3 +32,42 @@ export function currentWorkbookModel(model: LegacyWorkbookModel): LegacyWorkbook
 /** Capture a built-in editing session's immutable current revision without
  * serializing its package. Host-provided models must already be immutable. */
 export function captureWorkbookModel(model: LegacyWorkbookModel): LegacyWorkbookModel { return currentWorkbookModel(model); }
+
+/** Transitional v1 print input. Remove with the old assembly after differential checks. */
+export function printReadView(model: LegacyWorkbookModel): WorkbookReadView {
+  const source = workbookSource(model)!;
+  if (source.printView) return source.printView;
+  const { manifest, metadata } = model.snapshot();
+  const chunks = [...manifest.chunks].sort((a, b) => a.row - b.row || a.column - b.column);
+  function* scan({ sheetId, from, to }: WorkbookReferenceArea) {
+    const bands = new Map<number, number[]>();
+    for (const chunk of chunks) {
+      if (sheetId !== chunk.sheetId || chunk.row > to.row || chunk.row + 255 < from.row || chunk.column > to.column || chunk.column + 31 < from.column) continue;
+      if (!bands.has(chunk.row)) bands.set(chunk.row, []);
+      bands.get(chunk.row)!.push(chunk.column);
+    }
+    for (const [top, columns] of bands) for (let row = Math.max(top, from.row); row <= Math.min(top + 255, to.row); row++)
+      for (const start of columns) {
+        const column = Math.max(start, from.column);
+        yield* model.readWindow({ sheetId, row, column, rows: 1, columns: Math.min(to.column, start + 31) - column + 1 });
+      }
+  }
+  const view: WorkbookReadView = {
+    documentId: manifest.documentId, revision: manifest.revision, topologyRevision: 0, owner: model,
+    residency: { size: chunks.length, evictionVersion: 0 }, workbook: metadata.workbook,
+    ...(metadata.locale ? { locale: metadata.locale } : {}), references: workbookReferences(metadata.workbook),
+    assertCurrent() {}, getCell: model.getCell, readWindow: model.readWindow, storedCells: scan, displayCells: scan,
+    *formulaCells() {
+      for (const { sheetId, path } of chunks) for (const { row, column } of source.chunks.get(path)!.formulaLocations())
+        yield { sheetId, row, column, expression: model.getCell(sheetId, row, column)!.formula!.expression };
+    },
+    manuallyHidden(id, row) {
+      const sheet = metadata.workbook.sheets.find(s => s.sheetId === id)!;
+      const span = sheet.rowDimensions.find(d => d.from <= row && row <= d.to);
+      return (span?.hidden ?? sheet.defaultRowsHidden ?? false) || span?.heightPt === 0;
+    },
+    filtered: () => false,
+    regions: () => [], withCandidate() { throw new Error("Read-only print input."); },
+  };
+  return source.printView = Object.freeze(view);
+}

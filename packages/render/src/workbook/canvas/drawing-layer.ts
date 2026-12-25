@@ -137,7 +137,7 @@ export class WorkbookDrawingLayer {
       const layout: WorkbookViewportLayout = { widthPt: size.width * .75, heightPt: size.height * .75, panes, scrollLeftPt: position.left * .75, scrollTopPt: position.top * .75, maxScrollLeftPt: metrics.totalWidth * .75, maxScrollTopPt: metrics.totalHeight * .75, cellCount: 0 };
       const frame: WorkbookWindowFrame = { sheetId, documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision, layout, projections: [], sourceCoordinates: [], storedCellCount: 0, completeRows: [], skewColumns: [], getCell: () => undefined };
       const assetSource = { snapshot, readAsset: async (request: { documentId: string; revision: number; path: string; maxBytes: number }) => ({ documentId: request.documentId, revision: request.revision, path: request.path, bytes: await this.session.readPreviewAsset(request.path, request.maxBytes, controller.signal) }) };
-      const chartSource = { snapshot, read: (request: Parameters<WorkbookKernelSession["readChartData"]>[0]) => this.session.readChartData(request, controller.signal) };
+      const chartSource = { documentId: frame.documentId, revision: frame.revision, read: (request: Parameters<WorkbookKernelSession["readChartData"]>[0]) => this.session.readChartData(request, controller.signal) };
       const formatter = this.formatter!;
       let candidate: WorkbookDrawingLayout | undefined;
       try {

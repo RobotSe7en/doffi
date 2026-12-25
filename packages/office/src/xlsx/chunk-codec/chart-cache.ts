@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import { WorkbookFormulaBridge } from "@doffi/core/internal";
+import { prepareWorkbookChartCalculation } from "@doffi/core/internal";
 import type { ColumnarWorkbookStore, WorkbookSharedData, WorkbookFilterState, WorkbookReferenceLocation, WorkbookChartReference } from "@doffi/core";
 import { SaxesParser } from "saxes";
 import { openOpcFiles } from "../../ooxml/package.js";
@@ -142,14 +142,14 @@ export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, s
     if (!sources.length) return {references:0,points:0,calculatedCells:[]};
     // A chart may name a distant, otherwise cold sheet. Resolve only its data
     // dependencies before the synchronous native cache writer projects cells.
-    const bridge = new WorkbookFormulaBridge(session.store);
+    const calculation = prepareWorkbookChartCalculation(session.store);
     try {
         const areas = sources.flatMap(chart => chart.references.flatMap(source => {
-            const resolved = bridge.model.resolveReference(source.expression, {sheetId:source.originSheetId ?? chart.sheetId,row:0,column:0});
+            const resolved = calculation.resolve(source.expression, {sheetId:source.originSheetId ?? chart.sheetId,row:0,column:0});
             if (resolved.kind !== "ranges") return unavailable(chart.part,"Invalid chart range.");
             return resolved.areas;
         }));
-        const required = bridge.requiredAreas(bridge.formulaLocations(areas),"upstream");
+        const { required, locations } = calculation.plan(areas);
         const indexed = new Set(shared.sheets.flatMap(sheet=>sheet.tileIds)), ids = new Set<string>();
         for (const area of [...areas,...required]) {
             for (let row=area.from.row>>>8;row<=area.to.row>>>8;row++)
@@ -159,18 +159,17 @@ export async function refreshNativeChartCaches(files: Map<string, Uint8Array>, s
                 }
         }
         if (ids.size) await session.ensureChunksLoaded([...ids]);
-        return refreshWorkbookChartCaches(files,shared,session.store,filters,limits,sources,bridge.formulaLocations([...areas,...required]));
-    } finally { bridge.dispose(); }
+        return refreshWorkbookChartCaches(files,shared,session.store,filters,limits,sources,locations);
+    } finally { calculation.dispose(); }
 }
 
 export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, shared: WorkbookSharedData, store: ColumnarWorkbookStore, filters: ReadonlyMap<string, WorkbookFilterState>, limits: Limits, sources: ChartSource[] = readChartSources(files,shared,limits), locations?: readonly WorkbookReferenceLocation[]): WorkbookChartCacheUpdate {
     if (!sources.length)
         return { references: 0, points: 0, calculatedCells: [] };
-    const bridge = new WorkbookFormulaBridge(store);
+    const calculation = prepareWorkbookChartCalculation(store);
     try {
-        for (const [sheetId, state] of filters)
-            bridge.updateAutoFilter(sheetId, state.autoFilter);
-        const calculatedCells = bridge.recalculate(locations ?? bridge.formulaIndex().map(({ sheetId, row, column }) => ({ sheetId, row, column }))), fresh = new Set(calculatedCells.map(locationKey));
+        const { calculatedCells, view } = calculation.calculate(filters, locations);
+        const fresh = new Set(calculatedCells.map(locationKey));
         let pointCount = 0, referenceCount = 0;
         for (const chart of sources) {
             let projectedBytes = nativeTextLength(chart.source, chart.encoding) + (chart.encoding === "utf-8" ? (chart.utf8Bom ? 3 : 0) : 2);
@@ -180,7 +179,7 @@ export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, share
             }[] = [];
             for (let i = 0; i < chart.references.length; i++) {
                 const source = chart.references[i]!, slot = chart.slots[i]!, origin = { sheetId: source.originSheetId ?? chart.sheetId, row: 0, column: 0 };
-                const resolved = bridge.model.resolveReference(source.expression, origin);
+                const resolved = calculation.resolve(source.expression, origin);
                 if (resolved.kind !== "ranges")
                     unavailable(chart.part, "A current chart reference cannot be resolved without guessing.");
                 const count = resolved.areas.reduce((sum, area) => sum + (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1), 0);
@@ -195,12 +194,11 @@ export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, share
                 for (const area of resolved.areas)
                     for (let row = area.from.row; row <= area.to.row; row++)
                         for (let column = area.from.column; column <= area.to.column; column++, index++) {
-                            const at = { sheetId: area.sheetId, row, column }, cell = store.getCell(at.sheetId, row, column);
-                            if (cell.formula && !fresh.has(locationKey(at)))
+                            const at = { sheetId: area.sheetId, row, column }, cell = view.getCell(at.sheetId, row, column);
+                            if (cell?.formula && !fresh.has(locationKey(at)))
                                 unavailable(chart.part, "A chart's formula cell cannot be recalculated by the current source model.");
-                            const value = cell.value;
-                            if (value === null || source.valueType === "number" && typeof value === "string" && !cell.error)
-                                continue;
+                            if (!cell || cell.value.type === "blank" || source.valueType === "number" && cell.value.type === "text") continue;
+                            const value = cell.value.value;
                             const rendered = typeof value === "boolean" ? source.valueType === "text" ? value ? "TRUE" : "FALSE" : String(Number(value)) : String(value);
                             const pointFormat = pointFormats.get(index);
                             const point = element(p + "pt", textElement(p + "v", xstring(rendered)), { idx: index, ...pointFormat !== undefined ? { formatCode: xstring(pointFormat) } : {} });
@@ -229,7 +227,7 @@ export function refreshWorkbookChartCaches(files: Map<string, Uint8Array>, share
         return { references: referenceCount, points: pointCount, calculatedCells };
     }
     finally {
-        bridge.dispose();
+        calculation.dispose();
     }
 }
 function encodeChartSource(source: string, encoding: ChartSource["encoding"], utf8Bom: boolean): Uint8Array { if (encoding === "utf-8") {

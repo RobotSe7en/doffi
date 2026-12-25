@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import {
     ColumnarWorkbookStore, createWorkbookKernelSession, createWorkbookSessionWorkerServer,
-    encodeWorkbookTile, InMemoryWorkbookChunkStore, WorkbookFormulaBridge,
+    encodeWorkbookTile, InMemoryWorkbookChunkStore, WorkbookFormulaEngine,
 } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { KernelMessageEndpoint } from "../../../packages/core/src/worker/protocol.js";
 
@@ -33,7 +33,7 @@ for (const operation of ["sortRange", "replaceAll"]) {
     it.each(["same tile", "cold tile", "cross sheet", "indirect", "modify", "delete", "unrelated"])(
         operation + " publishes one coherent recalculation with a concurrent %s formula", async scenario => {
             const session = createWorkbookKernelSession({ store: await source(), actorId: "audit", clientOptions: { inlineFallback: true } });
-            const bridge = WorkbookFormulaBridge.prototype, original = bridge.prepareRange;
+            const bridge = WorkbookFormulaEngine.prototype, original = bridge.prepareRange;
             const after = operation === "sortRange" ? 2 : 8;
             const sheet = scenario === "cross sheet" || scenario === "indirect" ? "t" : "s";
             const row = scenario === "same tile" ? 0 : 300;
@@ -49,7 +49,7 @@ for (const operation of ["sortRange", "replaceAll"]) {
             if (scenario === "same tile") await session.setCell("s", 0, 2, formula("=A1+1"));
             // Run the foreground write after the old dependency closure was computed,
             // including when the draft has no projected tiles at all.
-            const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaBridge, ...args) {
+            const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaEngine, ...args) {
                 const draft = await original.apply(this, args);
                 if (!chain && !previous && scenario !== "same tile") expect(args[0].size).toBe(0);
                 await session.setCell(sheet, row, 1, scenario === "delete" ? { value: 42 } : formula(expression));
@@ -80,8 +80,8 @@ it.each(["modify", "delete", "scalar"])("keeps unrelated same-tile %s changes wi
     await session.setCell("s", 0, 3, { value: 10 });
     await session.setCell("s", 0, 2, formula("=A1+1"));
     await session.setCell("s", 0, 1, formula("=D1+1"));
-    const bridge = WorkbookFormulaBridge.prototype, original = bridge.prepareRange;
-    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaBridge, ...args) {
+    const bridge = WorkbookFormulaEngine.prototype, original = bridge.prepareRange;
+    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaEngine, ...args) {
         const draft = await original.apply(this, args);
         if (kind === "scalar") await session.setCell("s", 0, 3, { value: 20 });
         else await session.setCell("s", 0, 1, kind === "delete" ? { value: 7 } : formula("=D1*2"));
@@ -109,8 +109,8 @@ it("retains conflicts on a changed scalar input to a prepared formula", async ()
     const session = createWorkbookKernelSession({ store: await source(), actorId: "audit", clientOptions: { inlineFallback: true } });
     await session.open();
     await session.setCell("s", 0, 1, formula("=A1+D1"));
-    const bridge = WorkbookFormulaBridge.prototype, original = bridge.prepareRange;
-    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaBridge, ...args) {
+    const bridge = WorkbookFormulaEngine.prototype, original = bridge.prepareRange;
+    const spy = vi.spyOn(bridge, "prepareRange").mockImplementationOnce(async function (this: WorkbookFormulaEngine, ...args) {
         const draft = await original.apply(this, args);
         await session.setCell("s", 0, 3, { value: 10 });
         return draft;

@@ -31,11 +31,11 @@ test("ISBLANK reads source presence even for unsupported, empty-string and cycli
 });
 test("evaluates long dependency chains iteratively and never trusts imported caches", async () => {
   const size = 1200, model = scalarWorkbook(Array.from({ length: size }, (_, row) => ({ row, column: 0, value: number(9999), formula: row ? `=A${row}+1` : "=1" })));
-  const before = model.serialize(), calculator = createWorkbookCalculator(model), progress: string[] = [];
+  const before = model.sourceBytes(), calculator = createWorkbookCalculator(model), progress: string[] = [];
   const result = await calculator.calculate({ onProgress: value => progress.push(value.phase) });
   expect(result).toMatchObject({ calculated: size, reused: 0, dependencies: size - 1, documentId: "scalar-kernel", revision: 0 });
   expect(calculator.getCell(location(size - 1))).toMatchObject({ state: "valid", value: number(size), batchId: result.batchId });
-  expect(model.serialize()).toEqual(before); expect(progress).toContain("calculate");
+  expect(model.sourceBytes()).toEqual(before); expect(progress).toContain("calculate");
   expect(calculator.calculateSync()).toMatchObject({ calculated: 0, reused: size }); calculator.dispose();
 });
 test("does not confuse unvisited conditional branches with actual cycles", () => {

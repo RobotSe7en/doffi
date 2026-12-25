@@ -1,5 +1,5 @@
-import type { DeepReadonly, LegacyWorkbookSnapshot } from "../runtime.js";
-import type { WorkbookCoordinate, WorkbookSheet } from "../contracts/workbook.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookCoordinate, WorkbookMetadata, WorkbookSheet } from "../contracts/workbook.js";
 import type { WorkbookCellFormat } from "./cell-format.js";
 import type { WorkbookConditionalEvaluation } from "./rule-reader.js";
 import { AxisDimensions } from "./axis-dimensions.js";
@@ -8,10 +8,10 @@ import { WorkbookRegionIndex } from "./region-index.js";
 
 /** Number-format composition shares the same sparse table regions and named
  * style propagation as rendering, without requiring a DOM or enumerating cells. */
-export function createWorkbookTableFormatResolver(snapshot: LegacyWorkbookSnapshot, sheet: DeepReadonly<WorkbookSheet>): (at: WorkbookCoordinate, source: WorkbookCellFormat) => WorkbookCellFormat {
+export function createWorkbookTableFormatResolver(workbook: DeepReadonly<WorkbookMetadata>, sheet: DeepReadonly<WorkbookSheet>): (at: WorkbookCoordinate, source: WorkbookCellFormat) => WorkbookCellFormat {
   const rows = new AxisDimensions(1_048_576, sheet.defaultRowsHidden ? 0 : 1, sheet.rowDimensions.map(run => ({ from: run.from, to: run.to, sizePt: (run.hidden ?? sheet.defaultRowsHidden) || run.heightPt === 0 ? 0 : 1 })));
   const columns = new AxisDimensions(16_384, 1, sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden || run.width === 0 ? 0 : 1 })));
-  const workbook = snapshot.metadata.workbook, definitions = new Map(workbook.cellStyles?.definitions.map(style => [style.styleId, style])), named = new Map(workbook.cellStyles?.names.map(style => [style.name.toUpperCase(), style.styleId]));
+  const definitions = new Map(workbook.cellStyles?.definitions.map(style => [style.styleId, style])), named = new Map(workbook.cellStyles?.names.map(style => [style.name.toUpperCase(), style.styleId]));
   const tables = (sheet.tables ?? []).map(table => {
     const reference = table.style, elements = reference?.kind === "custom" ? workbook.tableStyles?.find(style => style.styleId === reference.styleId)?.elements ?? [] : [];
     return { table, regions: new WorkbookTableRegions(table, elements, rows) };
