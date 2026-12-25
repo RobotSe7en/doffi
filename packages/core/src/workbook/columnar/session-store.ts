@@ -8,6 +8,8 @@ import type { WorkbookSharedData } from "./types.js";
  * Keep the live directory off the public standalone store and out of DWT2. */
 interface TileDirectory {
   readonly chunks: ChunkManifest["chunkIndex"];
+  readonly pendingCellTiles: ReadonlySet<string>;
+  readonly pendingTileGeneration: number;
   readonly journal: Pick<WorkbookRangeJournal, "generation" | "tileIds" | "has">;
 }
 

@@ -27,14 +27,15 @@ function* indexedTiles(store: ColumnarWorkbookStore, directory?: Directory) {
     for (const sheet of store.shared.sheets) yield* sheet.tileIds;
     return;
   }
-  const { chunks, journal } = directory;
+  const { chunks, journal, pendingCellTiles } = directory;
   yield* Object.keys(chunks);
+  for (const id of pendingCellTiles) if (!Object.hasOwn(chunks, id)) yield id;
   // A saved descriptor may still mention a destination deactivated by undo.
   // Only the journal can account for such a nonphysical tile. Otherwise
   // keep a missing indexed source cold so it cannot become implicit zero.
   for (const sheet of store.shared.sheets) for (const id of sheet.tileIds)
-    if (!Object.hasOwn(chunks, id) && !journal.has(id)) yield id;
-  for (const id of journal.tileIds()) if (!Object.hasOwn(chunks, id)) yield id;
+    if (!Object.hasOwn(chunks, id) && !pendingCellTiles.has(id) && !journal.has(id)) yield id;
+  for (const id of journal.tileIds()) if (!Object.hasOwn(chunks, id) && !pendingCellTiles.has(id)) yield id;
 }
 
 function buildIndex(store: ColumnarWorkbookStore, indexed: Iterable<string>, tiles?: ReadonlyMap<string, ColumnarTile>,
@@ -80,6 +81,7 @@ export class WorkbookReadIndex {
   private chunks: Directory["chunks"] | undefined;
   private journal: Directory["journal"] | undefined;
   private generation: number | undefined;
+  private pendingTileGeneration: number | undefined;
 
   constructor(readonly store: ColumnarWorkbookStore) {}
 
@@ -91,11 +93,13 @@ export class WorkbookReadIndex {
     // Staging creates a new journal whose numerical generation may equal
     // the previous one. Opening a package can also populate it in place.
     if (!this.previous || this.size !== store.tiles.size || this.evictions !== store.evictionVersion || this.shared !== store.shared
-      || this.chunks !== directory?.chunks || this.journal !== journal || this.generation !== journal?.generation) {
+      || this.chunks !== directory?.chunks || this.journal !== journal || this.generation !== journal?.generation
+      || this.pendingTileGeneration !== directory?.pendingTileGeneration) {
       this.previous = buildIndex(store, indexedTiles(store, directory), undefined, this.previous);
       this.chunks = directory?.chunks;
       this.journal = journal;
       this.generation = journal?.generation;
+      this.pendingTileGeneration = directory?.pendingTileGeneration;
       this.size = store.tiles.size;
       this.evictions = store.evictionVersion;
       this.shared = store.shared;
@@ -195,6 +199,7 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   const index = source.capture(tiles);
   const directory = store instanceof SessionColumnarStore ? store.activeDirectory : undefined;
   const journal = directory?.journal, generation = journal?.generation, chunks = directory?.chunks;
+  const pendingTileGeneration = directory?.pendingTileGeneration;
   const input: DeepReadonly<WorkbookMetadata> = options.workbook ?? {
     dateSystem: shared.dateSystem, calculationMode: "auto", activeSheetId: shared.sheets[0]!.sheetId,
     numberFormats: (shared.numberFormats ?? []) as WorkbookMetadata["numberFormats"],
@@ -209,6 +214,7 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   function assertCurrent(): void {
     if (shared !== store.shared || revision !== store.revision || topologyRevision !== (topology?.() ?? 0)
       || size !== store.tiles.size || evictionVersion !== store.evictionVersion
+      || pendingTileGeneration !== directory?.pendingTileGeneration
       || directory && (directory.journal !== journal || journal?.generation !== generation || directory.chunks !== chunks))
       throw new DocumentError("RevisionConflict", "The workbook changed during a read.");
   }

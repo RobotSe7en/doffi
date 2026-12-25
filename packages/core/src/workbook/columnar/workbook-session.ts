@@ -188,6 +188,10 @@ export class WorkbookKernelSession {
     private projectingAxes = false;
     private readonly loads = new Map<string, Promise<void>>();
     private readonly pending = new Map<string, OpEnvelope[]>();
+    // A range can evict a new physical cell before its first snapshot. Index
+    // only main-branch cell writes, never a range owner or suggestion alone.
+    private readonly pendingCellTiles = new Set<string>();
+    private pendingTileGeneration = 0;
     private readonly history = new BoundedSyncHistory(op => op.actorKind === "system");
     private readonly undoSteps: Edit[][] = [];
     private readonly redoSteps: Edit[][] = [];
@@ -254,6 +258,8 @@ export class WorkbookKernelSession {
         return new SessionColumnarStore(shared, {
             get chunks() { return session.manifest.chunkIndex; },
             get journal() { return session.journal; },
+            pendingCellTiles: this.pendingCellTiles,
+            get pendingTileGeneration() { return session.pendingTileGeneration; },
         }, previous);
     }
     async open(firstViewport?: WorkbookViewport): Promise<void> {
@@ -345,11 +351,17 @@ export class WorkbookKernelSession {
             this.engine.evictionVersion++;
         }
     }
+    private needsProjection(id: string): boolean {
+        return this.journal.has(id) || this.pendingCellTiles.has(id);
+    }
+    private hasTileSource(id: string): boolean {
+        return !!this.manifest.chunkIndex[id] || this.needsProjection(id);
+    }
     async ensureChunksLoaded(ids: readonly string[]): Promise<void> {
         this.check();
         for (let start = 0; start < ids.length; start += 16) {
             const batch = ids.slice(start, start + 16);
-            const projected = batch.filter(id => this.journal.has(id) && !this.engine.tiles.has(id) && !this.loads.has(id));
+            const projected = batch.filter(id => this.needsProjection(id) && !this.engine.tiles.has(id) && !this.loads.has(id));
             if (projected.length) {
                 const load = this.loadProjections(projected);
                 for (const id of projected) this.loads.set(id, load);
@@ -426,12 +438,12 @@ export class WorkbookKernelSession {
     }
     /** Raw snapshot bytes go straight to the tile decoder exactly once. */
     private async loadChunk(id: string): Promise<void> {
-        if (this.journal.has(id)) return this.loadProjections([id]);
+        if (this.needsProjection(id)) return this.loadProjections([id]);
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id))
             throw new Error("Unindexed tile.");
         const source = await this.options.store.readChunk(id);
         this.check();
-        if (this.journal.has(id)) return this.loadProjections([id]);
+        if (this.needsProjection(id)) return this.loadProjections([id]);
         if (!source.snapshot)
             throw new Error("Missing tile snapshot.");
         const styleCount = this.engine.styles.size, operations = source.opLog ? decodeOpLogFrame(source.opLog) : [];
@@ -503,7 +515,7 @@ export class WorkbookKernelSession {
         for (let r = query.row >>> 8; r <= (query.row + Math.max(0, query.rows - 1)) >>> 8; r++)
             for (let c = query.column >>> 5; c <= (query.column + Math.max(0, query.columns - 1)) >>> 5; c++) {
                 const id = workbookTileId(query.sheetId, r, c);
-                if (this.manifest.chunkIndex[id] || this.journal.has(id))
+                if (this.hasTileSource(id))
                     ids.push(id);
             }
         return ids;
@@ -674,7 +686,7 @@ export class WorkbookKernelSession {
     }
     async getCell(sheetId: string, row: number, column: number): Promise<WorkbookCell> {
         const id = this.engine.tileId(sheetId, row, column);
-        if (this.manifest.chunkIndex[id] || this.journal.has(id))
+        if (this.hasTileSource(id))
             await this.ensureChunksLoaded([id]);
         return this.engine.getCell(sheetId, row, column);
     }
@@ -687,7 +699,7 @@ export class WorkbookKernelSession {
         const coordinates = (index: number): { row: number; column: number } => ({ row: dr ? index : row, column: dc ? index : column });
         const tileAt = async (index: number): Promise<import("./types.js").ColumnarTile | undefined> => {
             const at = coordinates(index), id = this.engine.tileId(sheetId, at.row, at.column);
-            if (this.manifest.chunkIndex[id] || this.journal.has(id)) await this.ensureChunksLoaded([id]);
+            if (this.hasTileSource(id)) await this.ensureChunksLoaded([id]);
             return this.engine.tiles.get(id);
         };
         const blank = (tile: import("./types.js").ColumnarTile | undefined, index: number): boolean => { const at = coordinates(index); return !tile || tile.types[tileOffset(at.row, at.column)] === 0; };
@@ -1462,7 +1474,7 @@ export class WorkbookKernelSession {
         });
     }
     private ensureMetadataTile(id: string): void {
-        if (!this.engine.tiles.has(id) && !this.manifest.chunkIndex[id] && !this.journal.has(id) && this.engine.shared.sheets.some(sheet => workbookTileId(sheet.sheetId, 0, 0) === id)) this.engine.tiles.set(id, createColumnarTile(0, 0));
+        if (!this.engine.tiles.has(id) && !this.hasTileSource(id) && this.engine.shared.sheets.some(sheet => workbookTileId(sheet.sheetId, 0, 0) === id)) this.engine.tiles.set(id, createColumnarTile(0, 0));
     }
 
     private apply(op: OpEnvelope, writes?: readonly WorkbookCellOperationValue[], replayStyleCount?: number, change?: CatalogChange): void {
@@ -1707,7 +1719,7 @@ export class WorkbookKernelSession {
                 if (op.branchId === "main") candidateCells.push(value);
             }
         }
-        const ids = [...new Set(ops.filter(op => !isRange(op) && (this.manifest.chunkIndex[op.chunkId] || this.journal.has(op.chunkId)) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
+        const ids = [...new Set(ops.filter(op => !isRange(op) && this.hasTileSource(op.chunkId) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
         if (minimum !== Infinity) {
             if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
@@ -1820,6 +1832,10 @@ export class WorkbookKernelSession {
             const pending = this.pending.get(op.chunkId) ?? [];
             pending.push(op);
             this.pending.set(op.chunkId, pending);
+            if (op.branchId === "main" && !this.manifest.chunkIndex[op.chunkId] && writes.get(op)?.length && !this.pendingCellTiles.has(op.chunkId)) {
+                this.pendingCellTiles.add(op.chunkId);
+                this.pendingTileGeneration++;
+            }
             changed.push(op.chunkId);
         }
         // An out-of-order source can feed a different resident band. Replay
@@ -1893,7 +1909,7 @@ export class WorkbookKernelSession {
             for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
                 for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++) {
                     const id = workbookTileId(area.sheetId, r, c);
-                    if (this.manifest.chunkIndex[id] || this.journal.has(id))
+                    if (this.hasTileSource(id))
                         required.add(id);
                 }
         await this.ensureChunksLoaded([...required]);
@@ -1934,7 +1950,7 @@ export class WorkbookKernelSession {
         }
     }
     private readonly scan: TileScanner = (area, task, start) => scanTiles(this.engine, area, task,
-        id => !!this.manifest.chunkIndex[id] || this.journal.has(id), ids => this.ensureChunksLoaded(ids), start);
+        id => this.hasTileSource(id), ids => this.ensureChunksLoaded(ids), start);
     private async background<T>(areas: readonly WorkbookSheetRange[], signal: KernelAbortSignal | undefined, run: (task: RangeTask) => Promise<T>): Promise<T> {
         await this.writeQueue;
         const task = new RangeTask(areas, signal, () => this.check());
@@ -2016,7 +2032,7 @@ export class WorkbookKernelSession {
                         required.add(workbookTileId(area.sheetId, r, c));
             }
             await project(required);
-            const outside = [...required].filter(id => !ids.has(id) && (this.manifest.chunkIndex[id] || this.journal.has(id)));
+            const outside = [...required].filter(id => !ids.has(id) && this.hasTileSource(id));
             if (outside.length) await this.ensureChunksLoaded(outside);
         });
         guard.guard();
@@ -2832,6 +2848,7 @@ export class WorkbookKernelSession {
             else
                 await this.options.store.writeChunkDelta(id, encodeOpLogFrame(ops));
             this.pending.delete(id);
+            if (this.pendingCellTiles.delete(id)) this.pendingTileGeneration++;
         }
         // A shift can evict an unflushed source or introduce a destination
         // without a snapshot. Neither membership depends on viewport residency.

@@ -181,3 +181,43 @@ it("retires captures when catalog replacement transfers a tile to a new store", 
       expect(read).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
   } finally { await session.dispose(); }
 });
+
+it.each(["single", "packed"])("keeps unflushed %s writes indexed after range undo and flush", async mode => {
+  const session = await sparseSession();
+  try {
+    const id = "s.t128.0", from = { row: 0, column: 0 }, to = { row: 33000, column: 0 };
+    const area = { sheetId: "s", from: to, to };
+    const index = new WorkbookReadIndex(session.store);
+    const read = () => createWorkbookReadView(session.store, { index });
+    const captures = () => [read(), createWorkbookReadView(session.store)];
+    expect(read().getCell("s", to.row, 0)).toBeUndefined();
+    if (mode === "single") await session.setCell("s", to.row, 0, { value: 99 });
+    else await session.setCells(Array.from({ length: 1025 }, (_, offset) => ({
+      sheetId: "s", row: 32768 + offset % 256, column: offset >>> 8, cell: { value: 99 },
+    })));
+    expect(read().getCell("s", to.row, 0)?.text).toBe("99");
+    await session.fillRange("s", { from, to: from }, { from, to }, { axis: "row", format: "source", mode: "copy" });
+    const covered = read();
+    await session.undo();
+    expect(session.store.tiles.has(id)).toBe(false);
+    expect(session.getManifest().chunkIndex[id]).toBeUndefined();
+    expect([...session.changedRangeTileIds()]).not.toContain(id);
+    expect(() => covered.assertCurrent()).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
+    for (const view of captures()) {
+      expect(() => view.getCell("s", to.row, 0)).toThrowError(expect.objectContaining({ code: "AssetUnavailable" }));
+      expect(() => [...view.storedCells(area)]).toThrowError(expect.objectContaining({ code: "AssetUnavailable" }));
+      // A neighboring destination of the same inactive fill never had an edit.
+      expect(view.getCell("s", 32512, 0)).toBeUndefined();
+    }
+    await session.ensureChunksLoaded([id]);
+    for (const view of captures()) {
+      expect(view.getCell("s", to.row, 0)?.value).toEqual({ type: "number", value: 99 });
+      expect([...view.storedCells(area)].map(c => c.text)).toEqual(["99"]);
+    }
+    const beforeFlush = read();
+    await session.flush();
+    expect(session.getManifest().chunkIndex[id]).toBeDefined();
+    expect(() => beforeFlush.assertCurrent()).toThrowError(expect.objectContaining({ code: "RevisionConflict" }));
+    for (const view of captures()) expect(view.getCell("s", to.row, 0)?.text).toBe("99");
+  } finally { await session.dispose(); }
+});
