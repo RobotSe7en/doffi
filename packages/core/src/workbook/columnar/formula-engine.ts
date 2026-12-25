@@ -2,7 +2,7 @@ import { createWorkbookResolvedValues } from "../calculated-evaluator.js";
 import { DocumentError } from "../../errors.js";
 import type { RangeFormulaUpdate, ColumnarTile, WorkbookCell } from "./types.js";
 import type { RangeTask } from "./range-task.js";
-import { createWorkbookScalarKernel, type ScalarResolved } from "../scalar.js";
+import { createWorkbookScalarKernel, type ScalarResolved, type ScalarRuntimeHooks } from "../scalar.js";
 import { createFormulaTemplatePool, parseFormula, type FormulaExpression } from "../formula.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
 import { workbookExpressionDependencies } from "../expression-dependencies.js";
@@ -30,7 +30,7 @@ interface Formula {
     readonly areas: WorkbookReferenceArea[];
 }
 interface Projection {
-    readonly tiles: ReadonlyMap<string, ColumnarTile>;
+    readonly tiles?: ReadonlyMap<string, ColumnarTile>;
     readonly overrides: Map<string, Formula | null>;
     readonly additions?: WorkbookDependencyIndex;
 }
@@ -146,7 +146,7 @@ export class WorkbookFormulaEngine {
     private formula(id: string, projection?: Projection): Formula | null | undefined {
         if (projection?.overrides.has(id)) return projection.overrides.get(id);
         const formula = this.formulas.get(id);
-        if (formula && projection?.tiles.size) {
+        if (formula && projection?.tiles?.size) {
             // A removed non-target formula has no cachedValues entry to scan.
             const { sheetId, row, column } = formula.at;
             const tile = projection.tiles.get(workbookTileId(sheetId, row >>> 8, column >>> 5));
@@ -190,9 +190,10 @@ export class WorkbookFormulaEngine {
     /** A static back edge may be short-circuited (e.g. IF). Only a repeated
      * actual read is circular. Suspend and resume the caller iteratively on
      * such an unresolved edge, preserving the scalar kernel's depth budget. */
-    private *evaluate(model: WorkbookReadView, order: Iterable<Formula>, calculated: Map<string, ScalarResolved>): Generator<Formula> {
+    private *evaluate(model: WorkbookReadView, order: Iterable<Formula>, calculated: Map<string, ScalarResolved>,
+        work?: ScalarRuntimeHooks): Generator<Formula> {
         const active = new Set<string>(), stack: Formula[] = [];
-        const evaluator = createWorkbookScalarKernel(model, {}, {}, { cachedCell: (at, cell) => {
+        const evaluator = createWorkbookScalarKernel(model, {}, {}, { ...work, cachedCell: (at, cell) => {
             const id = key(at), value = calculated.get(id);
             if (value) return value;
             if (active.has(id)) return { kind: "unavailable", reason: "circular-reference" };
@@ -206,6 +207,7 @@ export class WorkbookFormulaEngine {
                     const formula = stack[stack.length - 1]!, id = key(formula.at);
                     active.add(id);
                     try {
+                        work?.account?.(formula.expression.length);
                         const result = evaluator.evaluateExpression(formula.ast, formula.at, {}, formula.expression.length);
                         calculated.set(id, result.kind === "value" ? result.value : {
                             kind: "unavailable", reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}),
@@ -489,19 +491,49 @@ export class WorkbookFormulaEngine {
         return [...owners].map(owner => this.formulas.get(owner)!.at);
     }
     formulaIndex() { return [...this.formulas.values()].map(({ at, expression }) => ({ ...at, expression })); }
+    /** Use the same replacement for admission and evaluation. A candidate
+     * can change any of its dependents, even if their expression is unchanged. */
+    planRuleRead(areas: readonly WorkbookReferenceArea[], step: () => void, candidate?: { at: WorkbookReferenceLocation; cell: WorkbookCell }) {
+        this.ensureIndex();
+        const selected = new Set<string>(), inputs: WorkbookReferenceArea[] = [];
+        for (const area of areas) for (const id of this.locations.query(area, step)) selected.add(id);
+        let projection: Projection | undefined;
+        if (candidate) {
+            const { at, cell } = candidate, id = key(at), expression = cell.formula;
+            const overrides = new Map<string, Formula | null>();
+            if (expression) {
+                const ast = parseFormula(expression, at), dependencies: WorkbookReferenceArea[] = [];
+                workbookExpressionDependencies(this, ast, at, step, area => dependencies.push(area));
+                overrides.set(id, { at, expression, ast, areas: dependencies });
+                selected.add(id);
+            } else overrides.set(id, null);
+            projection = { overrides };
+        }
+        this.addUpstream(selected, inputs, undefined, projection);
+        return { inputs, values: () => {
+            this.ensureIndex();
+            const view = this.capture();
+            if (!candidate) return this.resolvedValues(view);
+            const { at, cell } = candidate;
+            return this.resolvedValues(view.withCandidate(at.sheetId, at.row, at.column, cell), projection);
+        } };
+    }
     /** A private value table for admitted rule and filter inputs. Share one
      * iterative walk per slice, with no writes to tiles or published caches. */
-    currentValues(targets: readonly WorkbookReferenceLocation[] = []) {
+    currentValues(targets: readonly WorkbookReferenceLocation[] = [], work?: ScalarRuntimeHooks) {
         this.ensureIndex();
-        const view = this.capture(), calculated = new Map<string, ScalarResolved>();
-        const resolve = (ids: string[]) => {
-            const order = this.ordered(ids, calculated, undefined, true);
-            for (const _formula of this.evaluate(view, order, calculated)) { /* recorded in calculated */ }
+        return this.resolvedValues(this.capture(), undefined, targets, work);
+    }
+    private resolvedValues(view: WorkbookReadView, projection?: Projection, targets: readonly WorkbookReferenceLocation[] = [], work?: ScalarRuntimeHooks) {
+        const calculated = new Map<string, ScalarResolved>();
+        const resolve = (ids: string[], budget = work) => {
+            const order = this.ordered(ids, calculated, projection, !projection);
+            for (const _formula of this.evaluate(view, order, calculated, budget)) { /* recorded in calculated */ }
         };
         if (targets.length) resolve(targets.map(key));
-        return createWorkbookResolvedValues(view, at => {
+        return createWorkbookResolvedValues(view, (at, budget) => {
             const id = key(at);
-            if (!calculated.has(id)) resolve([id]);
+            if (!calculated.has(id)) resolve([id], budget);
             return calculated.get(id) ?? { kind: "unavailable", reason: "calculation-required" };
         });
     }

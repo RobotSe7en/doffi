@@ -228,6 +228,33 @@ it("applies a remote filter and a disjoint write in one batch using the current 
   } finally { await session.dispose(); }
 });
 
+it("admits the winning remote filter before committing a reversed batch", async () => {
+  const { session, store } = await fixture([[0, 0, { value: "header" }], [1, 32, { value: "keep" }], [2, 32, { value: "omit" }]]);
+  const winning = { range: { from: origin, to: { row: 2, column: 32 } }, columns: [{ ...filter.columns[0]!, column: 32 }] };
+  const op = { actorKind: "human", branchId: "main", chunkId: "s.t0.0" } as const;
+  const batch = [winning, filter].map((autoFilter, i) => ({
+    ...op, opId: { actor: "remote", seq: 2 - i }, clock: 9 - i,
+    payload: { kind: "map-set" as const, key: "filter", nodeId: "s", value: { sheetId: "s", state: { autoFilter } } },
+  }));
+  const changed = vi.fn();
+  session.onChange(changed);
+  const read = store.readChunk.bind(store);
+  const spy = vi.spyOn(store, "readChunk").mockImplementation(async id => {
+    if (id === "s.t0.1") throw new Error("cannot read AG");
+    return read(id);
+  });
+  try {
+    await expect(session.applyRemoteOps(batch)).rejects.toThrow("cannot read AG");
+    expect(changed).not.toHaveBeenCalled();
+    expect(await session.readFilterState("s")).toBeUndefined();
+    spy.mockRestore();
+    await session.applyRemoteOps(batch);
+    expect(await session.readFilterState("s")).toMatchObject({ clock: 9, state: { autoFilter: winning } });
+    const hidden = session.store.filteredRows.get("s")!;
+    expect([hidden.get(1), hidden.get(2)]).toEqual([false, true]);
+  } finally { spy.mockRestore(); await session.dispose(); }
+});
+
 it("uses current formula results for aggregate filter thresholds and their comparisons", async () => {
   const { session } = await fixture([[0, 0, { value: "header" }], [1, 0, formula("=AG2", -2)], [1, 32, { value: 55 }], [2, 0, { value: 20 }]]);
   try {
@@ -249,11 +276,33 @@ it("admits a color-scale stop at its fixed origin with its upstream formula inpu
   } finally { await session.dispose(); }
 });
 
-const bars = (lastRow: number): WorkbookNativeVisualRule => ({
+const bars = (lastRow: number): Extract<WorkbookNativeVisualRule, { kind: "dataBar" }> => ({
   ruleId: "bar", sheetId: "s", ranges: [{ from: origin, to: { row: lastRow, column: 0 } }], origin, priority: 1,
   showValue: true, stopIfTrue: false, dialect: "legacy", kind: "dataBar", minLength: 10, maxLength: 90, fillClass: "fill",
   gradient: false, border: false, direction: "context", axisPosition: "none", negativeBarColorSameAsPositive: true,
   negativeBarBorderColorSameAsPositive: true, thresholds: [{ gte: true, type: "min" }, { gte: true, type: "max" }],
+});
+
+it("retains stopIfTrue dependencies through visual threshold admission", async () => {
+  const { session, store } = await fixture([[0, 0, { value: 10 }], [0, 32, { value: 1 }], [0, 64, { value: 20 }]], {
+    conditionalRules: [{ ruleId: "stop", kind: "expression", origin, priority: 1, ranges: [range], expression: "=AG1>0", stopIfTrue: true }],
+  }, [{ ...bars(2), priority: 2, thresholds: [{ type: "num", value: 0, gte: true }, { type: "formula", expression: "=AG1+BM1", gte: true }] }]);
+  const read = store.readChunk.bind(store);
+  let edited = false;
+  const spy = vi.spyOn(store, "readChunk").mockImplementation(async id => {
+    if (!edited && id === "s.t0.2") {
+      edited = true;
+      await session.setCell("s", 0, 32, { value: 0 });
+    }
+    return read(id);
+  });
+  try {
+    await expect(session.readVisualRules("s", [origin])).rejects.toMatchObject({ code: "RevisionConflict" });
+    expect(edited).toBe(true);
+    const result = await session.readVisualRules("s", [origin]);
+    expect(result.cells).toEqual([{ ...origin, ruleIds: ["bar"] }]);
+    expect(result.rules[0]).toMatchObject({ maximum: 20 });
+  } finally { spy.mockRestore(); await session.dispose(); }
 });
 
 it("binds visual evaluation after admitting a cold persisted delta", async () => {
@@ -286,6 +335,66 @@ it("resolves long formula chains privately for streamed samples and eligible poi
     expect(colors.cells[0]!.conditional[0]).toMatchObject({ state: "match", scale: { fromStop: 1, toStop: 1 } });
     expect(await session.readCalculatedCells()).toEqual([]);
     expect((await session.getCell("s", 299, 0)).value).toBe(-1);
+  } finally { await session.dispose(); }
+});
+
+it("charges repeated private formula inputs to the aggregate rule budget", async () => {
+  const points = Array.from({ length: 51 }, (_, i) => ({ row: i < 25 ? i : i + 256, column: 0 }));
+  const { session } = await fixture([
+    ...Array.from({ length: 5000 }, (_, row): Entry => [row, 1, { value: 1 }]),
+    ...points.map(({ row }): Entry => [row, 0, formula("=SUM($B$1:$B$5000)")]),
+  ], {}, [bars(39999)]);
+  try {
+    const small = await session.readConditionalRules("s", points.slice(0, 2));
+    expect(small.readCells).toBe(10002);
+    expect(small.steps).toBeGreaterThan(10000);
+    await expect(session.readConditionalRules("s", points)).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    await expect(session.readVisualRules("s", [origin])).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+    expect(await session.readCalculatedCells()).toEqual([]);
+  } finally { await session.dispose(); }
+});
+
+it("charges private calculation to the caller's step and text limits", async () => {
+  const { session } = await fixture([[0, 0, formula("=LEN(B1)")], [0, 1, { value: "x".repeat(200) }]]);
+  const engine = new WorkbookFormulaEngine(session.store);
+  try {
+    const request = { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: engine.capture().documentId, revision: session.store.revision,
+      sheetId: "s", coordinates: [origin], includeCurrent: true };
+    const full = await readWorkbookRules(engine.currentValues(), request);
+    expect(full.cells[0]!.current).toMatchObject({ kind: "value", value: { type: "number", value: 200 } });
+    for (const limit of [{ maxSteps: full.steps - 1 }, { maxCodeUnits: 100 }])
+      await expect(readWorkbookRules(engine.currentValues(), { ...request, ...limit })).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+  } finally { engine.dispose(); await session.dispose(); }
+});
+
+it("validates literal and formula replacements against a private 300-cell chain", async () => {
+  const b1 = { row: 0, column: 1 };
+  const { session } = await fixture([[0, 0, { value: 1 }], [0, 1, formula("=1", 1)],
+    ...Array.from({ length: 299 }, (_, i): Entry => [i + 1, 0, formula("=A" + (i + 1) + "+1", -1)])], {
+    dataValidations: [{ kind: "custom", ruleId: "allowed", origin: b1, ranges: [{ from: b1, to: b1 }], expression: "=B1>A300", allowBlank: false,
+      errorTitle: "", error: "", promptTitle: "", prompt: "", errorStyle: "stop", showInputMessage: true, showErrorMessage: true }],
+  });
+  try {
+    expect(await session.validateCellInput("s", 0, 1, { value: 301 })).toMatchObject({ state: "valid" });
+    expect(await session.validateCellInput("s", 0, 1, { value: 299 })).toMatchObject({ state: "invalid" });
+    expect(await session.validateCellInput("s", 0, 1, formula("=A300+1"))).toMatchObject({ state: "valid" });
+    expect((await session.getCell("s", 0, 1)).formula).toBe("=1");
+    expect(await session.readCalculatedCells()).toEqual([]);
+  } finally { await session.dispose(); }
+});
+
+it("recomputes published dependents against a candidate without changing the live result", async () => {
+  const { session } = await fixture([[0, 0, { value: 1 }], [0, 1, formula("=A1+1")]], {
+    dataValidations: [{ kind: "custom", ruleId: "allowed", origin, ranges: [range], expression: "=B1=10", allowBlank: false,
+      errorTitle: "", error: "", promptTitle: "", prompt: "", errorStyle: "stop", showInputMessage: true, showErrorMessage: true }],
+  });
+  try {
+    await session.recalculate();
+    expect((await session.getCell("s", 0, 1)).value).toBe(2);
+    expect(await session.validateCellInput("s", 0, 0, { value: 9 })).toMatchObject({ state: "valid" });
+    expect(await session.validateCellInput("s", 0, 0, formula("=3*3"))).toMatchObject({ state: "valid" });
+    expect((await session.getCell("s", 0, 1)).value).toBe(2);
+    expect(createWorkbookReadView(session.store).getCell("s", 0, 1)?.formula?.cacheState).toBe("valid");
   } finally { await session.dispose(); }
 });
 

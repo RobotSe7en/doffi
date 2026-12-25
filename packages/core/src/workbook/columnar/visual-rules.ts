@@ -1,5 +1,5 @@
 import { areaKey } from "./owned-record.js";
-import type { WorkbookScaleStatistics } from "../rule-reader.js";
+import { createRuleBudget, type RuleBudget, type WorkbookScaleStatistics } from "../rule-reader.js";
 import type { RangeTask } from "./range-task.js";
 import { copyFormula } from "../formula-rewrite.js";
 import type { WorkbookRange, WorkbookCoordinate } from "../../contracts/workbook.js";
@@ -121,7 +121,9 @@ interface CachedRule { readonly revision: number; readonly evictionVersion: numb
  * small icon references and eligible visible coordinates cross the RPC. */
 export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
   private readonly cache = new Map<string, CachedRule>();
-  constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>, private readonly scalarRules: (sheetId: string, coordinates: readonly WorkbookCoordinate[]) => Promise<WorkbookRuleReadResponse>,
+  constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>,
+    private readonly scalarRules: (sheetId: string, coordinates: readonly WorkbookCoordinate[],
+      context: { visualTask: RangeTask | undefined; budget: RuleBudget }) => Promise<WorkbookRuleReadResponse>,
     private readonly values?: WorkbookResolvedValues) {
     const identities = new Set<string>();
     for (const rule of store.shared.visualRules ?? []) { validateWorkbookVisualRule(rule); store.sheet(rule.sheetId); if (identities.has(rule.ruleId)) throw new DocumentError("InvalidDocument", "Duplicate visual rule identity."); identities.add(rule.ruleId); }
@@ -184,7 +186,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       const result = { revision: this.store.revision, evictionVersion: this.store.evictionVersion, resolved }; this.cache.set(rule.ruleId, result); return result;
     } finally { evaluator.dispose(); }
   }
-  async readVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[], task?: RangeTask, samples?: ReadonlyMap<string, WorkbookScaleStatistics>): Promise<WorkbookVisualRuleReadResponse> {
+  async readVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[], task?: RangeTask, samples?: ReadonlyMap<string, WorkbookScaleStatistics>, budget = createRuleBudget()): Promise<WorkbookVisualRuleReadResponse> {
     this.values?.view.assertCurrent();
     this.store.sheet(sheetId);
     if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new DocumentError("ResourceLimitExceeded", "Visual viewport exceeds its coordinate budget.");
@@ -194,7 +196,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     if (definitions.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxRules) throw new DocumentError("ResourceLimitExceeded", "Visual rule count exceeds its budget.");
     const metadata = (this.values?.view.workbook ?? this.formulas.workbook).sheets.find(sheet => sheet.sheetId === sheetId)!;
     const needsScalar = metadata.conditionalRules?.some(rule => rule.stopIfTrue && definitions.some(definition => rule.priority < definition.priority));
-    const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
+    const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates, { visualTask: task, budget }) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
     // Only complete, resident samples cover every subsequent viewport.
     // Streamed or evicted rules retain their thresholds but need fresh point
     // inputs. Admit the union so another rule cannot evict an earlier one.
@@ -218,7 +220,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     // Admitting a cold tile may replay its committed delta. Bind the lease
     // only after admission, before the first asynchronous evaluation.
     task?.guard();
-    const values = this.values ?? this.formulas.currentValues();
+    const values = this.values ?? this.formulas.currentValues([], budget.hooks);
     const revision = values.view.revision;
     const rules: WorkbookResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookResolvedVisualRule>();
     for (const definition of definitions) {

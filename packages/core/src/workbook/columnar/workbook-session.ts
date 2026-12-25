@@ -51,7 +51,7 @@ import { WorkbookSheetSchema } from "../../contracts/workbook.js";
 import { checkWorkbookCoordinate } from "./types.js";
 import { WorkbookVisualRuleEngine } from "./visual-rules.js";
 import type { WorkbookVisualRuleReadResponse } from "./visual-rules.js";
-import { DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../rule-reader.js";
+import { createRuleBudget, DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules, type RuleBudget } from "../rule-reader.js";
 import type { WorkbookRuleReadResponse } from "../rule-reader.js";
 import { filterInputs, workbookExpressionDependencies } from "../expression-dependencies.js";
 import { copyFormula } from "../formula-rewrite.js";
@@ -293,7 +293,7 @@ export class WorkbookKernelSession {
         this.formulas = new WorkbookFormulaEngine(this.engine, this.options.hostLocale);
         this.formulas.restoreResults(shared.calculatedResults ?? []);
         this.filterState = new WorkbookFilterEngine(this.engine, this.formulas, this.readSlice);
-        this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
+        this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         this.history.seed(this.manifest.versionVector);
         this.journal.bind(shared, Object.keys(this.manifest.versionVector).length <= 1);
         for (const id of shared.rangeChunks ?? []) {
@@ -1060,7 +1060,7 @@ export class WorkbookKernelSession {
         formulas.restoreResults(this.formulas.savedResults());
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
         const filterState = new WorkbookFilterEngine(engine, formulas, this.readSlice);
-        const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
+        const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         // Retained planes now belong to the new catalog. No previous read
         // lease may observe edits made through their new owner.
         old.retire();
@@ -1704,7 +1704,7 @@ export class WorkbookKernelSession {
         const writes = new Map<OpEnvelope, readonly WorkbookCellOperationValue[]>();
         const candidateCells: WorkbookCellOperationValue[] = [];
         const rangeEntries: RangeEntry[] = [];
-        const filters = new Map<string, WorkbookFilterState>();
+        const filters = new Map<string, WorkbookFilterRecord>();
         let visibilityChanged = false;
         for (const [index, op] of ops.entries()) {
             if (op.payload.kind === "suggestion-status" || this.history.contains(op)) continue;
@@ -1744,7 +1744,8 @@ export class WorkbookKernelSession {
             }
             if (op.payload.key === "filter") {
                 const { sheetId, state } = this.validateFilterOperation(op);
-                if (op.branchId === "main") filters.set(sheetId, state);
+                if (op.branchId === "main" && this.filterState.wins(sheetId, op, filters.get(sheetId)))
+                    filters.set(sheetId, { state, clock: op.clock, opId: op.opId });
                 continue;
             }
             if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
@@ -1790,7 +1791,7 @@ export class WorkbookKernelSession {
                 await this.loadAreas([...candidate.requiredAreas(rebound), ...candidate.candidateAreas(candidateCells)]);
             } finally { candidate.dispose(); }
         } else if (candidateCells.length && (!catalog || sameCoordinates)) await this.loadAreas(this.formulas.candidateAreas(candidateCells));
-        for (const [sheetId, state] of filters) {
+        for (const [sheetId, { state }] of filters) {
             if (!filterBitmap && ops.length === 1)
                 filterBitmap = await this.filterState.prepare(sheetId, state, this.scan, task ?? new RangeTask([], undefined, () => this.check()));
         }
@@ -1802,7 +1803,7 @@ export class WorkbookKernelSession {
                 // remote batches also need them to derive the post-edit bitmap.
                 const inputs: WorkbookSheetRange[] = [];
                 const add = (area: WorkbookSheetRange) => inputs.push(area);
-                for (const [id, state] of filters) {
+                for (const [id, { state }] of filters) {
                     if (state.autoFilter) filterInputs(id, state.autoFilter, add);
                     if (!catalog && !filterBitmap) {
                         const sheet = this.engine.sheet(id).metadata as unknown as WorkbookSheet | undefined;
@@ -2272,20 +2273,20 @@ export class WorkbookKernelSession {
             });
         });
     }
-    private readonly readSlice = async (sheetId: string, part: TileSlice, task: RangeTask) => {
+    private readonly readSlice = async (sheetId: string, part: TileSlice, task: RangeTask, budget?: RuleBudget) => {
         const slice = { sheetId, from: { row: part.row, column: part.column }, to: { row: part.endRow - 1, column: part.endColumn - 1 } };
         const targets = this.formulas.formulaLocations([slice]);
         await this.loadAreas([slice, ...this.formulas.requiredAreas(targets, "upstream")]);
         task.guard();
-        return this.formulas.currentValues(targets);
+        return this.formulas.currentValues(targets, budget?.hooks);
     };
     private async streamedScale(sheetId: string, id: string, ranges: readonly import("../../contracts/workbook.js").WorkbookRange[],
-        percentiles: readonly number[], task: RangeTask): Promise<WorkbookScaleStatistics> {
+        percentiles: readonly number[], task: RangeTask, budget: RuleBudget): Promise<WorkbookScaleStatistics> {
         const key = sheetId + "\0" + id, previous = this.ruleStats.get(key);
         if (previous && previous.revision === this.viewRevision) return previous.stats;
         // The task watches these ranges, including writes propagated through
         // formula dependencies. A disjoint foreground edit can finish mid-scan.
-        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan, part => this.readSlice(sheetId, part, task));
+        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan, part => this.readSlice(sheetId, part, task, budget));
         this.ruleStats.set(key, { revision: this.viewRevision, stats });
         return stats;
     }
@@ -2297,12 +2298,12 @@ export class WorkbookKernelSession {
             rule.ranges.some(range => points.some(at => at.row >= range.from.row && at.row <= range.to.row && at.column >= range.from.column && at.column <= range.to.column)));
         const areas = rules.flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
         return this.background(areas, signal, async task => {
-            const samples = new Map<string, WorkbookScaleStatistics>();
+            const samples = new Map<string, WorkbookScaleStatistics>(), budget = createRuleBudget(undefined, signal);
             for (const rule of rules) if (rangeSize(rule.ranges) > 32768)
                 samples.set(rule.ruleId, await this.streamedScale(sheetId, "visual:" + rule.ruleId, rule.ranges,
-                    rule.thresholds.flatMap(source => source.type === "percentile" ? [source.value] : []), task));
+                    rule.thresholds.flatMap(source => source.type === "percentile" ? [source.value] : []), task, budget));
             task.guard();
-            const result = await this.visualRules.readVisualRules(sheetId, points, task, samples);
+            const result = await this.visualRules.readVisualRules(sheetId, points, task, samples, budget);
             task.guard();
             return result;
         });
@@ -2324,15 +2325,18 @@ export class WorkbookKernelSession {
         const rule=containsValidation(this.engine.sheet(sheetId),row,column);
         if (!rule || rule.kind==="none") return;
         const version=workbookRuleVersion(this.engine.sheet(sheetId),rule.ruleId);
-        const response=await this.projectRules(sheetId,[{row,column}],undefined,{...value});
+        const response=await this.projectRules(sheetId, [{ row, column }], { candidate: { ...value } });
         const validation=response.cells[0]?.validation;
         if (!validation) return;
         return {...validation,validated:{id:rule.ruleId,version,cell:this.validationCellStamp(sheetId,row,column)}};
     }
     readConditionalRules(sheetId:string,coordinates:readonly {readonly row:number;readonly column:number}[],signal?:KernelAbortSignal):Promise<WorkbookRuleReadResponse> {
-        return this.projectRules(sheetId,coordinates,signal);
+        return this.projectRules(sheetId, coordinates, { signal });
     }
-    private async projectRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal,candidate?:WorkbookCell): Promise<WorkbookRuleReadResponse> {
+    private async projectRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[],
+        { signal, candidate, visualTask, budget = createRuleBudget(undefined, signal) }: {
+            signal?: KernelAbortSignal | undefined; candidate?: WorkbookCell; visualTask?: RangeTask | undefined; budget?: RuleBudget;
+        }): Promise<WorkbookRuleReadResponse> {
         this.check(); this.engine.sheet(sheetId);
         if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new Error("Rule viewport exceeds its cell budget.");
         for (const coordinate of coordinates) this.engine.tileId(sheetId, coordinate.row, coordinate.column);
@@ -2344,29 +2348,25 @@ export class WorkbookKernelSession {
         return this.background(watch, signal, async task => {
         const areas: import("../reference.js").WorkbookReferenceArea[] = coordinates.map(coordinate => ({ sheetId, from: coordinate, to: coordinate }));
         const intersects = (rule: { readonly ranges: readonly import("../../runtime.js").DeepReadonly<import("../../contracts/workbook.js").WorkbookRange>[] }, coordinate: { readonly row: number; readonly column: number }): boolean => rule.ranges.some(range => coordinate.row >= range.from.row && coordinate.row <= range.to.row && coordinate.column >= range.from.column && coordinate.column <= range.to.column);
-        let steps = 0;
-        if (candidate?.formula) {
-            const at={sheetId,...coordinates[0]!};
-            workbookExpressionDependencies(this.formulas,parseFormula(candidate.formula,at),at,()=>{if(++steps>DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps)throw new Error("Rule dependency budget exceeded.");},area=>areas.push(area));
-        }
         for (const rule of relevant) {
             const matched = coordinates.filter(coordinate => intersects(rule, coordinate));
             if (!matched.length) continue;
             if (rule.kind === "colorScale") {
                 if (rangeSize(rule.ranges) > 32768)
                     sampled.set(rule.ruleId, await this.streamedScale(sheetId, "color:" + rule.ruleId, rule.ranges,
-                        rule.stops.flatMap(stop => stop.kind === "percentile" ? [stop.value] : []), task));
+                        rule.stops.flatMap(stop => stop.kind === "percentile" ? [stop.value] : []), task, budget));
                 else for (const range of rule.ranges) areas.push({ sheetId, from: range.from, to: range.to });
             }
             const expressions = "expression" in rule ? [rule.expression] : "formulas" in rule ? rule.formulas : rule.kind === "colorScale" ? rule.stops.flatMap(stop => stop.kind === "formula" ? [stop.expression] : []) : [];
             for (const coordinate of rule.kind === "colorScale" ? [rule.origin] : matched) for (const expression of expressions) {
                 const relocated = copyFormula(expression, rule.origin, coordinate);
-                workbookExpressionDependencies(this.formulas, parseFormula(relocated, coordinate), { sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new Error("Rule dependency budget exceeded."); }, area => areas.push(area));
+                workbookExpressionDependencies(this.formulas, parseFormula(relocated, coordinate), { sheetId, ...coordinate }, budget.hooks.step, area => areas.push(area));
             }
         }
         // Rules and candidate expressions can refer to formulas outside the
         // requested cells. Admit their complete upstream closure, not dependents.
-        for (const area of this.formulas.requiredAreas(this.formulas.formulaLocations(areas), "upstream")) areas.push(area);
+        const plan = this.formulas.planRuleRead(areas, budget.hooks.step, candidate && { at: { sheetId, ...coordinates[0]! }, cell: candidate });
+        for (const area of plan.inputs) areas.push(area);
         const unique = new Map<string, typeof areas[number]>();
         for (const area of areas) unique.set(areaKey(area), area);
         let cells = 0;
@@ -2376,13 +2376,13 @@ export class WorkbookKernelSession {
         }
         const required = [...unique.values()];
         task.watch(required);
+        // stopIfTrue decisions must survive the subsequent visual tile loads.
+        visualTask?.watch(watch.concat(required));
         await this.loadAreas(required);
-        const source = candidate ? this.formulas.capture().withCandidate(sheetId, coordinates[0]!.row, coordinates[0]!.column, candidate)
-            : this.formulas.currentValues();
-        const model = "view" in source ? source.view : source;
+        const source = plan.values(), model = source.view;
         task.guard();
         const result = await readWorkbookRules(source, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: model.documentId, revision: model.revision, sheetId, coordinates, includeCurrent: true },
-            { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) });
+            { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) }, budget);
         task.guard();
         return result;
         });

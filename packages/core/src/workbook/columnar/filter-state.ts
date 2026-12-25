@@ -10,6 +10,7 @@ import { encodeWords, decodeWords } from "./range-plan.js";
 import { workbookTileId } from "./types.js";
 import type { WorkbookTable, WorkbookNumberFormat } from "../../contracts/workbook.js";
 import type { WorkbookSheetDescriptor } from "./types.js";
+import { winsCell } from "./tile-replay.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType } from "./types.js";
 import { WorkbookAutoFilterSchema } from "../../contracts/workbook-tables.js";
@@ -118,10 +119,11 @@ export class WorkbookFilterEngine {
     effective(sheetId: string): WorkbookFilterState { const source = this.store.sheet(sheetId).metadata as unknown as WorkbookSheet | undefined; return this.records.get(sheetId)?.state ?? { autoFilter: source?.autoFilter ?? null }; }
     record(sheetId: string): WorkbookFilterRecord | undefined { const value = this.records.get(sheetId); return value ? ownWorkbookRecord(value) : undefined; }
     snapshot(): Readonly<Record<string, WorkbookFilterRecord>> { return Object.fromEntries([...this.records].map(([id, value]) => [id, ownWorkbookRecord(value)])); }
+    wins(sheetId: string, op: OpEnvelope, previous = this.records.get(sheetId)): boolean {
+        return !previous?.opId || previous.clock === undefined || winsCell(op, { clock: previous.clock, ...previous.opId });
+    }
     apply(sheetId: string, state: WorkbookFilterState, op: OpEnvelope): void {
-        const old = this.records.get(sheetId);
-        if (old?.opId && old.clock !== undefined && (old.clock > op.clock || old.clock === op.clock && (old.opId.actor > op.opId.actor || old.opId.actor === op.opId.actor && old.opId.seq >= op.opId.seq)))
-            return;
+        if (!this.wins(sheetId, op)) return;
         this.records.set(sheetId, { state: ownWorkbookRecord(state), opId: { ...op.opId }, clock: op.clock });
         this.formulas.updateAutoFilter(sheetId, state.autoFilter);
         this.store.revision++;
