@@ -195,6 +195,8 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
                     throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
                 if (!info || info.byteLength !== ref.byteLength || info.mimeType !== ref.mimeType)
                     throw new DocumentError("InvalidDocument", "Workbook media declarations disagree.");
+                if (!["image/png", "image/jpeg", "image/webp"].includes(info.mimeType))
+                    throw new DocumentError("UnsupportedFeature", "Workbook display resources must be supported raster images.");
                 if (!media.has(ref.sha256)) {
                     media.set(ref.sha256, ref.byteLength);
                     mediaBytes += ref.byteLength;

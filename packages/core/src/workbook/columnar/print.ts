@@ -1,5 +1,6 @@
+import { ident, parse, walk } from "css-tree";
 import { WorkbookPrintSchema } from "../../contracts/workbook.js";
-import type { WorkbookPrint, WorkbookRange } from "../../contracts/workbook.js";
+import type { WorkbookPrint, WorkbookRange, WorkbookSheet } from "../../contracts/workbook.js";
 import type { KernelValue } from "../../kernel/types.js";
 import { DocumentError } from "../../errors.js";
 import { createOpaqueId } from "../../identifiers.js";
@@ -49,6 +50,24 @@ export function shiftWorkbookPrint(print:WorkbookPrint,edit:WorkbookAxisEdit):Wo
         });
     }
     return next;
+}
+
+/** Stored settings bypass changePrint. Admit them once when projecting a
+ * print source, including band styles referenced by the persisted runs. */
+export function validateStoredPrint(sheets: readonly WorkbookSheet[], themeCss: string): void {
+  let classes: Set<string> | undefined;
+  const classExists = (name: string) => {
+    if (!classes) {
+      classes = new Set();
+      walk(parse(themeCss), node => { if (node.type === "ClassSelector") classes!.add(ident.decode(node.name)); });
+    }
+    if (!classes.has(name) || /[\t\n\f\r ]/.test(name)) invalid("A workbook print style is not defined.");
+  };
+  for (const sheet of sheets) if (sheet.print !== undefined) {
+    const settings = WorkbookPrintSchema.safeParse(sheet.print);
+    if (!settings.success) invalid("Invalid stored workbook print settings.");
+    validatePrint(settings.data, classExists);
+  }
 }
 
 function checkPrintRange(range: WorkbookRange): void {

@@ -1,3 +1,4 @@
+import { validateStoredPrint } from "./print.js";
 import { drawingSources } from "./drawing-transfer.js";
 import { projectDrawingContent, applyChartEdit } from "./drawings.js";
 import { projectCommentStories } from "./comment-projection.js";
@@ -202,6 +203,7 @@ export function projectWorkbookDisplayMetadata(shared: WorkbookSharedData, docum
     if (!workbook.themeCssClass && /\.xlsx-theme\s*\{/.test(themeCss)) workbook.themeCssClass = "xlsx-theme";
     if (!shared.numberFormats) workbook.numberFormats = [{ formatId: "general", code: "General" }];
     themeCss ||= ".cell-default{font-family:serif;font-size:11pt}";
+    validateStoredPrint(sheets, themeCss);
   }
   return {
     documentId, revision, ...(shared.locale ? { locale: shared.locale } : {}), workbook, themeCss,

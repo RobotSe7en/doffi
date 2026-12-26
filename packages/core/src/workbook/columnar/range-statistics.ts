@@ -51,9 +51,15 @@ export async function rangeStatistics(sheetId: string, ranges: readonly Workbook
         const resolved = !tile.formulaAstIds ? undefined : typeof source === "function" ? await source(part) : source;
         for (let column = part.column; column < part.endColumn; column++) for (let row = part.row; row < part.endRow; row++) {
             const at = tileOffset(row, column), type = tile.types[at];
-            const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula
-                ? resolved!.number(sheetId, row, column)
-                : undefined;
+            let value = type === CellValueType.Number ? tile.numbers[at] : undefined;
+            if (type === CellValueType.Formula) {
+                const result = resolved!.read(sheetId, row, column);
+                // A pinned capture must match the scalar sampler. A missing
+                // formula result invalidates the domain, unlike nonnumeric text.
+                if ("kind" in result) {
+                    if (typeof source !== "function") throw new DocumentError("UnsupportedFeature", result.reason);
+                } else if (result.type === "number") value = result.value;
+            }
             if (typeof value !== "number") continue;
             if (seen) {
                 const bit = 1 << (at & 31);

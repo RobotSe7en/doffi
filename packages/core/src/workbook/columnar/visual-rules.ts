@@ -151,6 +151,13 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     statistics?: WorkbookScaleStatistics): Promise<WorkbookResolvedVisualRule> {
     const cached = this.cache.get(rule.ruleId);
     if (cached?.revision === this.store.revision) return cached.resolved;
+    // Pinned print samples are lazy. Only admitted definitions with an
+    // uncached threshold need a scan, after the viewport's rule-count gate.
+    if (task && "view" in this.formulas && rangeSize(rule.ranges) > 32768) {
+      const percentiles = rule.thresholds.flatMap(t => t.type === "percentile" ? [t.value] : []);
+      statistics = await rangeStatistics(rule.sheetId, rule.ranges, percentiles, task,
+        (area, guard) => scanTiles(this.store, area, guard, id => this.store.tiles.has(id), async () => {}), values);
+    }
     const limits = { maxCells: DEFAULT_WORKBOOK_RULE_LIMITS.maxValues, maxSteps: DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps };
     const evaluator = values.evaluator(limits);
     try {
@@ -208,9 +215,10 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
         unique.add(key);
       }
     }
-    const definitions = (this.store.shared.visualRules ?? []).filter(rule => rule.sheetId === sheetId && coordinates.some(point => inside(rule, point))).slice().sort((a, b) => a.priority - b.priority);
+    const definitions = (this.store.shared.visualRules ?? []).filter(rule => rule.sheetId === sheetId && coordinates.some(point => inside(rule, point)));
     if (!definitions.length) return { rules: [], cells: [], issues: [] };
     if (definitions.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxRules) throw new DocumentError("ResourceLimitExceeded", "Visual rule count exceeds its budget.");
+    definitions.sort((a, b) => a.priority - b.priority);
     const metadata = (pinned ? formulas.view.workbook : this.values?.view.workbook ?? formulas.workbook).sheets.find(sheet => sheet.sheetId === sheetId)!;
     const needsScalar = metadata.conditionalRules?.some(rule => rule.stopIfTrue && definitions.some(definition => rule.priority < definition.priority));
     const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates, { visualTask: task, budget }) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [cell.row * 16384 + cell.column, cell]));
@@ -306,22 +314,12 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
 export function createWorkbookPrintVisualReader(store: ColumnarWorkbookStore, values: WorkbookResolvedValues, signal: KernelAbortSignal) {
   const { view } = values;
   const task = new RangeTask([], signal, view.assertCurrent);
-  const samples = new Map<string, WorkbookScaleStatistics>();
   const resident = async () => { view.assertCurrent(); };
   const reader = new WorkbookVisualRuleEngine(store, values, resident, (sheetId, coordinates, { budget }) =>
     readWorkbookRules(values, { documentId: view.documentId, revision: view.revision, sheetId, coordinates,
       ...DEFAULT_WORKBOOK_RULE_LIMITS }, { signal, yield: () => task.checkpoint() }, budget));
   return async function readWorkbookVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[]) {
     await task.checkpoint();
-    // Match the live reader's large-range sampling without hydrating or
-    // recalculating through the Worker. All source tiles are already pinned.
-    for (const rule of store.shared.visualRules ?? []) {
-      if (rule.sheetId !== sheetId || samples.has(rule.ruleId) || rangeSize(rule.ranges) <= 32768 ||
-        !coordinates.some(point => inside(rule, point))) continue;
-      const percentiles = rule.thresholds.flatMap(t => t.type === "percentile" ? [t.value] : []);
-      samples.set(rule.ruleId, await rangeStatistics(sheetId, rule.ranges, percentiles, task,
-        (area, guard) => scanTiles(store, area, guard, id => store.tiles.has(id), resident), values));
-    }
-    return reader.readVisualRules(sheetId, coordinates, task, samples, createRuleBudget(undefined, signal));
+    return reader.readVisualRules(sheetId, coordinates, task, undefined, createRuleBudget(undefined, signal));
   };
 }

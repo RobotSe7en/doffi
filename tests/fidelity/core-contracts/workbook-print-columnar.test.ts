@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, decodeChunkManifest, encodeWorkbookTile,
   InMemoryWorkbookChunkStore, readWorkbookStyles, type WorkbookSharedData } from "@doffi/core";
-import { createWorkbookReadSession } from "@doffi/core/internal";
+import { createWorkbookReadSession, createWorkbookPrintVisualReader, createWorkbookReadView, createWorkbookResolvedValues } from "@doffi/core/internal";
 import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { captureWorkbookPrintSource } from "../../../packages/render/src/workbook/print-source.js";
 import { nativeStore, nativeVisualStore } from "../shared/fixtures.js";
@@ -115,4 +115,45 @@ it("reserves output pixels before allocating visual overlays and closes the fail
   await expect(renderToPdfPng(store, { ...printOptions, maxPixels, onLifecycle: event => events.push(event) }))
     .rejects.toMatchObject({ code: "ResourceLimitExceeded" });
   expect(events).toEqual(["browser-open", "context-open", "context-close", "browser-close"]);
+});
+
+it("refuses a retained workbook XML part disguised as an unused display alias before host ranges or Chromium", async () => {
+  const store = await nativeStore("xlsx", "xlsx/08-images-shapes.xlsx");
+  const styles = await store.readStyles(), shared = readWorkbookStyles(styles.tokens);
+  const xml = shared.nativeParts![shared.nativeWorkbookPart!]!;
+  expect(xml.mimeType).not.toMatch(/^image\//);
+  const data = { ...shared, assets: { ...shared.assets, "assets/alias.png": xml } };
+  await store.writeStyles({ ...styles.tokens, workbook: { ...styles.tokens.workbook!, data: data as never } }, styles.themeCss);
+  const ranges = vi.spyOn(store, "readRange"), events: string[] = [];
+  await expect(renderToPdfPng(store, { ...printOptions, onLifecycle: event => events.push(event) }))
+    .rejects.toMatchObject({ code: "UnsupportedFeature" });
+  expect(ranges).not.toHaveBeenCalled();
+  expect(events).toEqual([]);
+});
+
+it("rejects a reversed stored print area instead of producing a blank PDF", async () => {
+  const store = await nativeStore("xlsx", "xlsx/11-print-layout.xlsx"), styles = await store.readStyles();
+  const tokens = structuredClone(styles.tokens), shared = readWorkbookStyles(tokens);
+  const settings = (shared.sheets[0]!.metadata as { print: { areas: unknown[]; repeatRows?: unknown; repeatColumns?: unknown } }).print;
+  settings.areas = [{ from: { row: 9, column: 0 }, to: { row: 1, column: 0 } }];
+  delete settings.repeatRows;
+  delete settings.repeatColumns;
+  await store.writeStyles(tokens, styles.themeCss);
+  await expect(renderToPdfPng(store, printOptions)).rejects.toMatchObject({ code: "InvalidDocument" });
+});
+
+it("checks the visual rule count before scanning any large percentile range", async () => {
+  const input = await nativeVisualStore(), shared = readWorkbookStyles((await input.readStyles()).tokens);
+  const bar = shared.visualRules!.find(rule => rule.kind === "dataBar")!;
+  const ranges = [{ from: bar.origin, to: { row: 32768, column: 0 } }];
+  const visualRules = Array.from({ length: 257 }, (_, n) => ({
+    ...bar, ruleId: "bar-" + n, priority: n + 1, ranges,
+    thresholds: [{ type: "percentile", value: 5, gte: true }, { type: "max", gte: true }] as const,
+  }));
+  const store = new ColumnarWorkbookStore({ ...shared, visualRules });
+  const values = createWorkbookResolvedValues(createWorkbookReadView(store));
+  const read = createWorkbookPrintVisualReader(store, values, new AbortController().signal);
+  const scan = vi.spyOn(store.tiles, "has");
+  await expect(read(bar.sheetId, [bar.origin])).rejects.toMatchObject({ code: "ResourceLimitExceeded" });
+  expect(scan).not.toHaveBeenCalled();
 });

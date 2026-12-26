@@ -23,3 +23,17 @@ it("uses one value context for condition fills, data bars and icons when saved v
   expect(cached).toEqual(low);
   expect(current).toEqual(high);
 }, 60000);
+
+it("suppresses a data bar with a missing saved formula on both sides of the streaming cutoff", async () => {
+  for (const rows of [32768, 32769]) {
+    const store = await printFixture(xml => xml.replace(/<sheetData>[\s\S]*?<\/sheetData>/,
+      '<sheetData><row r="1"><c r="A1"><v>10</v></c></row><row r="2"><c r="A2"><v>90</v></c></row>' +
+      '<row r="3"><c r="A3"><f>5+5</f></c></row></sheetData>' +
+      '<conditionalFormatting sqref="A1:A' + rows + '"><cfRule type="dataBar" priority="1">' +
+      '<dataBar showValue="0"><cfvo type="min"/><cfvo type="max"/><color rgb="FF3366CC"/></dataBar>' +
+      '</cfRule></conditionalFormatting>'), "01-values-text");
+    const png = await renderToPdfPng(store, { ...printOptions, format: "png", workbook: { formulaValues: "cached" } });
+    expect(png.report.diagnostics).toContainEqual(expect.objectContaining({ code: "NativeFormatting", message: "calculation-required" }));
+    expect(await pngColorCount(png.bytes, [51,102,204], 12)).toBe(0);
+  }
+});
