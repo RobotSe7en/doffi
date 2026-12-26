@@ -367,6 +367,51 @@ it("keeps the last compact formula on released rows across resize, replacement, 
     } finally { await reader.dispose(); }
 });
 
+it("keeps a renamed structured reference on cold calculated rows released by a shrink", async () => {
+    const { s, open, operations, table } = await fixture();
+    try {
+        // One existing formula per remaining tile keeps the SUM inputs resident during creation.
+        await s.setCells(Array.from({ length: 19 }, (_, i) => ({
+            sheetId: "s", row: (i + 1) * 256, column: 1, cell: { value: null, formula: "=1" },
+        })));
+        const tableId = (await s.editTable("s", { kind: "create", name: "Rates", range: area(0, 0, 4999, 1), columns: [
+            { index: 0, name: "Rate" }, { index: 1, name: "Total", calculatedFormula: "=SUM(Rates[Rate])" },
+        ] }))!;
+        await s.setCell("s", 0, 0, { value: "Price" });
+        expect(operations.at(-1)!.length).toBeLessThan(10);
+        await s.editTable("s", { kind: "update", tableId, range: area(0, 0, 9, 1) });
+        expect(operations.at(-1)).toHaveLength(1);
+        await s.flush();
+        const reader = await open("reader");
+        try { expect((await reader.getCell("s", 4999, 1)).formula).toBe("=SUM(Rates[Price])"); }
+        finally { await reader.dispose(); }
+        await s.undo();
+        expect(table()!.range.to.row).toBe(4999);
+        expect((await s.getCell("s", 4999, 1)).formula).toBe("=SUM(Rates[Price])");
+        await s.redo();
+        expect(table()!.range.to.row).toBe(9);
+        expect((await s.getCell("s", 4999, 1)).formula).toBe("=SUM(Rates[Price])");
+    } finally { await s.dispose(); }
+});
+
+it("projects a replacement insertion at the same index after undo and rename in one catch-up frame", async () => {
+    const { s, open, operations } = await fixture();
+    await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] });
+    await s.insertRows("s", 0);
+    await s.flush();
+    const peer = await open("peer");
+    try {
+        await s.undo();
+        await s.setCell("s", 0, 0, { value: "Count" });
+        await s.insertRows("s", 0);
+        await peer.applyRemoteOps(operations.slice(-3).flat());
+        expect((await peer.getCell("s", 1, 0)).value).toBe("Count");
+        await peer.flush();
+    } finally { await s.dispose(); await peer.dispose(); }
+    const reader = await open();
+    try { expect((await reader.getCell("s", 1, 0)).value).toBe("Count"); } finally { await reader.dispose(); }
+});
+
 it("accepts a header rename followed by an axis shift in one catch-up frame", async () => {
     const { s, open, operations } = await fixture();
     await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] });

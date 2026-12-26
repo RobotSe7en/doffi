@@ -86,6 +86,10 @@ import type { WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
+function axisShiftsChanged(a: readonly WorkbookAxisEdit[], b: readonly WorkbookAxisEdit[]): boolean {
+    return a.length !== b.length || a.some(({ shift }, i) =>
+        shift?.clock !== b[i]?.shift?.clock || shift?.opId.actor !== b[i]?.shift?.opId.actor || shift?.opId.seq !== b[i]?.shift?.opId.seq);
+}
 function changedHeader(sheet: WorkbookSharedData["sheets"][number], edit: WorkbookCellOperationValue): WorkbookTable | undefined {
     const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
     if (!tables) return;
@@ -1120,11 +1124,8 @@ export class WorkbookKernelSession {
             return;
         }
         const engine = this.createStore(shared, old), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
-        const a = previous.axisEdits, b = catalog.axisEdits;
-        const moved = a.length !== b.length || a.some(({ shift }, i) =>
-            shift?.clock !== b[i]?.shift?.clock || shift?.opId.actor !== b[i]?.shift?.opId.actor || shift?.opId.seq !== b[i]?.shift?.opId.seq);
         const drop = new Set<string>();
-        if (moved) {
+        if (axisShiftsChanged(previous.axisEdits, catalog.axisEdits)) {
             const journal = this.journal.stage([]).journal;
             for (const id of journal.shiftTiles()) drop.add(id);
             journal.bind(shared, Object.keys(this.history.vector()).every(actor => actor === stamp.opId.actor));
@@ -1798,7 +1799,7 @@ export class WorkbookKernelSession {
             previous = next;
             if (!claims.size) continue;
             const end = transitions[i + 1]?.[0] ?? ops.length;
-            if (workbookAxisTransition(this.engine.shared.axisEdits ?? [], next.axisEdits).length) {
+            if (axisShiftsChanged(this.engine.shared.axisEdits ?? [], next.axisEdits)) {
                 await this.projectHeaders(next, claims, ops.slice(0, end).filter(op => writes.has(op) && op.branchId === "main"));
             } else {
                 const ids = new Set(Array.from(claims.values(), claim => claim.id));
