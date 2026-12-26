@@ -1,6 +1,6 @@
 import { DocumentError } from "@doffi/core";
 import type { Annotation, DeepReadonly, WorkbookComment, WorkbookRange } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { AxisDimensions } from "./dimensions.js";
 import { intersectRect, paneRect, WorkbookMergeIndex } from "./projection.js";
 import type { WorkbookRect } from "./projection.js";
@@ -34,17 +34,17 @@ export interface WorkbookAnnotationProjectionLimits {
 /** Source geometry only: no per-cell expansion, Office-cache lookup or status
  * mutation. Status filtering, marker appearance and panel interaction belong
  * to the UI owner. Resolved/closed annotations remain addressable here. */
-export function projectWorkbookAnnotations(snapshot: LegacyWorkbookSnapshot, frame: WorkbookWindowFrame,
+export function projectWorkbookAnnotations(snapshot: WorkbookDisplayMetadata, frame: WorkbookWindowFrame,
   dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }, input: WorkbookAnnotationProjectionLimits = {}): WorkbookAnnotationWindow {
-  checkWindowIdentity(frame, snapshot.manifest);
+  checkWindowIdentity(frame, snapshot);
   const limits = { maxAnnotations: 5000, maxRanges: 20_000, maxFragments: 20_000, ...input };
   if (Object.keys(input).some(key => !["maxAnnotations", "maxRanges", "maxFragments"].includes(key))
     || !Object.values(limits).every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Workbook annotation projection requires supported positive budgets.");
-  const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
+  const sheet = snapshot.workbook.sheets.find(sheet => sheet.sheetId === frame.sheetId);
   if (!sheet) throw new DocumentError("InvalidOperation", "Workbook annotations require their owning worksheet window.");
   if (snapshot.annotations.length > limits.maxAnnotations) throw new DocumentError("ResourceLimitExceeded", "Workbook annotations exceed their source-count budget.");
-  const bindings = new Map((snapshot.metadata.workbook.comments ?? []).map(comment => [comment.annotationId, comment]));
-  const sheets = new Set(snapshot.metadata.workbook.sheets.map(sheet => sheet.sheetId)), merges = new WorkbookMergeIndex(sheet.merges);
+  const bindings = new Map((snapshot.workbook.comments ?? []).map(comment => [comment.annotationId, comment]));
+  const sheets = new Set(snapshot.workbook.sheets.map(sheet => sheet.sheetId)), merges = new WorkbookMergeIndex(sheet.merges);
   const visible: (WorkbookAnnotationReference & { readonly regions: readonly WorkbookAnnotationRegion[] })[] = [], recovery: WorkbookAnnotationReference[] = [];
   let ranges = 0, fragments = 0;
   for (const annotation of snapshot.annotations) {

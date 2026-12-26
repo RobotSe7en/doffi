@@ -1,16 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 import type { Browser, BrowserContext } from "playwright-core";
-import { DocumentError, decodeChunkManifest, readPresentationStyles } from "@doffi/core";
-import type { ChunkPackageStore, createWorkbookKernelSession } from "@doffi/core";
+import { DocumentError, decodeChunkManifest, readWorkbookStyles, readPresentationStyles } from "@doffi/core";
+import type { ChunkPackageStore } from "@doffi/core";
 import { renderLimits } from "@doffi/render/contracts";
-import type { BrowserRenderBridge, BrowserRenderResult, BrowserWordPackage, BrowserPresentationPackage, PortableRenderReport, RenderLimits, BridgeWebFont, WorkbookPrintSettings } from "@doffi/render/contracts";
+import type { BrowserRenderBridge, BrowserRenderResult, BrowserWordPackage, BrowserWorkbookPackage, BrowserPresentationPackage, PortableRenderReport, RenderLimits, BridgeWebFont, WorkbookPrintSettings } from "@doffi/render/contracts";
 import { ConversionError } from "../render.js";
 import type { NodeWebFont } from "../render.js";
 import { conversionEnvironment } from "../environment.js";
-import { assembleWorkbookForRenderSession } from "./assembly.js";
-import { prepareWorkbookPrintVisuals } from "./workbook-print-visuals.js";
-import type { NodeWorkbookPrintVisualPayload, PrintedWorkbookCoordinates } from "./workbook-print-visuals.js";
 export interface ChunkedRenderOptions {
     readonly format?: "pdf" | "png";
     /** Omit for all PNG pages; pageIndex selects exactly one physical page. */
@@ -63,7 +60,6 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
     const controller = new AbortController();
     let timedOut = false, browser: Browser | undefined, context: BrowserContext | undefined, fontFailure: unknown;
     let contextOpen = false, browserOpen = false, closingContext: Promise<void> | undefined, closingBrowser: Promise<void> | undefined;
-    let retainedWorkbookSession: ReturnType<typeof createWorkbookKernelSession> | undefined;
     const closeContext = (): Promise<void> => {
         if (!context || closingContext)
             return closingContext ?? Promise.resolve();
@@ -164,19 +160,19 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
     try {
         const manifestBytes = await controlled.readManifest();
         const manifest = decodeChunkManifest(manifestBytes);
-        let hasWorkbookVisualRules = false;
         let presentation: BrowserPresentationPackage | undefined;
-        let word: BrowserWordPackage | undefined, entries: readonly (readonly [
-            string,
-            string
-        ])[] | undefined;
-        if (manifest.kind === "document") {
-            const styles = await controlled.readStyles();
-            const chunks: BrowserWordPackage["chunks"][number][] = [], assets: BrowserWordPackage["assets"][number][] = [];
+        let word: BrowserWordPackage | undefined, workbook: BrowserWorkbookPackage | undefined;
+        const readChunks = async () => {
+            const chunks: BrowserWordPackage["chunks"][number][] = [];
             for (const chunkId of Object.keys(manifest.chunkIndex)) {
                 const chunk = await controlled.readChunk(chunkId);
                 chunks.push({ chunkId, ...chunk.snapshot ? { snapshotBase64: b64(chunk.snapshot) } : {}, ...chunk.opLog ? { opLogBase64: b64(chunk.opLog) } : {} });
             }
+            return chunks;
+        };
+        if (manifest.kind === "document") {
+            const styles = await controlled.readStyles();
+            const chunks = await readChunks(), assets: BrowserWordPackage["assets"][number][] = [];
             for (const [sha256, info] of Object.entries(manifest.assetIndex)) {
                 if (info.byteLength > maxInput - sourceBytes)
                     throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
@@ -186,13 +182,30 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
             word = { manifestBase64: b64(manifestBytes), ...styles, chunks, assets };
         }
         else if (manifest.kind === "workbook") {
-            const assembled = await assembleWorkbookForRenderSession(controlled, { maxBytes: maxInput, signal: controller.signal });
-            hasWorkbookVisualRules = assembled.hasVisualRules;
-            if (hasWorkbookVisualRules)
-                retainedWorkbookSession = assembled.session;
-            else
-                await assembled.session.dispose();
-            entries = [...assembled.files].map(([path, data]) => [path, b64(data)] as const);
+            const styles = await controlled.readStyles(), shared = readWorkbookStyles(styles.tokens);
+            const media = new Map<string, number>();
+            let mediaBytes = 0;
+            // The manifest also indexes retained OOXML. Only display assets
+            // grant print access, even when several paths share a digest.
+            for (const ref of Object.values(shared.assets ?? {})) {
+                if (typeof ref?.sha256 !== "string")
+                    throw new DocumentError("InvalidDocument", "Workbook media requires a digest.");
+                const info = manifest.assetIndex[ref.sha256];
+                if (ref.byteLength > maxInput - sourceBytes || info && info.byteLength > maxInput - sourceBytes)
+                    throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
+                if (!info || info.byteLength !== ref.byteLength || info.mimeType !== ref.mimeType)
+                    throw new DocumentError("InvalidDocument", "Workbook media declarations disagree.");
+                if (!media.has(ref.sha256)) {
+                    media.set(ref.sha256, ref.byteLength);
+                    mediaBytes += ref.byteLength;
+                }
+            }
+            if (mediaBytes > maxInput - sourceBytes) throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
+            const chunks = await readChunks(), assets: BrowserWorkbookPackage["assets"][number][] = [];
+            if (mediaBytes > maxInput - sourceBytes) throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
+            for (const [sha256, byteLength] of media)
+                assets.push({ sha256, bytesBase64: b64(await controlled.readRange(sha256, 0, byteLength)) });
+            workbook = { manifestBase64: b64(manifestBytes), tokens: styles.tokens, themeCss: styles.themeCss, chunks, assets };
         }
         else {
             const styles = await controlled.readStyles(), shared = readPresentationStyles(styles.tokens, styles.themeCss).presentation;
@@ -211,11 +224,7 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
                 if (!manifest.assetIndex[ref.sha256]) throw new DocumentError("InvalidDocument", "Presentation media is absent from the manifest.");
             }
             if ([...media.values()].reduce((sum, size) => sum + size, 0) > maxInput - sourceBytes) throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
-            const chunks: BrowserPresentationPackage["chunks"][number][] = [], assets: BrowserPresentationPackage["assets"][number][] = [];
-            for (const chunkId of Object.keys(manifest.chunkIndex)) {
-                const chunk = await controlled.readChunk(chunkId);
-                chunks.push({ chunkId, ...chunk.snapshot ? { snapshotBase64: b64(chunk.snapshot) } : {}, ...chunk.opLog ? { opLogBase64: b64(chunk.opLog) } : {} });
-            }
+            const chunks = await readChunks(), assets: BrowserWordPackage["assets"][number][] = [];
             if ([...media.values()].reduce((sum, size) => sum + size, 0) > maxInput - sourceBytes) throw new ConversionError("ResourceLimitExceeded", "Print media exceeds the remaining input budget.");
             for (const [sha256, byteLength] of media) assets.push({ sha256, bytesBase64: b64(await controlled.readRange(sha256, 0, byteLength)) });
             presentation = { manifestBase64: b64(manifestBytes), ...styles, chunks, assets };
@@ -264,21 +273,16 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
         await page.emulateMedia({ media: "screen" });
         await page.addScriptTag({ content: await awaitRead(readFile(new URL(import.meta.resolve("@doffi/render/browser-script")), "utf8")) });
         const result = await page.evaluate<BrowserRenderResult, {
-            word: unknown;
-            presentation: unknown;
-            entries: readonly (readonly [
-                string,
-                string
-            ])[] | undefined;
-            limits: RenderLimits;
-            webFonts: BridgeWebFont[];
-            workbook: unknown;
-        }>(async ({ word, presentation, entries, limits, webFonts, workbook }) => {
-            const bridge = (globalThis as unknown as {
-                __doffiRender: BrowserRenderBridge;
-            }).__doffiRender;
-            return word ? bridge.mountWord(word as BrowserWordPackage, { limits, webFonts }) : presentation ? bridge.mountPresentation(presentation as BrowserPresentationPackage, { limits, webFonts }) : bridge.mount(entries!, { layout: "pages", limits, webFonts, ...workbook ? { workbook: workbook as WorkbookPrintSettings } : {} });
-        }, { word, presentation, entries, limits, webFonts: bridgeFonts, workbook: options.workbook });
+            word: unknown; presentation: unknown; workbook: unknown;
+            limits: RenderLimits; webFonts: BridgeWebFont[];
+            settings: { format: "pdf" | "png"; scale: number; maxPixels: number; pageIndex?: number; workbook?: WorkbookPrintSettings };
+        }>(({ word, presentation, workbook, limits, webFonts, settings }) => {
+            const bridge = (globalThis as unknown as { __doffiRender: BrowserRenderBridge }).__doffiRender;
+            if (word) return bridge.mountWord(word as BrowserWordPackage, { limits, webFonts });
+            if (presentation) return bridge.mountPresentation(presentation as BrowserPresentationPackage, { limits, webFonts });
+            return bridge.mountWorkbook(workbook as BrowserWorkbookPackage, { limits, webFonts, ...settings });
+        }, { word, presentation, workbook, limits, webFonts: bridgeFonts, settings: { format, scale, maxPixels,
+            ...(options.pageIndex === undefined ? {} : { pageIndex: options.pageIndex }), ...(options.workbook ? { workbook: options.workbook } : {}) } });
         if (fontFailure)
             throw fontFailure;
         let report = checked(result);
@@ -288,39 +292,6 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
             report = checked(await page.evaluate(() => (globalThis as unknown as {
                 __doffiRender: BrowserRenderBridge;
             }).__doffiRender.preparePrint()));
-        if (hasWorkbookVisualRules) {
-            const printed = await page.evaluate<PrintedWorkbookCoordinates[], number>(maxNodes => {
-                const grouped = new Map<string, Map<string, { row: number; column: number }>>();
-                let count = 0;
-                const roots: (Document | ShadowRoot)[] = [document];
-                for (let at = 0; at < roots.length; at++) for (const element of roots[at]!.querySelectorAll('*')) if (element.shadowRoot) roots.push(element.shadowRoot);
-                for (const root of roots) for (const window of root.querySelectorAll<HTMLElement>('[data-office-view="workbook-window"]')) {
-                    const sheetId = window.dataset.sheetId;
-                    if (!sheetId) throw new Error("Printed workbook window has no source sheet identity.");
-                    let coordinates = grouped.get(sheetId);
-                    if (!coordinates) { coordinates = new Map(); grouped.set(sheetId, coordinates); }
-                    for (const cell of window.querySelectorAll<HTMLElement>('[data-office-view="workbook-cell"]')) {
-                        if (++count > maxNodes) throw new Error("Printed workbook coordinates exceed the DOM budget.");
-                        const row = Number(cell.dataset.row), column = Number(cell.dataset.column);
-                        if (!Number.isSafeInteger(row) || !Number.isSafeInteger(column)) throw new Error("Invalid printed workbook coordinate.");
-                        coordinates.set(row + "." + column, { row, column });
-                    }
-                }
-                return [...grouped].map(([sheetId, coordinates]) => ({ sheetId, coordinates: [...coordinates.values()] }));
-            }, limits.maxPrintNodes);
-            const outputPages = format === "pdf" || options.pageIndex === undefined ? report.pages : report.pages.filter((_, index) => index === options.pageIndex), outputScale = format === "png" ? scale : 1;
-            const reservedPixels = outputPages.reduce((sum, page) => sum + Math.ceil(page.rect.width * 96 / 72 * outputScale) * Math.ceil(page.rect.height * 96 / 72 * outputScale), 0);
-            if (reservedPixels >= maxPixels)
-                throw new ConversionError("ResourceLimitExceeded", "Workbook output leaves no authorized pixel budget for native visual surfaces.");
-            const payload = await awaitRead(prepareWorkbookPrintVisuals(controlled, printed, { maxPixels: maxPixels - reservedPixels, maxNodes: limits.maxPrintNodes, scale: outputScale, signal: controller.signal, ...(retainedWorkbookSession ? { session: retainedWorkbookSession } : {}) }));
-            await retainedWorkbookSession?.dispose();
-            retainedWorkbookSession = undefined;
-            report = checked(await page.evaluate<BrowserRenderResult, NodeWorkbookPrintVisualPayload>(payload => {
-                const bridge = (globalThis as unknown as { __doffiRender: { paintWorkbookVisuals?: (payload: NodeWorkbookPrintVisualPayload) => BrowserRenderResult } }).__doffiRender;
-                if (!bridge.paintWorkbookVisuals) throw new Error("The renderer is missing paintWorkbookVisuals; native workbook visuals cannot be discarded.");
-                return bridge.paintWorkbookVisuals(payload);
-            }, payload));
-        }
         checkAbort();
         if (format === "pdf") {
             const pixels = report.pages.reduce((sum, page) => sum + page.rect.width * page.rect.height * (96 / 72) ** 2, 0);
@@ -366,7 +337,6 @@ export async function renderToPdfPng(store: ChunkPackageStore, options: ChunkedR
     finally {
         clearTimeout(timer);
         options.signal?.removeEventListener("abort", abort);
-        await retainedWorkbookSession?.dispose().catch(() => { });
         await closeAll();
     }
 }

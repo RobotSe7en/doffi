@@ -172,6 +172,10 @@ export interface RenderOptions {
   readonly limits?: Partial<RenderLimits>;
   readonly webFonts?: readonly BridgeWebFont[];
   readonly workbook?: WorkbookPrintSettings;
+  readonly format?: "pdf" | "png";
+  readonly pageIndex?: number;
+  readonly scale?: number;
+  readonly maxPixels?: number;
 }
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
@@ -186,6 +190,7 @@ export interface BrowserWordPackage {
 }
 /** Authorized read-only package transfer for the managed Presentation print bridge. */
 export type BrowserPresentationPackage = BrowserWordPackage;
+export type BrowserWorkbookPackage = BrowserWordPackage;
 
 /** Current canonical rule projections for complete workbook output. */
 export interface BrowserWorkbookVisualPayload {
@@ -202,6 +207,7 @@ export interface BrowserWorkbookVisualPayload {
 }
 export interface BrowserRenderBridge {
   paintWorkbookVisuals(payload: BrowserWorkbookVisualPayload): BrowserRenderResult;
+  mountWorkbook(input: BrowserWorkbookPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mountWord(input: BrowserWordPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mountPresentation(input: BrowserPresentationPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mount(

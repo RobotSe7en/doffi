@@ -28,6 +28,7 @@ export type {
   RenderOptions,
   BrowserRenderResult,
   BrowserWordPackage,
+  BrowserWorkbookPackage,
   BrowserPresentationPackage,
   BrowserWorkbookVisualPayload,
   BrowserRenderBridge,

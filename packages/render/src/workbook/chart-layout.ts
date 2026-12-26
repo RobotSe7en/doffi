@@ -64,10 +64,16 @@ export function layoutWorkbookChart(scope: HTMLElement, source: HTMLElement, cha
       });
       const visible = binding.data.series.filter(series => !series.hidden), vary = (chart.varyColors ?? pie) && chart.series.length === 1;
       const items = pie || vary && visible.length === 1 ? binding.data.categories.map((name, index) => ({ name, series: visible[0], index })) : visible.map(series => ({ name: series.name, series, index: -1 }));
-      const definitions = new Map(chart.seriesStyles?.map(series => [series.seriesId, series])), points = new Map(chart.pointStyles?.map(point => [JSON.stringify([point.seriesId, point.index]), point]));
+      const definitions = new Map(chart.seriesStyles?.map(series => [series.seriesId, series]));
+      const points = new Map<string, Map<number, NonNullable<typeof chart.pointStyles>[number]>>();
+      for (const point of chart.pointStyles ?? []) {
+        let series = points.get(point.seriesId);
+        if (!series) points.set(point.seriesId, series = new Map());
+        series.set(point.index, point);
+      }
       const legendEntries = chart.legend === "none" ? [] : items.map(item => {
         const text = textSize(item.name, legendStyle), series = item.series ? definitions.get(item.series.seriesId) : undefined;
-        const point = item.series && item.index >= 0 ? points.get(JSON.stringify([item.series.seriesId, binding.data.sourceIndexes?.[item.index] ?? item.index])) : undefined;
+        const point = item.series && item.index >= 0 ? points.get(item.series.seriesId)?.get(binding.data.sourceIndexes?.[item.index] ?? item.index) : undefined;
         const marker = chart.kind === "line" && (point?.marker ?? series?.marker ?? "none") !== "none" ? point?.markerSize ?? series?.markerSize ?? 5 : 0;
         return { width: text.width + (chart.kind === "line" ? Math.max(22, marker) : 7) + 11, height: Math.max(7, marker, text.height) };
       });

@@ -1,8 +1,8 @@
 import { readWordPageBoundary } from "./word/page-projection.js";
 import { paintWorkbookPrintVisuals } from "./workbook/canvas/print-visuals.js";
 import { DocumentError, createWordKernelSession, createPresentationKernelSession, decodeChunkManifest } from "@doffi/core";
-import { openDocument } from "@doffi/core/internal";
-import type { WordKernelSession, WordPackageStore, PresentationKernelSession } from "@doffi/core";
+import { createWorkbookReadSession, openDocument } from "@doffi/core/internal";
+import type { WordKernelSession, ChunkPackageStore, WorkbookKernelSession, PresentationKernelSession } from "@doffi/core";
 import { renderWordPrint } from "./word/print.js";
 import type { WordPrintDocument } from "./word/print.js";
 import { renderPresentationPrint } from "./presentation/stage/print.js";
@@ -10,6 +10,7 @@ import type { PresentationPrintDocument } from "./presentation/stage/print.js";
 import type { WordRenderReport, PresentationRenderReport, BrowserWordPackage } from "./contracts.js";
 import type { BridgeWebFont, BrowserRenderBridge, BrowserRenderResult } from "./contracts.js";
 import type { WordWebFont } from "./fonts.js";
+import { captureWorkbookPrintSource } from "./workbook/print-source.js";
 import { renderWorkbookPrint } from "./workbook/print.js";
 import type { WorkbookPrintDocument } from "./workbook/print.js";
 
@@ -20,6 +21,7 @@ let wordReport: WordRenderReport | undefined;
 let wordPrintStyle: HTMLStyleElement | undefined;
 let clearWorkbookVisuals: (() => void) | undefined;
 let workbook: WorkbookPrintDocument | undefined;
+let workbookJob: { session: WorkbookKernelSession; abort: AbortController } | undefined;
 let presentationPrint: PresentationPrintDocument | undefined;
 let presentationSession: PresentationKernelSession | undefined;
 let presentationReport: PresentationRenderReport | undefined;
@@ -70,7 +72,7 @@ function readOnlyPrintStore(input: BrowserWordPackage) {
   const manifestBytes = decodeBase64(input.manifestBase64), manifest = decodeChunkManifest(manifestBytes);
   const chunks = new Map(input.chunks.map(chunk => [chunk.chunkId, chunk])), assets = new Map(input.assets.map(asset => [asset.sha256, decodeBase64(asset.bytesBase64)]));
   const readonly = async (): Promise<never> => { throw new DocumentError("InvalidOperation", "The print package is read-only."); };
-  const store: WordPackageStore = {
+  const store: ChunkPackageStore = {
     readManifest: async () => manifestBytes,
     readStyles: async () => ({ tokens: input.tokens, themeCss: input.themeCss }),
     readChunk: async id => {
@@ -158,6 +160,30 @@ window.__doffiRender = {
       return { ok: true, report: wordReport };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
+  async mountWorkbook(input, options = {}) {
+    window.__doffiRender.dispose();
+    const abort = new AbortController();
+    try {
+      const { manifest, store } = readOnlyPrintStore(input);
+      if (manifest.kind !== "workbook") throw new DocumentError("InvalidDocument", "Workbook print needs a workbook package.");
+      const session = createWorkbookReadSession(store);
+      workbookJob = { session, abort };
+      await session.open();
+      const source = await captureWorkbookPrintSource(session, store, abort.signal);
+      const host = document.createElement("div");
+      document.body.style.margin = "0";
+      document.body.replaceChildren(host);
+      const webFonts = toWordWebFonts(options.webFonts);
+      const result = await renderWorkbookPrint(host, source, { ...options.workbook, signal: abort.signal,
+        ...(options.limits ? { limits: options.limits } : {}), ...(webFonts ? { webFonts } : {}) }, options);
+      workbook = result;
+      return { ok: true, report: result.report };
+    } catch (reason) {
+      if (abort.signal.aborted) return failure(new DocumentError("OperationCancelled", "Workbook printing was cancelled."));
+      window.__doffiRender.dispose();
+      return failure(reason);
+    }
+  },
   async mount(files, options) {
     try {
       window.__doffiRender.dispose();
@@ -197,6 +223,9 @@ window.__doffiRender = {
     presentationPrint?.dispose(); presentationPrint = undefined;
     if (presentationSession) void presentationSession.dispose().catch(() => {});
     presentationSession = undefined; presentationReport = undefined; presentationPrintStyle?.remove(); presentationPrintStyle = undefined;
+    workbookJob?.abort.abort();
     workbook?.dispose(); workbook = undefined; activeWebFonts = undefined;
+    if (workbookJob) void workbookJob.session.dispose().catch(() => {});
+    workbookJob = undefined;
   },
 };

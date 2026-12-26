@@ -3,7 +3,7 @@ import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-pn
 import { printFixture, printOptions } from "../shared/workbook-print-fixture.js";
 import { pngColorCount } from "../shared/fixtures.js";
 
-it("characterizes condition fills, data bars and icons when saved values differ from current values", async () => {
+it("uses one value context for condition fills, data bars and icons when saved values differ from current values", async () => {
   const rules = '<conditionalFormatting sqref="A1"><cfRule type="dataBar" priority="1"><dataBar showValue="0" minLength="0" maxLength="100"><cfvo type="num" val="0"/><cfvo type="num" val="100"/><color rgb="FF3366CC"/></dataBar></cfRule></conditionalFormatting>' +
     '<conditionalFormatting sqref="B1"><cfRule type="iconSet" priority="2"><iconSet iconSet="3Arrows" percent="0"><cfvo type="num" val="0"/><cfvo type="num" val="33"/><cfvo type="num" val="67"/></iconSet></cfRule></conditionalFormatting>' +
     '<conditionalFormatting sqref="C1"><cfRule type="cellIs" dxfId="0" priority="3" operator="greaterThan"><formula>50</formula></cfRule></conditionalFormatting>';
@@ -21,6 +21,5 @@ it("characterizes condition fills, data bars and icons when saved values differ 
   expect(high.icon).toBeGreaterThan(low.icon);
   expect(high.fill).toBeGreaterThan(low.fill);
   expect(cached).toEqual(low);
-  // Baseline discrepancy. The second visual pass reads the saved numbers.
-  expect(current).toEqual({ ...low, fill: high.fill });
+  expect(current).toEqual(high);
 }, 60000);

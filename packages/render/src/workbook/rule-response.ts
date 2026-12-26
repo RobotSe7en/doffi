@@ -1,6 +1,6 @@
 import { DocumentError, WorkbookValueSchema } from "@doffi/core";
 import type { WorkbookRuleIssue, WorkbookRuleReadRequest, WorkbookRuleReadResponse } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import { isRecord, keys } from "./read-transport.js";
 import { checkWindowIdentity } from "./window-source.js";
 
@@ -12,14 +12,14 @@ function invalid(): never { throw new DocumentError("InvalidDocument", "The work
 /** Budget and capture a host response before it can affect a candidate view.
  * Required coordinates, rule order and stopping are checked against the same
  * immutable source, including responses received through a Worker port. */
-export function checkedWorkbookRules(value: unknown, request: WorkbookRuleReadRequest, snapshot: LegacyWorkbookSnapshot): WorkbookRuleReadResponse {
+export function checkedWorkbookRules(value: unknown, request: WorkbookRuleReadRequest, snapshot: WorkbookDisplayMetadata): WorkbookRuleReadResponse {
   if (!isRecord(value) || !keys(value, ["documentId", "revision", "sheetId", "cells", "steps", "readCells", "evaluatedCells"])
     || typeof value.documentId !== "string" || !Number.isSafeInteger(value.revision) || value.sheetId !== request.sheetId || !Array.isArray(value.cells)) invalid();
-  checkWindowIdentity(value as unknown as { documentId: string; revision: number }, snapshot.manifest);
+  checkWindowIdentity(value as unknown as { documentId: string; revision: number }, snapshot);
   for (const [name, maximum] of [["steps", request.maxSteps], ["readCells", request.maxValues], ["evaluatedCells", request.maxValues]] as const)
     if (!Number.isSafeInteger(value[name]) || (value[name] as number) < 0 || (value[name] as number) > maximum) invalid();
   if (value.cells.length > request.maxCells) throw new DocumentError("ResourceLimitExceeded", "Workbook rule results exceed their coordinate budget.");
-  const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === request.sheetId)!;
+  const sheet = snapshot.workbook.sheets.find(sheet => sheet.sheetId === request.sheetId)!;
   const conditional = [...sheet.conditionalRules ?? []].sort((a, b) => a.priority - b.priority), validations = sheet.dataValidations ?? [];
   let inspected = 0;
   const contains = (rule: { readonly ranges: readonly { readonly from: { readonly row: number; readonly column: number }; readonly to: { readonly row: number; readonly column: number } }[] }, row: number, column: number): boolean =>

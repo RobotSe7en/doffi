@@ -9,7 +9,9 @@ export { captureWorkbookModel, printReadView } from "./workbook/source.js";
 export { iterateWorkbookRows } from "./workbook/rows.js";
 export { readWorkbookChangeImpact } from "./workbook/source-changes.js";
 export { createWorkbookCalculator } from "./workbook/calculation.js";
-export { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./workbook/calculated-evaluator.js";
+export { createWorkbookReadSession } from "./workbook/columnar/workbook-session.js";
+export { createWorkbookPrintVisualReader } from "./workbook/columnar/visual-rules.js";
+export { createWorkbookResolvedValues, type WorkbookResolvedValues, createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./workbook/calculated-evaluator.js";
 export { collectWorkbookFilteredRows, readWorkbookRowVisibility } from "./workbook/row-visibility.js";
 export { readWorkbookRules } from "./workbook/rule-reader.js";
 export type {

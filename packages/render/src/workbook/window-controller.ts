@@ -1,6 +1,6 @@
 import { DEFAULT_WORKBOOK_RULE_LIMITS, DocumentError } from "@doffi/core";
 import type { WorkbookNumberFormatter, WorkbookRuleReadLimits, WorkbookRuleReadResponse } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import type { WorkbookAssetSource } from "./assets.js";
 import { projectWorkbookAnnotations } from "./annotation-projection.js";
@@ -8,7 +8,7 @@ import type { WorkbookAnnotationProjectionLimits, WorkbookAnnotationWindow } fro
 import type { WorkbookChartSource } from "./chart-source.js";
 import { measureWorkbookColumnFont } from "./column-font.js";
 import type { WorkbookColumnFont } from "./column-font.js";
-import { WorkbookContentSources, type WorkbookDrawingMetadata } from "./content-source.js";
+import { WorkbookContentSources } from "./content-source.js";
 import { worksheetDimensions } from "./dimensions.js";
 import { layoutWorkbookDrawings } from "./drawing-layout.js";
 import type { WorkbookDrawingLayout, WorkbookDrawingLayoutLimits } from "./drawing-layout.js";
@@ -20,7 +20,6 @@ import { WorkbookWindowLoader } from "./window-loader.js";
 import type { WorkbookViewportReadLimits, WorkbookWindowFrame } from "./window-loader.js";
 import { checkWindowIdentity } from "./window-source.js";
 import type { WorkbookWindowSource } from "./window-source.js";
-import { checkedWorkbookRules } from "./rule-response.js";
 import { workbookRuleDiagnostics } from "./rule-source.js";
 import type { WorkbookRuleSource, WorkbookRuleDiagnostic } from "./rule-source.js";
 import { maximumWorkbookSkew } from "./skew-sources.js";
@@ -78,9 +77,8 @@ export interface WorkbookWindowOwnership { readonly measurements?: ReadonlyMap<s
  * controller owns only its window candidates and auxiliary source index.
  * A slow, failed or cancelled request never replaces the published window. */
 export class WorkbookWindowController {
-  private readonly snapshot: LegacyWorkbookSnapshot;
-  private readonly drawingMetadata: WorkbookDrawingMetadata;
-  private readonly content: WorkbookContentSources;
+  private readonly snapshot: WorkbookDisplayMetadata;
+  readonly content: WorkbookContentSources;
   private readonly options: WorkbookWindowControllerOptions;
   private readonly maxNodes: number;
   private readonly ruleLimits: WorkbookRuleReadLimits;
@@ -114,25 +112,19 @@ export class WorkbookWindowController {
       || !surface.source.isConnected || !surface.view.isConnected || surface.source.ownerDocument !== surface.document || surface.view.ownerDocument !== surface.document
       || surface.view.childNodes.length) throw new DocumentError("InvalidOperation", "A workbook controller requires its own empty connected surface and supported node budget.");
     this.snapshot = providers.cells.snapshot;
-    this.classStyles = this.snapshot.styles.every(style => /^(?:\s*\.[a-zA-Z_][-\w]*\s*\{[^{}]*\}\s*)*$/.test(style.css));
+    this.classStyles = /^(?:\s*\.[a-zA-Z_][-\w]*\s*\{[^{}]*\}\s*)*$/.test(this.snapshot.themeCss);
     this.textCache = ownership.textCache ?? new WorkbookCellTextCache(input.read?.maxCells ?? 5000, Math.min(this.maxNodes, input.cells?.maxNodes ?? this.maxNodes), input.cells?.maxTextCodeUnits ?? 8 * 1024 * 1024, surface.fontProbes);
     this.skewCoefficient = maximumWorkbookSkew(surface.document);
-    checkWindowIdentity(providers.assets.snapshot, this.snapshot.manifest); checkWindowIdentity(providers.charts, this.snapshot.manifest);
-    if (providers.rules) checkWindowIdentity(providers.rules.snapshot.manifest, this.snapshot.manifest);
+    checkWindowIdentity(providers.assets.snapshot, this.snapshot); checkWindowIdentity(providers.charts, this.snapshot);
+    if (providers.rules) checkWindowIdentity(providers.rules.snapshot, this.snapshot);
     this.options = Object.freeze({ ...input, read: Object.freeze({ ...input.read }), cells: Object.freeze({ ...input.cells }), annotations: Object.freeze({ ...input.annotations }), autoRows: Object.freeze({ ...input.autoRows }),
       drawings: Object.freeze({ ...input.drawings, ...(input.drawings?.assets ? { assets: Object.freeze({ ...input.drawings.assets }) } : {}) }) });
     // Validate read limits before retaining auxiliary content or starting work.
     const probe = new WorkbookWindowLoader(providers.cells, this.options.read, true); probe.dispose();
-    const { manifest, metadata, annotations, content } = this.snapshot;
-    if (content && content.path !== manifest.content) throw new DocumentError("InvalidDocument", "Workbook auxiliary HTML does not match its validated source structure.");
-    this.drawingMetadata = {
-      documentId: manifest.documentId, revision: manifest.revision, assets: manifest.assets,
-      workbook: metadata.workbook, annotations, ...(content ? { contentHtml: content.html } : {}),
-    };
-    this.content = new WorkbookContentSources(surface.document, this.drawingMetadata, content?.path);
+    this.content = new WorkbookContentSources(surface.document, this.snapshot);
     this.readAhead = new WorkbookReadAhead(surface.document.defaultView!);
-    for (const chunk of this.snapshot.manifest.chunks) {
-      let rows = this.chunkRows.get(chunk.sheetId); if (!rows) { rows = new Set(); this.chunkRows.set(chunk.sheetId, rows); } rows.add(chunk.row);
+    if (input.readAheadRows !== 0) for (const { sheetId } of this.snapshot.workbook.sheets) {
+      this.chunkRows.set(sheetId, new Set(providers.cells.view.regions(sheetId).map(region => region.tileRow * 256)));
     }
     for (const name of ["pointerdown", "keydown", "wheel"]) surface.document.addEventListener(name, this.interruptReadAhead, { capture: true, passive: true });
     // Formula bars and other host-owned inputs live outside the iframe. Their
@@ -168,7 +160,7 @@ export class WorkbookWindowController {
     const existing = this.sheets.get(sheetId);
     if (existing) return existing;
     const seed = this.measurements.get(sheetId); this.measurements.delete(sheetId);
-    const normal = measureWorkbookColumnFont(this.surface.source, this.snapshot.metadata.workbook, sheetId, this.surface.fontProbes);
+    const normal = measureWorkbookColumnFont(this.surface.source, this.snapshot.workbook, sheetId, this.surface.fontProbes);
     const state = this.surface.fontState?.();
     const reuse = seed && state?.ready && state.epoch === seed.previous.fontEpoch && state.identity === seed.previous.fontSet
       && normal.maximumDigitWidthPx === seed.previous.normal.maximumDigitWidthPx && normal.spaceWidthPx === seed.previous.normal.spaceWidthPx
@@ -201,7 +193,7 @@ export class WorkbookWindowController {
     if (![viewport.widthPt, viewport.heightPt, viewport.scrollLeftPt, viewport.scrollTopPt].every(Number.isFinite)
       || Math.min(viewport.widthPt, viewport.heightPt) <= 0 || Math.max(viewport.widthPt, viewport.heightPt) > 1_000_000)
       throw new DocumentError("InvalidOperation", "A workbook window requires finite positive viewport extents.");
-    const sheet = this.snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId);
+    const sheet = this.snapshot.workbook.sheets.find(sheet => sheet.sheetId === sheetId);
     if (!sheet) throw new DocumentError("InvalidOperation", "The requested worksheet is not part of this workbook.");
     this.readAhead.stop(); this.pending?.cancel();
     const abort = new AbortController(), loader = new WorkbookWindowLoader(this.providers.cells, this.options.read, true, this.skewCoefficient);
@@ -225,7 +217,7 @@ export class WorkbookWindowController {
           coordinates: Object.freeze(frame.sourceCoordinates.map(point => Object.freeze({ row: point.row, column: point.column }))), ...(this.providers.rules.currentValues ? { includeCurrent: true } : {}) });
         const response = await Promise.race([this.providers.rules.read(request, abort.signal), cancelled]);
         if (response === false || !current()) return false;
-        rules = checkedWorkbookRules(response, request, this.snapshot);
+        rules = response;
       }
       const annotations = print ? { visible: [], recovery: [] } : projectWorkbookAnnotations(this.snapshot, frame, dimensions, this.options.annotations);
       const prepared = this.takePreparedGrid(frame);
@@ -237,7 +229,7 @@ export class WorkbookWindowController {
       const walker = this.surface.document.createTreeWalker(cells.element, 0xffff_ffff); let nodes = 1;
       while (walker.nextNode()) if (++nodes >= this.maxNodes) throw new DocumentError("ResourceLimitExceeded", "The combined workbook window exceeds its node budget.");
       if (nodes >= this.maxNodes) throw new DocumentError("ResourceLimitExceeded", "The combined workbook window has no remaining object-layer budget.");
-      drawings = await layoutWorkbookDrawings(this.surface, this.drawingMetadata, frame, dimensions, this.content, this.providers.assets, this.providers.charts,
+      drawings = await layoutWorkbookDrawings(this.surface, this.snapshot, frame, dimensions, this.content, this.providers.assets, this.providers.charts,
         this.formatter, abort.signal, { ...this.options.drawings, maxNodes: Math.min(this.maxNodes - nodes, this.options.drawings?.maxNodes ?? this.maxNodes) }, !!print);
       if (!current()) return false;
       nodes += drawings.nodes; cells.element.append(drawings.element);
@@ -277,7 +269,7 @@ export class WorkbookWindowController {
 
   private warm(state: WorkbookRenderedWindow, previous: WorkbookRenderedWindow | undefined): void {
     try {
-      const sheetId = state.frame.sheetId, sheet = this.snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+      const sheetId = state.frame.sheetId, sheet = this.snapshot.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
       if (!this.providers.cells.allowReadAhead || !this.classStyles || !(this.options.readAheadRows ?? 8)
         || sheet.tables?.length || sheet.conditionalRules?.length || sheet.dataValidations?.length) return;
       const dimensions = state.dimensions, metrics = this.sheets.get(sheetId)!, layout = state.frame.layout;
@@ -338,7 +330,7 @@ export class WorkbookWindowController {
         const coordinate = frame.sourceCoordinates[index]!;
         if (point.row !== coordinate.row || point.column !== coordinate.column) return false;
         const old = before.getCell(point.row, point.column), cell = frame.getCell(point.row, point.column);
-        return old === cell || !!old && !!cell && old.html === cell.html && old.text === cell.text && old.cssClass === cell.cssClass && old.formatId === cell.formatId
+        return old === cell || !!old && !!cell && old.runs === cell.runs && old.text === cell.text && old.cssClass === cell.cssClass && old.formatId === cell.formatId
           && old.value.type === cell.value.type && (old.value.type === "blank" || "value" in cell.value && Object.is(old.value.value, cell.value.value))
           && old.formula?.expression === cell.formula?.expression && old.formula?.cacheState === cell.formula?.cacheState;
       });
@@ -352,7 +344,7 @@ export class WorkbookWindowController {
     this.clearPreparedGrid();
     const layout = state.frame.layout, old = previous?.frame.layout;
     if (!old || previous.frame.sheetId !== state.frame.sheetId || old.widthPt !== layout.widthPt || old.heightPt !== layout.heightPt
-      || old.scrollLeftPt !== layout.scrollLeftPt || this.snapshot.annotations.length || this.snapshot.metadata.workbook.objects?.length) return false;
+      || old.scrollLeftPt !== layout.scrollLeftPt || this.snapshot.annotations.length || this.snapshot.workbook.objects?.length) return false;
     const delta = layout.scrollTopPt - old.scrollTopPt;
     if (!delta || !Number.isFinite(delta)) return false;
     const dimensions = state.dimensions, target = Math.max(0, layout.scrollTopPt + delta);

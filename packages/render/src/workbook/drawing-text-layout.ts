@@ -189,18 +189,27 @@ function layoutTextBodies<T>(scope: HTMLElement, inputs: readonly T[], limits: W
     scope.append(root);
     for (const item of prepared) decorateDrawingLists(item.text, amount => { account(amount); item.nodes += amount; });
     const fonts = [...resolvePreviewFontsInScope(document, root, "[data-office-text-style],[data-office-script],.sdk-ppt-marker", probes)];
-    const normalLines = new Map<string, number>(), lineContext = sharedMeasureContext(document);
+    interface FontMetrics { height?: number; variants?: Map<string, FontMetrics> }
+    const normalLines: FontMetrics = {}, lineContext = sharedMeasureContext(document);
     let usedFallbackLineMetrics = false;
     const lineHeight = (computed: CSSStyleDeclaration): number => {
       const line = parseFloat(computed.lineHeight); if (Number.isFinite(line)) return line;
       if (parseFloat(computed.fontSize) === 0) return 0;
-      const properties = ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant", "letter-spacing"], key = JSON.stringify(properties.map(name => computed.getPropertyValue(name)));
-      const cached = normalLines.get(key); if (cached !== undefined) return cached;
+      const properties = ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant", "letter-spacing"];
+      let metrics = normalLines;
+      for (const property of properties) {
+        const part = computed.getPropertyValue(property);
+        const variants: Map<string, FontMetrics> = metrics.variants ??= new Map();
+        let next = variants.get(part);
+        if (!next) variants.set(part, next = {});
+        metrics = next;
+      }
+      if (metrics.height !== undefined) return metrics.height;
       // Measure scalable font bounds at a fixed large size: browser pixel
       // rounding at the actual 14–18pt size otherwise adds a full pixel to
       // every line in some engines. No large canvas bitmap is allocated.
       const height = measuredFontLineHeight(lineContext, computed);
-      if (height !== undefined) { normalLines.set(key, height); return height; }
+      if (height !== undefined) { metrics.height = height; return height; }
       // Legacy engines do not expose font bounds. Keep a measured DOM fallback
       // and report its use; do not silently claim native normal-leading parity.
       usedFallbackLineMetrics = true;
@@ -211,7 +220,7 @@ function layoutTextBodies<T>(scope: HTMLElement, inputs: readonly T[], limits: W
       try {
         const height = probe.getBoundingClientRect().height;
         if (!Number.isFinite(height) || height < 0 || height === 0 && parseFloat(computed.fontSize) > 0) throw new DocumentError("UnsupportedFeature", "This browser cannot measure the resolved drawing font's normal leading.");
-        normalLines.set(key, height); return height;
+        metrics.height = height; return height;
       } finally { probe.remove(); nodes -= 2; }
     };
     const objects = prepared.map(item => {

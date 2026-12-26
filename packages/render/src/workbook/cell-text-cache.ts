@@ -1,6 +1,7 @@
+import { WorkbookPrintFonts } from "./print-fonts.js";
 import { DocumentError } from "@doffi/core";
 import type { WorkbookNumberFormatter } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { FontResolution } from "../contracts.js";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { markViewNode, viewNodeRole } from "../view-nodes.js";
@@ -9,7 +10,11 @@ import type { WorkbookCellTextInput, WorkbookCellTextLayouts } from "./cell-text
 import type { WorkbookTextLayout } from "./text-layout.js";
 
 type Cell = WorkbookCellTextLayouts["cells"][number];
-interface Entry { readonly cell: Cell; readonly fonts: readonly FontResolution[]; readonly fallback: boolean; readonly nodes: number; readonly units: number }
+interface TextKey {
+  readonly sheetId: string; readonly position: number;
+  readonly widthPt: number; readonly heightPt: number; readonly bordered: boolean;
+}
+interface Entry { readonly key: TextKey; readonly cell: Cell; readonly fonts: readonly FontResolution[]; readonly fallback: boolean; readonly nodes: number; readonly units: number }
 function cloneText(text: WorkbookTextLayout): WorkbookTextLayout {
   const document = text.element.ownerDocument, element = text.element.cloneNode(true) as HTMLElement;
   const originals = document.createTreeWalker(text.element, 0xffff_ffff), copies = document.createTreeWalker(element, 0xffff_ffff), nodes = new Map<Node, Node>();
@@ -29,8 +34,7 @@ function cloneText(text: WorkbookTextLayout): WorkbookTextLayout {
 /** Each immutable controller owns a bounded detached-text LRU. Store clones so
  * a cached node never retains an old pane through its DOM parent pointers. */
 export class WorkbookCellTextCache {
-  private readonly entries = new Map<string, Entry>();
-  private readonly fontIds = new WeakMap<FontResolution, string>();
+  private readonly entries = new Map<number, Entry>();
   readonly probes: FontProbeCache;
   private readonly ownsProbes: boolean;
   private fontEpoch: number | undefined;
@@ -57,41 +61,42 @@ export class WorkbookCellTextCache {
     if (state.epoch !== this.fontEpoch) { this.entries.clear(); this.nodes = 0; this.units = 0; this.fontEpoch = state.epoch; }
     return state.ready;
   }
-  fontId(font: FontResolution): string { let key = this.fontIds.get(font); if (!key) { key = JSON.stringify(font); this.fontIds.set(font, key); } return key; }
-  get(key: string): Entry | undefined {
-    const entry = this.entries.get(key); if (!entry?.cell.text) return undefined;
-    this.entries.delete(key); this.entries.set(key, entry);
+  get(key: TextKey): Entry | undefined {
+    const entry = this.entries.get(key.position);
+    if (!entry?.cell.text || entry.key.sheetId !== key.sheetId || entry.key.widthPt !== key.widthPt
+      || entry.key.heightPt !== key.heightPt || entry.key.bordered !== key.bordered) return undefined;
+    this.entries.delete(key.position); this.entries.set(key.position, entry);
     return { ...entry, cell: Object.freeze({ ...entry.cell, text: cloneText(entry.cell.text) }) };
   }
-  put(key: string, cell: Cell, fonts: readonly FontResolution[], fallback: boolean): void {
+  put(key: TextKey, cell: Cell, fonts: readonly FontResolution[], fallback: boolean): void {
     if (!cell.text) return;
-    const nodes = cell.text.nodes, units = key.length + cell.text.element.outerHTML.length + fonts.reduce((sum, font) => sum + this.fontId(font).length, 0);
+    const nodes = cell.text.nodes, units = key.sheetId.length + cell.text.codeUnits + fonts.reduce((sum, font) => sum + font.requestedFamily.length + font.selectedFamily.length + font.missingCharacters.reduce((total, value) => total + value.length, 0), 0);
     if (nodes > this.maxNodes || units > this.maxUnits) return;
-    const previous = this.entries.get(key); if (previous) { this.nodes -= previous.nodes; this.units -= previous.units; this.entries.delete(key); }
+    const previous = this.entries.get(key.position); if (previous) { this.nodes -= previous.nodes; this.units -= previous.units; this.entries.delete(key.position); }
     while (this.entries.size && (this.entries.size >= this.maxEntries || this.nodes + nodes > this.maxNodes || this.units + units > this.maxUnits)) {
       const first = this.entries.keys().next().value!, old = this.entries.get(first)!; this.entries.delete(first); this.nodes -= old.nodes; this.units -= old.units;
     }
-    this.entries.set(key, { cell: Object.freeze({ ...cell, text: cloneText(cell.text) }), fonts, fallback, nodes, units }); this.nodes += nodes; this.units += units;
+    this.entries.set(key.position, { key, cell: Object.freeze({ ...cell, text: cloneText(cell.text) }), fonts, fallback, nodes, units }); this.nodes += nodes; this.units += units;
   }
   clear(): void { this.entries.clear(); this.nodes = 0; this.units = 0; this.fontEpoch = undefined; if (this.ownsProbes) this.probes.clear(); }
 }
 
-export function layoutCachedWorkbookCellTexts(scope: HTMLElement, snapshot: LegacyWorkbookSnapshot, inputs: readonly WorkbookCellTextInput[], keys: readonly string[],
+export function layoutCachedWorkbookCellTexts(scope: HTMLElement, snapshot: WorkbookDisplayMetadata, inputs: readonly WorkbookCellTextInput[], keys: readonly TextKey[],
   formatter: WorkbookNumberFormatter, options: { readonly normalSpaceWidthPx: number }, maxNodes: number, maxUnits: number, cache: WorkbookCellTextCache): WorkbookCellTextLayouts {
   const entries = cache.settled(scope.ownerDocument.fonts) ? keys.map(key => cache.get(key)) : inputs.map(() => undefined);
   let nodes = 0, units = 0, fallback = false;
-  const fonts = new Map<string, FontResolution>(), missing: WorkbookCellTextInput[] = [], indices = new Map<number, number>();
+  const fonts = new WorkbookPrintFonts(), missing: WorkbookCellTextInput[] = [], indices = new Map<number, number>();
   for (const [index, entry] of entries.entries()) {
     if (!entry?.cell.text) { indices.set(index, missing.length); missing.push(inputs[index]!); continue; }
     nodes += entry.cell.text.nodes; units += entry.cell.text.codeUnits; fallback ||= entry.fallback;
-    for (const font of entry.fonts) fonts.set(cache.fontId(font), font);
+    for (const font of entry.fonts) fonts.add(font);
   }
   if (nodes >= maxNodes || units > maxUnits) throw new DocumentError("ResourceLimitExceeded", "Cached workbook text exceeds the complete window budget.");
   const fresh = missing.length ? layoutWorkbookCellTexts(scope, snapshot, missing, formatter, options, maxNodes - nodes, Math.max(1, maxUnits - units), cache.probes)
     : { cells: [], nodes: 0, units: 0, fonts: [], usedFallbackLineMetrics: false };
   nodes += fresh.nodes; units += fresh.units; fallback ||= fresh.usedFallbackLineMetrics;
   if (nodes >= maxNodes || units > maxUnits) throw new DocumentError("ResourceLimitExceeded", "Workbook text exceeds its cumulative cache and layout budget.");
-  for (const font of fresh.fonts) fonts.set(cache.fontId(font), font);
+  for (const font of fresh.fonts) fonts.add(font);
   const cells = inputs.map((_, index) => {
     const entry = entries[index]; if (entry) return entry.cell;
     const cell = fresh.cells[indices.get(index)!]!; cache.put(keys[index]!, cell, fresh.fonts, fresh.usedFallbackLineMetrics); return cell;

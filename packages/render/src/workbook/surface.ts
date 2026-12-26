@@ -1,5 +1,5 @@
 import { DocumentError } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import { FontProbeCache } from "../font-probe-cache.js";
 import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
 import type { WordWebFont } from "../fonts.js";
@@ -33,14 +33,13 @@ export interface WorkbookSurfaceOptions {
  * prevents even generic !important rules from changing generated layout boxes.
  * The compositor reveals/replaces the candidate only after its whole window
  * succeeds; neither this frame nor its measurement DOM is persisted source. */
-export function createWorkbookSurface(container: HTMLElement, snapshot: LegacyWorkbookSnapshot, options: WorkbookSurfaceOptions): Promise<WorkbookSurface> {
+export function createWorkbookSurface(container: HTMLElement, snapshot: WorkbookDisplayMetadata, options: WorkbookSurfaceOptions): Promise<WorkbookSurface> {
   const { widthPt, heightPt, signal } = options, maxCss = options.maxCssCodeUnits ?? 4 * 1024 * 1024;
   if (!container.isConnected || !container.ownerDocument.defaultView || ![widthPt, heightPt].every(n => Number.isFinite(n) && n > 0 && n <= 1_000_000)
     || !Number.isSafeInteger(maxCss) || maxCss < 1) throw new DocumentError("InvalidOperation", "A workbook surface requires a connected container, finite viewport and positive CSS budget.");
-  let codeUnits = 0;
-  for (const [index, sheet] of snapshot.styles.entries()) { codeUnits += sheet.css.length + (index ? 1 : 0); if (codeUnits > maxCss) throw new DocumentError("ResourceLimitExceeded", "Workbook surface styles exceed their source budget."); }
+  if (snapshot.themeCss.length > maxCss) throw new DocumentError("ResourceLimitExceeded", "Workbook surface styles exceed their source budget.");
   if (signal?.aborted) return Promise.reject(new DocumentError("OperationCancelled", "Workbook surface preparation was cancelled."));
-  let styleText: string | undefined = snapshot.styles.map(style => style.css).join("\n");
+  let styleText: string | undefined = snapshot.themeCss;
   const frame = container.ownerDocument.createElement("iframe");
   // WebKit also disables trusted parent-installed event callbacks without
   // allow-scripts. Source scripts/handlers stay forbidden by the CSP below;
@@ -108,7 +107,7 @@ export function createWorkbookSurface(container: HTMLElement, snapshot: LegacyWo
         host.attachShadow({ mode: "closed" }).append(view); document.body.append(source, host);
         void (async () => {
           if (options.wordWebFonts?.length)
-            await loadWordWebFonts(document, options.wordWebFonts, collectDocumentFontNames({ html: snapshot.content?.html ?? "", styles: snapshot.styles }));
+            await loadWordWebFonts(document, options.wordWebFonts, collectDocumentFontNames({ html: snapshot.contentHtml ?? "", styles: [{ css: snapshot.themeCss }] }));
           await document.fonts.ready;
         })().then(() => {
           if (disposed || !pending) return;

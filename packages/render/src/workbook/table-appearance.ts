@@ -2,7 +2,7 @@ import { DocumentError } from "@doffi/core";
 import { createWorkbookTableFormatResolver } from "@doffi/core/internal";
 import type { WorkbookCellFormat } from "@doffi/core";
 import type { DeepReadonly, WorkbookCoordinate, WorkbookRange, WorkbookSheet, WorkbookStyleApplication, WorkbookTable } from "@doffi/core";
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import { AxisDimensions } from "./dimensions.js";
 import { WorkbookMergeIndex } from "./projection.js";
 import { WorkbookTableRegions, workbookTableRegionBorders } from "./table-regions.js";
@@ -79,28 +79,28 @@ export class WorkbookTableAppearance {
   private readonly styles: WorkbookStyleLayers;
   private readonly visibleRows: AxisDimensions;
   private readonly visibleColumns: AxisDimensions;
-  private readonly definitions: ReadonlyMap<string, DeepReadonly<NonNullable<LegacyWorkbookSnapshot["metadata"]["workbook"]["cellStyles"]>["definitions"][number]>>;
+  private readonly definitions: ReadonlyMap<string, DeepReadonly<NonNullable<WorkbookDisplayMetadata["workbook"]["cellStyles"]>["definitions"][number]>>;
   private readonly namedStyles: ReadonlyMap<string, string>;
   private units = 0;
   private readonly format: (at: WorkbookCoordinate, source: WorkbookCellFormat) => WorkbookCellFormat;
-  constructor(private readonly snapshot: LegacyWorkbookSnapshot, private readonly sheet: DeepReadonly<WorkbookSheet>, document: Document,
+  constructor(private readonly snapshot: WorkbookDisplayMetadata, private readonly sheet: DeepReadonly<WorkbookSheet>, document: Document,
     account: (amount: number) => void, private readonly maxCodeUnits: number = 8 * 1024 * 1024) {
     const tables = sheet.tables ?? [];
     this.tables = new WorkbookMergeIndex(tables.map(table => table.range)); this.byRange = new Map(tables.map(table => [table.range, table]));
     this.styles = new WorkbookStyleLayers(document, account);
-    this.definitions = new Map(snapshot.metadata.workbook.cellStyles?.definitions.map(definition => [definition.styleId, definition]));
-    this.namedStyles = new Map(snapshot.metadata.workbook.cellStyles?.names.map(name => [name.name.toUpperCase(), name.styleId]));
+    this.definitions = new Map(snapshot.workbook.cellStyles?.definitions.map(definition => [definition.styleId, definition]));
+    this.namedStyles = new Map(snapshot.workbook.cellStyles?.names.map(name => [name.name.toUpperCase(), name.styleId]));
     this.visibleRows = new AxisDimensions(1_048_576, sheet.defaultRowsHidden ? 0 : 1, sheet.rowDimensions.map(run => ({ from: run.from, to: run.to,
       sizePt: (run.hidden ?? sheet.defaultRowsHidden) || run.heightPt === 0 ? 0 : 1 })));
     this.visibleColumns = new AxisDimensions(16_384, 1, sheet.columnDimensions.map(run => ({ from: run.from, to: run.to, sizePt: run.hidden || run.width === 0 ? 0 : 1 })));
-    this.format = createWorkbookTableFormatResolver(snapshot.metadata.workbook, sheet);
+    this.format = createWorkbookTableFormatResolver(snapshot.workbook, sheet);
   }
   private layers(table: Table, coordinate: WorkbookCoordinate): readonly Layer[] {
     const result: Layer[] = [], { row, column } = coordinate;
     let regions = this.regions.get(table);
     if (!regions) {
       const reference = table.style, elements = reference?.kind === "builtin" ? workbookBuiltinTableStyle(reference.name).elements
-        : reference?.kind === "custom" ? this.snapshot.metadata.workbook.tableStyles?.find(style => style.styleId === reference.styleId)?.elements ?? [] : [];
+        : reference?.kind === "custom" ? this.snapshot.workbook.tableStyles?.find(style => style.styleId === reference.styleId)?.elements ?? [] : [];
       regions = new WorkbookTableRegions<WorkbookBuiltinTableDifferential | Differential>(table, elements, this.visibleRows); this.regions.set(table, regions);
     }
     for (const region of regions.at(coordinate)) result.push({ range: region.range, style: region.style });

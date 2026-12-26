@@ -2,11 +2,11 @@ import { printReadView } from "@doffi/core/internal";
 import { DocumentError } from "@doffi/core";
 import { captureWorkbookModel, readWorkbookChangeImpact } from "@doffi/core/internal";
 import type { WorkbookCalculationResult, WorkbookChangeImpact } from "@doffi/core";
-import type { LegacyWorkbookModel } from "@doffi/core/internal";
-import { modelWindowSource } from "./window-source.js";
-import { modelAssetSource } from "./assets.js";
+import type { LegacyWorkbookModel, WorkbookDisplayMetadata, WorkbookReadView } from "@doffi/core/internal";
+import { workbookWindowSource } from "./window-source.js";
+import type { WorkbookAssetSource } from "./assets.js";
 import { modelChartSource } from "./chart-source.js";
-import { modelRuleSource } from "./rule-source.js";
+import { workbookRuleSource } from "./rule-source.js";
 import type { WorkbookPreviewInput, WorkbookPreviewSource } from "./preview-contracts.js";
 const sources = new WeakMap<WorkbookPreviewSource, { readonly model: LegacyWorkbookModel; readonly calculation?: WorkbookCalculationResult }>();
 const noRules = Object.freeze({});
@@ -39,7 +39,8 @@ export function createWorkbookPreviewSource(model: LegacyWorkbookModel, calculat
     // ordinary read path remains available without the optional optimization.
     if (calculation !== undefined || before.calculation !== undefined || !(error instanceof DocumentError) || error.code !== "InvalidOperation") throw error;
   }
-  const result = Object.freeze({ kind: "workbook" as const, cells: modelWindowSource(model), assets: modelAssetSource(model), charts: modelChartSource(printReadView(model), calculation), rules: modelRuleSource(model, calculation), ...(impact ? { impact } : {}) });
+  const { view, snapshot, assets } = legacyPrintSource(model);
+  const result = Object.freeze({ kind: "workbook" as const, cells: workbookWindowSource(view, snapshot), assets, charts: modelChartSource(view, calculation), rules: workbookRuleSource(view, snapshot, calculation), ...(impact ? { impact } : {}) });
   sources.set(result, { model, ...(calculation === undefined ? {} : { calculation }) });
   return impact && previous ? linkWorkbookPreviewSource(result, previous, impact) : result;
 }
@@ -47,4 +48,28 @@ export function workbookPreviewSource(input: WorkbookPreviewInput): WorkbookPrev
   if (input.kind !== "workbook") throw new DocumentError("UnsupportedFormat", "Workbook preview requires a workbook model or authorized read provider.");
   return Object.freeze("cells" in input ? { kind: "workbook", cells: input.cells, assets: input.assets, charts: input.charts, ...(input.rules ? { rules: input.rules } : {}), ...(input.impact ? { impact: input.impact } : {}) }
     : createWorkbookPreviewSource(input));
+}
+
+// Wave 4 differential control only. Native providers never receive HTML cells.
+export function legacyPrintSource(model: LegacyWorkbookModel): import("./print-source.js").WorkbookPrintSource {
+  const { manifest, metadata, annotations, styles, content } = model.snapshot();
+  const snapshot: WorkbookDisplayMetadata = { documentId: manifest.documentId, revision: manifest.revision,
+    ...metadata.locale ? { locale: metadata.locale } : {}, workbook: metadata.workbook, assets: manifest.assets,
+    themeCss: styles.map(style => style.css).join("\n"), annotations, ...content ? { contentHtml: content.html } : {} };
+  const assets: WorkbookAssetSource = { snapshot, async readAsset({ documentId, revision, path, maxBytes }) {
+    const bytes = model.getAsset(path, maxBytes);
+    if (!bytes) throw new DocumentError("AssetUnavailable", "Missing legacy print asset.");
+    return { documentId, revision, path, bytes };
+  } };
+  const view: WorkbookReadView = { ...printReadView(model),
+    regions: id => manifest.chunks.filter(chunk => chunk.sheetId === id).map(chunk =>
+      ({ id: chunk.path, tileRow: chunk.row / 256, tileCol: chunk.column / 32 })),
+    readWindow: query => model.readWindow(query).map(cell => {
+      if (!cell.html.includes("<span")) return cell;
+      const td = new DOMParser().parseFromString("<table><tr>" + cell.html + "</tr></table>", "text/html").querySelector("td")!;
+      return { ...cell, runs: [...td.childNodes].map(node => ({ text: node.textContent ?? "",
+        ...(node instanceof HTMLElement ? { cssClass: node.className } : {}) })) };
+    }),
+  };
+  return { view, snapshot, assets };
 }

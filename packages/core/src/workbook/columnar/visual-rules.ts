@@ -1,6 +1,8 @@
 import { areaKey } from "./owned-record.js";
-import { createRuleBudget, type RuleBudget, type WorkbookScaleStatistics } from "../rule-reader.js";
-import type { RangeTask } from "./range-task.js";
+import { readWorkbookRules, createRuleBudget, type RuleBudget, type WorkbookScaleStatistics } from "../rule-reader.js";
+import { rangeSize, rangeStatistics } from "./range-statistics.js";
+import type { KernelAbortSignal } from "../../worker/protocol.js";
+import { RangeTask, scanTiles } from "./range-task.js";
 import { copyFormula } from "../formula-rewrite.js";
 import type { WorkbookRange, WorkbookCoordinate } from "../../contracts/workbook.js";
 
@@ -121,23 +123,26 @@ interface CachedRule { readonly revision: number; readonly evictionVersion: numb
  * small icon references and eligible visible coordinates cross the RPC. */
 export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
   private readonly cache = new Map<string, CachedRule>();
-  constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>,
+  constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine | WorkbookResolvedValues, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>,
     private readonly scalarRules: (sheetId: string, coordinates: readonly WorkbookCoordinate[],
       context: { visualTask: RangeTask | undefined; budget: RuleBudget }) => Promise<WorkbookRuleReadResponse>,
     private readonly values?: WorkbookResolvedValues) {
+    // A print reader binds the session's already admitted definitions to
+    // one completed value table. Its threshold cache belongs to that job.
+    if ("view" in formulas) return;
     const identities = new Set<string>();
     for (const rule of store.shared.visualRules ?? []) { validateWorkbookVisualRule(rule); store.sheet(rule.sheetId); if (identities.has(rule.ruleId)) throw new DocumentError("InvalidDocument", "Duplicate visual rule identity."); identities.add(rule.ruleId); }
   }
-  private inputs(rule: WorkbookNativeVisualRule, coordinates: readonly WorkbookCoordinate[], streamed: boolean, cached: boolean): WorkbookReferenceArea[] {
+  private inputs(formulas: WorkbookFormulaEngine, rule: WorkbookNativeVisualRule, coordinates: readonly WorkbookCoordinate[], streamed: boolean, cached: boolean): WorkbookReferenceArea[] {
     const areas: WorkbookReferenceArea[] = streamed || cached
       ? coordinates.map(point => ({ sheetId: rule.sheetId, from: point, to: point }))
       : rule.ranges.map(range => ({ sheetId: rule.sheetId, ...range }));
     let steps = 0;
-    const add = (expression: string, coordinate: WorkbookCoordinate): void => { const relocated = copyFormula(expression, rule.origin, coordinate); workbookExpressionDependencies(this.values?.view ?? this.formulas, parseFormula(relocated, coordinate), { sheetId: rule.sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new DocumentError("ResourceLimitExceeded", "Visual rule dependencies exceed their budget."); }, area => areas.push(area)); };
+    const add = (expression: string, coordinate: WorkbookCoordinate): void => { const relocated = copyFormula(expression, rule.origin, coordinate); workbookExpressionDependencies(this.values?.view ?? formulas, parseFormula(relocated, coordinate), { sheetId: rule.sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new DocumentError("ResourceLimitExceeded", "Visual rule dependencies exceed their budget."); }, area => areas.push(area)); };
     if (!cached) for (const threshold of rule.thresholds) if (threshold.type === "formula") add(threshold.expression, rule.origin);
     if (rule.activeFormula) for (const coordinate of coordinates) add(rule.activeFormula, coordinate);
-    const formulaCells = this.formulas.formulaLocations(areas);
-    for (const area of this.formulas.requiredAreas(formulaCells, "upstream")) areas.push(area);
+    const formulaCells = formulas.formulaLocations(areas);
+    for (const area of formulas.requiredAreas(formulaCells, "upstream")) areas.push(area);
     const unique = new Map(areas.map(area => [areaKey(area), area])); let cells = 0;
     for (const area of unique.values()) { cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1); if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new DocumentError("ResourceLimitExceeded", "Visual rule sampling exceeds the complete range budget."); }
     return [...unique.values()];
@@ -189,16 +194,26 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     } finally { evaluator.dispose(); }
   }
   async readVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[], task?: RangeTask, samples?: ReadonlyMap<string, WorkbookScaleStatistics>, budget = createRuleBudget()): Promise<WorkbookVisualRuleReadResponse> {
-    this.values?.view.assertCurrent();
+    const formulas = this.formulas, pinned = "view" in formulas;
+    if (pinned) formulas.view.assertCurrent();
+    else this.values?.view.assertCurrent();
     this.store.sheet(sheetId);
     if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new DocumentError("ResourceLimitExceeded", "Visual viewport exceeds its coordinate budget.");
-    const unique = new Set<string>(); for (const point of coordinates) { this.store.tileId(sheetId, point.row, point.column); const key = `${point.row}.${point.column}`; if (unique.has(key)) throw new DocumentError("InvalidOperation", "Duplicate visual viewport coordinate."); unique.add(key); }
+    if (!pinned) {
+      const unique = new Set<number>();
+      for (const point of coordinates) {
+        this.store.tileId(sheetId, point.row, point.column);
+        const key = point.row * 16384 + point.column;
+        if (unique.has(key)) throw new DocumentError("InvalidOperation", "Duplicate visual viewport coordinate.");
+        unique.add(key);
+      }
+    }
     const definitions = (this.store.shared.visualRules ?? []).filter(rule => rule.sheetId === sheetId && coordinates.some(point => inside(rule, point))).slice().sort((a, b) => a.priority - b.priority);
     if (!definitions.length) return { rules: [], cells: [], issues: [] };
     if (definitions.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxRules) throw new DocumentError("ResourceLimitExceeded", "Visual rule count exceeds its budget.");
-    const metadata = (this.values?.view.workbook ?? this.formulas.workbook).sheets.find(sheet => sheet.sheetId === sheetId)!;
+    const metadata = (pinned ? formulas.view.workbook : this.values?.view.workbook ?? formulas.workbook).sheets.find(sheet => sheet.sheetId === sheetId)!;
     const needsScalar = metadata.conditionalRules?.some(rule => rule.stopIfTrue && definitions.some(definition => rule.priority < definition.priority));
-    const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates, { visualTask: task, budget }) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [`${cell.row}.${cell.column}`, cell]));
+    const scalar = needsScalar ? await this.scalarRules(sheetId, coordinates, { visualTask: task, budget }) : undefined, scalarByCell = new Map(scalar?.cells.map(cell => [cell.row * 16384 + cell.column, cell]));
     // Only complete, resident samples cover every subsequent viewport.
     // Streamed or evicted rules retain their thresholds but need fresh point
     // inputs. Admit the union so another rule cannot evict an earlier one.
@@ -208,13 +223,16 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       return cached?.revision === this.store.revision && cached.evictionVersion === this.store.evictionVersion &&
         !rule.activeFormula && !samples?.has(rule.ruleId);
     };
-    if (!definitions.every(resident)) {
+    if (!pinned && !definitions.every(resident)) {
       const revision = this.store.revision, areas: WorkbookReferenceArea[] = [], partial: WorkbookNativeVisualRule[] = [];
       const collect = (rule: WorkbookNativeVisualRule, cached: boolean) => {
         try {
           const points = coordinates.filter(point => inside(rule, point));
-          for (const area of this.inputs(rule, points, !!samples?.has(rule.ruleId), cached)) areas.push(area);
-        } catch (error) { unavailable.set(rule.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable"); }
+          for (const area of this.inputs(formulas, rule, points, !!samples?.has(rule.ruleId), cached)) areas.push(area);
+        } catch (error) {
+          if (error instanceof DocumentError && (error.code === "OperationCancelled" || error.code === "RevisionConflict")) throw error;
+          unavailable.set(rule.ruleId, error instanceof Error ? error.message : "visual-rule-unavailable");
+        }
       };
       for (const rule of definitions) {
         const cached = this.cache.get(rule.ruleId)?.revision === revision;
@@ -233,7 +251,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     // Admitting a cold tile may replay its committed delta. Bind the lease
     // only after admission, before the first asynchronous evaluation.
     task?.guard();
-    const values = this.values ?? this.formulas.currentValues([], budget.hooks);
+    const values = pinned ? formulas : this.values ?? formulas.currentValues([], budget.hooks);
     const rules: WorkbookResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookResolvedVisualRule>();
     for (const definition of definitions) {
       try {
@@ -247,7 +265,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       } catch (error) {
         task?.guard();
         values.view.assertCurrent();
-        if (error instanceof DocumentError && error.code === "ResourceLimitExceeded") throw error;
+        if (error instanceof DocumentError && error.code !== "UnsupportedFeature") throw error;
         issues.push({ ruleId: definition.ruleId, reason: error instanceof Error ? error.message : "visual-rule-unavailable" });
       }
       if (definition.kind === "iconSet" && definition.dialect === "legacy" && definition.thresholds.slice(1).some(threshold => definition.percent ? ["num", "formula"].includes(threshold.type) : ["percent", "percentile"].includes(threshold.type))) issues.push({ ruleId: definition.ruleId, reason: "legacy-percent-type-ambiguity" });
@@ -262,7 +280,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
         const ruleIds: string[] = [], claimed = new Set<string>();
         for (const definition of definitions) {
           if (!inside(definition, point) || claimed.has(definition.kind)) continue;
-          const stop = scalarByCell.get(`${point.row}.${point.column}`)?.conditional.find(result => { const rule = metadata.conditionalRules?.find(rule => rule.ruleId === result.ruleId); return rule?.stopIfTrue && rule.priority < definition.priority && result.state !== "miss"; });
+          const stop = scalarByCell.get(point.row * 16384 + point.column)?.conditional.find(result => { const rule = metadata.conditionalRules?.find(rule => rule.ruleId === result.ruleId); return rule?.stopIfTrue && rule.priority < definition.priority && result.state !== "miss"; });
           if (stop) { if (stop.state === "unavailable") issues.push({ ruleId: definition.ruleId, reason: "higher-priority-condition-unavailable", ...point }); continue; }
           if (definition.activeFormula) {
             const active = budget.charge(evaluator.evaluate(definition.activeFormula, { sheetId, ...definition.origin }, { at: { sheetId, ...point } }));
@@ -281,4 +299,29 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
       return { rules, cells, issues };
     } finally { evaluator.dispose(); }
   }
+}
+
+/** Print has already loaded all indexed cells. Resolve thresholds, stopIfTrue
+ * and eligible points without calling the live session's viewport calculator. */
+export function createWorkbookPrintVisualReader(store: ColumnarWorkbookStore, values: WorkbookResolvedValues, signal: KernelAbortSignal) {
+  const { view } = values;
+  const task = new RangeTask([], signal, view.assertCurrent);
+  const samples = new Map<string, WorkbookScaleStatistics>();
+  const resident = async () => { view.assertCurrent(); };
+  const reader = new WorkbookVisualRuleEngine(store, values, resident, (sheetId, coordinates, { budget }) =>
+    readWorkbookRules(values, { documentId: view.documentId, revision: view.revision, sheetId, coordinates,
+      ...DEFAULT_WORKBOOK_RULE_LIMITS }, { signal, yield: () => task.checkpoint() }, budget));
+  return async function readWorkbookVisualRules(sheetId: string, coordinates: readonly WorkbookCoordinate[]) {
+    await task.checkpoint();
+    // Match the live reader's large-range sampling without hydrating or
+    // recalculating through the Worker. All source tiles are already pinned.
+    for (const rule of store.shared.visualRules ?? []) {
+      if (rule.sheetId !== sheetId || samples.has(rule.ruleId) || rangeSize(rule.ranges) <= 32768 ||
+        !coordinates.some(point => inside(rule, point))) continue;
+      const percentiles = rule.thresholds.flatMap(t => t.type === "percentile" ? [t.value] : []);
+      samples.set(rule.ruleId, await rangeStatistics(sheetId, rule.ranges, percentiles, task,
+        (area, guard) => scanTiles(store, area, guard, id => store.tiles.has(id), resident), values));
+    }
+    return reader.readVisualRules(sheetId, coordinates, task, samples, createRuleBudget(undefined, signal));
+  };
 }

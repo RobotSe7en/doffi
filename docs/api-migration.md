@@ -123,6 +123,8 @@
 
 ### @doffi/render 与 @doffi/render/contracts
 
+托管 Chromium 工作簿打印改用 `BrowserRenderBridge.mountWorkbook(input, options)`。两个入口都导出 `BrowserWorkbookPackage`，结构与 `BrowserWordPackage` 相同。仅传输工作簿显示资源，打印设置和 `format`、`pageIndex`、`scale`、`maxPixels` 一次传入。旧 `mount` 和 `paintWorkbookVisuals` 暂留作差异对照。应用仍调用 Node 的 `renderToPdfPng`。
+
 以下前三个 `Browser*` 类型同时在 `@doffi/render` 和 `@doffi/render/contracts` 导出；此外 `WordRenderReport`、`BrowserRenderBridge` 与输出报告页 ID 也有如下成员改名：
 
 | 公开成员或报告字段 | 旧名称 / 格式 | 迁移目标 |

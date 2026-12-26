@@ -22,9 +22,9 @@ it.each(fixtures)("rejects a truncated host %s media range before opening Chromi
         expect(read).toHaveBeenCalled(); expect(events).toEqual([]);
     } finally { read.mockRestore(); }
 });
-it("rejects inconsistent Presentation media declarations before host reads or Chromium", async () => {
-    const store = await nativeStore("pptx", "pptx/07-images.pptx"), styles = await store.readStyles(), tokens = JSON.parse(JSON.stringify(styles.tokens));
-    const refs = Object.values(tokens.presentation.data.assets) as {byteLength: number}[];
+it.each(fixtures)("rejects inconsistent %s media declarations before host reads or Chromium", async (kind, fixture) => {
+    const store = await nativeStore(kind, fixture), styles = await store.readStyles(), tokens = JSON.parse(JSON.stringify(styles.tokens));
+    const refs = Object.values(tokens[kind === "xlsx" ? "workbook" : "presentation"].data.assets) as {byteLength: number}[];
     refs[0]!.byteLength += 1;
     await store.writeStyles(tokens, styles.themeCss);
     const read = vi.spyOn(store, "readRange"), events: string[] = [];

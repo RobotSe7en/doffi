@@ -17,8 +17,7 @@ it("prints the selected formula values, badge, visible formula counts and chart 
     expect(text).not.toContain(current ? "713" : "423");
     expect(text.includes("FilterHit")).toBe(current);
     expect(text.includes("cached formula values")).toBe(!current);
-    // Baseline assembly currently labels every saved cache valid.
-    expect(pdf.report).toMatchObject({ formulaValues, formulaCells: { valid: current ? 2 : 1, imported: 0, stale: 0, unavailable: 0 } });
+    expect(pdf.report).toMatchObject({ formulaValues, formulaCells: { valid: current ? 2 : 0, imported: current ? 0 : 1, stale: 0, unavailable: 0 } });
     // Both chart axes rescale with B2, and chart categories follow the filter.
     expect(text).toMatch(current ? /column 500 .*line 500/ : /column 800 .*line 800/);
     expect(text.split("FilterHit").length - 1).toBe(current ? 4 : 0);
