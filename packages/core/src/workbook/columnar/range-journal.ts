@@ -48,7 +48,11 @@ function columnTemplate(item: Entry, sheets: WorkbookSharedData["sheets"]) {
     const table = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables?.find(t => t.tableId === tableId);
     const column = table?.columns[from.column - table.range.from.column];
     if (!table || column?.columnId !== columnId || !column.calculatedFormula) return;
-    return { formula: column.calculatedFormula, origin: { row: table.range.from.row + Number(table.header), column: from.column } };
+    return { formula: column.calculatedFormula, last: table.range.to.row - Number(table.totals),
+        origin: { row: table.range.from.row + Number(table.header), column: from.column } };
+}
+function retainedTemplate(template: ReturnType<typeof columnTemplate>, row: number) {
+    return template && row >= template.origin.row && row <= template.last ? template : undefined;
 }
 const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
@@ -209,7 +213,7 @@ export class WorkbookRangeJournal {
         const op = this.winner(id, row, column);
         if (!op || newerPhysical(tile, tileOffset(row, column), op)) return;
         const item = this.entries.get(key(op.opId.actor, op.opId.seq));
-        const template = item && columnTemplate(item, sheets);
+        const template = item && retainedTemplate(columnTemplate(item, sheets), row);
         return template && copyFormula(template.formula, template.origin, { row, column });
     }
     rebindColumns(store: ColumnarWorkbookStore, previous: WorkbookSharedData): void {
@@ -297,8 +301,8 @@ export class WorkbookRangeJournal {
         for (let i = 0; i < order.length; i++) destinations[order[i]! - first] = first + i;
         return destinations;
     }
-    stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
-        const journal = new WorkbookRangeJournal(this.source);
+    fork(source = this.source): WorkbookRangeJournal {
+        const journal = new WorkbookRangeJournal(source);
         for (const id of this.bases) journal.bases.add(id);
         journal.removed = this.removed;
         journal.axes = this.axes;
@@ -307,6 +311,10 @@ export class WorkbookRangeJournal {
         for (const [id, entry] of this.entries) journal.entries.set(id, entry);
         for (const [id, layers] of this.index) journal.index.set(id, layers.slice());
         for (const [id, decisions] of this.toggles) journal.toggles.set(id, decisions.slice());
+        return journal;
+    }
+    stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
+        const journal = this.fork();
         const ids = new Set<string>();
         for (const entry of entries) for (const id of journal.append(entry)) ids.add(id);
         if (sources && entries.length === 1 && entries[0]!.order) {
@@ -553,8 +561,10 @@ export class WorkbookRangeJournal {
                         const base = seeds[0]!.value as number, step = seeds.length > 1 ? (seeds[1]!.value as number) - base : 1;
                         writeTileCell(tile, at, { value: base + ((options.axis === "row" ? row : column) - source.from[options.axis]) * step, styleId: style }, store.strings);
                     } else if (original.formula) {
-                        const formula = copyFormula(template?.formula ?? original.formula,
-                            template?.origin ?? { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
+                        // Released rows keep the winning fill's own seed.
+                        const retained = retainedTemplate(template, row);
+                        const formula = copyFormula(retained?.formula ?? original.formula,
+                            retained?.origin ?? { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
                         writeTileCell(tile, at, { formula, value: null, styleId: style }, store.strings);
                     } else {
                         writeTileCell(tile, at, original, store.strings);

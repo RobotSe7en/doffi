@@ -554,3 +554,23 @@ it("skips calculation when a filter slice contains no formulas in a mixed tile",
     expect(values).not.toHaveBeenCalled();
   } finally { values.mockRestore(); await session.dispose(); }
 });
+
+it("evaluates a chained filter column once across tiles and threshold passes without publishing", async () => {
+  const { session } = await fixture([[0, 0, { value: 1 }], ...Array.from({ length: 600 },
+    (_, i): Entry => [i + 1, 0, formula("=A" + (i + 1) + "+1", -1)])]);
+  const create = scalar.createWorkbookScalarKernel;
+  let count = 0;
+  const spy = vi.spyOn(scalar, "createWorkbookScalarKernel").mockImplementation((...args) => {
+    const kernel = create(...args);
+    return { ...kernel, evaluateExpression(...args) { count++; return kernel.evaluateExpression(...args); } };
+  });
+  try {
+    await session.applyFilter("s", { range: { from: origin, to: { row: 600, column: 0 } },
+      columns: [{ ...filter.columns[0]!, criterion: { kind: "top", count: 1, top: true, percent: false } }] });
+    const hidden = session.store.filteredRows.get("s")!;
+    expect([hidden.get(599), hidden.get(600)]).toEqual([true, false]);
+    expect(count).toBe(600);
+    expect(await session.readCalculatedCells()).toEqual([]);
+    expect((await session.getCell("s", 600, 0)).value).toBe(-1);
+  } finally { spy.mockRestore(); await session.dispose(); }
+});

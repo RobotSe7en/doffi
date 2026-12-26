@@ -12,14 +12,14 @@ import { changeRule, containsValidation, workbookRuleVersion } from "./rules.js"
 import { admitWorkbookData } from "./admission.js";
 import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookCommentEdit } from "./comments.js";
-import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
+import { structureCommand, structureProposal, rebaseSuggestion, workbookAxisTransition } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
 import { BitSet } from "./bitset.js";
 import type { WorkbookScaleStatistics } from "../rule-reader.js";
 import { rangeStatistics, rangeSize } from "./range-statistics.js";
 import { effectiveTiles, findScanner, replacementGroups } from "./find-scope.js";
 import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./range-task.js";
-import type { SortColumn, TileScanner, TileSlice } from "./range-task.js";
+import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
 import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuery } from "./range-plan.js";
 import { WorkbookRangeJournal, SortSources, bindTableFills, isRange, rangeWritesCell } from "./range-journal.js";
@@ -303,7 +303,7 @@ export class WorkbookKernelSession {
         for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
         this.formulas = new WorkbookFormulaEngine(this.engine, this.options.hostLocale);
         this.formulas.restoreResults(shared.calculatedResults ?? []);
-        this.filterState = new WorkbookFilterEngine(this.engine, this.formulas, this.readSlice);
+        this.filterState = new WorkbookFilterEngine(this.engine, this.formulas, areas => this.loadAreas(areas));
         this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         this.history.seed(this.manifest.versionVector);
         this.journal.bind(shared, Object.keys(this.manifest.versionVector).length <= 1);
@@ -1128,7 +1128,7 @@ export class WorkbookKernelSession {
         const formulas = new WorkbookFormulaEngine(engine, this.options.hostLocale);
         formulas.restoreResults(this.formulas.savedResults());
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
-        const filterState = new WorkbookFilterEngine(engine, formulas, this.readSlice);
+        const filterState = new WorkbookFilterEngine(engine, formulas, areas => this.loadAreas(areas));
         const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         // Retained planes now belong to the new catalog. No previous read
         // lease may observe edits made through their new owner.
@@ -1729,54 +1729,80 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    // Catalog and cell clocks compete independently. A newly claimed header
-    // may reuse text without a write. Check the winning cells, including
-    // earlier writes in a catch-up frame, before publishing the catalog.
-    private async checkHeaderChanges(catalog: WorkbookCatalog, changes: ReadonlyMap<number, CatalogChange>,
-        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): Promise<void> {
-        const required = new Map<string, { id: string; offset: number; name: string; winner?: OpEnvelope; cell?: WorkbookCell }>();
-        const load = new Set<string>();
-        for (const previous of [this.engine.shared, ...changes.values()]) {
-            if (previous === catalog) break;
-            for (const sheet of catalog.sheets) {
-                const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
-                if (!tables?.length) continue;
-                const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
-                const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
-                for (const table of tables) {
-                    if (!table.header) continue;
-                    // Axis projections carry their own promoted headers as seeds.
-                    if (sheet.tableVersions?.[table.tableId] === prior?.tableVersions?.[table.tableId] &&
-                        catalog.axisEdits.length !== (previous.axisEdits?.length ?? 0)) continue;
-                    const before = old.get(table.tableId), { row, column } = table.range.from;
-                    for (const [i, next] of table.columns.entries()) {
-                        if (before?.header && before.range.from.row === row && before.range.from.column === column &&
-                            before.columns[i]?.name === next.name) continue;
-                        const id = workbookTileId(sheet.sheetId, row >>> 8, (column + i) >>> 5);
-                        if (prior && !this.engine.tiles.has(id) && this.hasTileSource(id)) load.add(id);
-                        required.set(cellKey(sheet.sheetId, row, column + i), { id, offset: tileOffset(row, column + i), name: next.name });
-                    }
+    // A table may claim existing text without emitting a cell operation.
+    // Compare each structural transition in its own coordinate system.
+    private headerClaims(previous: WorkbookSharedData | WorkbookCatalog, catalog: WorkbookCatalog) {
+        const claims = new Map<string, { sheetId: string; row: number; column: number; name: string; id: string; winner?: OpEnvelope; cell?: WorkbookCell }>();
+        const shifted = workbookAxisTransition(previous.axisEdits ?? [], catalog.axisEdits).length > 0;
+        for (const sheet of catalog.sheets) {
+            const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+            if (!tables?.length) continue;
+            const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
+            const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
+            for (const table of tables) {
+                if (!table.header) continue;
+                const before = old.get(table.tableId), { row, column } = table.range.from;
+                // The axis layer carries moved titles and promoted header seeds.
+                if (shifted && sheet.tableVersions?.[table.tableId] === prior?.tableVersions?.[table.tableId]) continue;
+                for (const [i, next] of table.columns.entries()) {
+                    if (before?.header && before.range.from.row === row && before.range.from.column === column &&
+                        before.columns[i]?.name === next.name) continue;
+                    const id = workbookTileId(sheet.sheetId, row >>> 8, (column + i) >>> 5);
+                    claims.set(cellKey(sheet.sheetId, row, column + i), { sheetId: sheet.sheetId, row, column: column + i, name: next.name, id });
                 }
             }
         }
-        if (!required.size) return;
-        if (load.size) await this.ensureChunksLoaded([...load]);
-        for (const [op, values] of writes) if (op.branchId === "main") for (const { sheetId, row, column, cell } of values) {
-            const target = required.get(cellKey(sheetId, row, column));
-            if (!target) continue;
-            const prior = target.winner ? { clock: target.winner.clock, ...target.winner.opId }
-                : this.engine.tiles.get(target.id)?.clocks.get(target.offset);
-            if (prior && !winsCell(op, prior)) continue;
-            const range = this.journal.winner(target.id, row, column);
-            if (range && winsCell(range, { clock: op.clock, ...op.opId })) continue;
-            target.winner = op;
-            target.cell = cell;
-        }
-        for (const { id, offset, name, cell } of required.values()) {
-            const tile = this.engine.tiles.get(id);
-            const effective = cell ?? (tile && readTileCell(tile, offset, this.engine.strings));
-            if (!effective || effective.formula || effective.error || effective.value !== name)
-                throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
+        return claims;
+    }
+    private async checkHeaderChanges(ops: readonly OpEnvelope[], changes: ReadonlyMap<number, CatalogChange>,
+        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): Promise<void> {
+        const transitions = [...changes].filter(([, next]) => next.part !== "appearance");
+        let previous: WorkbookSharedData | WorkbookCatalog = this.engine.shared;
+        for (const [i, [, next]] of transitions.entries()) {
+            const claims = this.headerClaims(previous, next);
+            previous = next;
+            if (!claims.size) continue;
+            const end = transitions[i + 1]?.[0] ?? ops.length;
+            const ids = new Set(Array.from(claims.values(), claim => claim.id));
+            if (workbookAxisTransition(this.engine.shared.axisEdits ?? [], next.axisEdits).length) {
+                // A later claim may reuse text moved by a prior axis edit.
+                // Project only its header tiles, including earlier frame writes.
+                const batch = ops.slice(0, end).filter(op => writes.has(op) && op.branchId === "main");
+                const read = (id: string, before?: CatalogVersion) => this.readRangeBase(id, before, batch);
+                const journal = this.journal.fork(read);
+                journal.bind({ ...this.engine.shared, ...next }, false);
+                const tiles = new Map<string, ColumnarTile>();
+                for (const id of ids) {
+                    const tile = await read(id);
+                    await journal.project(this.engine, id, tile);
+                    tiles.set(id, tile);
+                }
+                for (const claim of claims.values())
+                    claim.cell = readTileCell(tiles.get(claim.id)!, tileOffset(claim.row, claim.column), this.engine.strings);
+            } else {
+                await this.ensureChunksLoaded([...ids].filter(id => !this.engine.tiles.has(id) && this.hasTileSource(id)));
+                for (let j = 0; j < end; j++) {
+                    const op = ops[j]!;
+                    if (op.branchId !== "main" || !ids.has(op.chunkId)) continue;
+                    for (const { sheetId, row, column, cell } of writes.get(op) ?? []) {
+                        const claim = claims.get(cellKey(sheetId, row, column));
+                        if (!claim) continue;
+                        const prior = claim.winner ? { clock: claim.winner.clock, ...claim.winner.opId }
+                            : this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(row, column));
+                        if (prior && !winsCell(op, prior)) continue;
+                        const range = this.journal.winner(op.chunkId, row, column);
+                        if (range && winsCell(range, { clock: op.clock, ...op.opId })) continue;
+                        claim.winner = op;
+                        claim.cell = cell;
+                    }
+                }
+            }
+            for (const { id, row, column, name, cell } of claims.values()) {
+                const tile = this.engine.tiles.get(id);
+                const effective = cell ?? (tile && readTileCell(tile, tileOffset(row, column), this.engine.strings));
+                if (!effective || effective.formula || effective.error || effective.value !== name)
+                    throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
+            }
         }
     }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
@@ -1911,7 +1937,7 @@ export class WorkbookKernelSession {
         }
         const ids = [...new Set(ops.filter(op => !isRange(op) && this.hasTileSource(op.chunkId) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
-        if (catalog && !send) await this.checkHeaderChanges(catalog, changes, writes);
+        if (catalog && !send) await this.checkHeaderChanges(ops, changes, writes);
         if (minimum !== Infinity) {
             if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
             this.checkStyleRetirements(ops, changes, writes, minimum, send, closed);
@@ -2413,21 +2439,14 @@ export class WorkbookKernelSession {
             });
         });
     }
-    private readonly readSlice = async (sheetId: string, part: TileSlice, task: RangeTask, budget?: RuleBudget) => {
-        const slice = { sheetId, from: { row: part.row, column: part.column }, to: { row: part.endRow - 1, column: part.endColumn - 1 } };
-        const targets = this.formulas.formulaLocations([slice]);
-        if (!targets.length) return;
-        await this.loadAreas([slice, ...this.formulas.requiredAreas(targets, "upstream")]);
-        task.guard();
-        return this.formulas.currentValues(targets, budget?.hooks);
-    };
     private async streamedScale(sheetId: string, id: string, ranges: readonly import("../../contracts/workbook.js").WorkbookRange[],
         percentiles: readonly number[], task: RangeTask, budget: RuleBudget): Promise<WorkbookScaleStatistics> {
         const key = sheetId + "\0" + id, previous = this.ruleStats.get(key);
         if (previous && previous.revision === this.viewRevision) return previous.stats;
         // The task watches these ranges, including writes propagated through
         // formula dependencies. A disjoint foreground edit can finish mid-scan.
-        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan, part => this.readSlice(sheetId, part, task, budget));
+        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan,
+            this.formulas.scanValues(sheetId, task, areas => this.loadAreas(areas), budget.hooks));
         this.ruleStats.set(key, { revision: this.viewRevision, stats });
         return stats;
     }
@@ -2764,8 +2783,9 @@ export class WorkbookKernelSession {
         const edits = this.undoSteps.pop();
         if (!edits)
             return;
-        try { await this.compensateBatch([...edits].reverse(), false); } catch (error) { this.undoSteps.push(edits); throw error; }
-        this.redoSteps.push(edits);
+        const inverse = [...edits].reverse();
+        try { await this.compensateBatch(inverse, false); } catch (error) { this.undoSteps.push(edits); throw error; }
+        this.redoSteps.push(inverse.reverse());
     }
     async redo(): Promise<void> { return this.mutate(() => this.redoNow()); }
     private async redoNow(): Promise<void> {
@@ -2775,7 +2795,7 @@ export class WorkbookKernelSession {
         try { await this.compensateBatch(edits, true); } catch (error) { this.redoSteps.push(edits); throw error; }
         this.undoSteps.push(edits);
     }
-    private async compensateBatch(edits: readonly Edit[], redo: boolean): Promise<void> {
+    private async compensateBatch(edits: Edit[], redo: boolean): Promise<void> {
         const decision = edits[0];
         if (decision?.rangePlan && edits.every(edit => edit.rangePlan)) {
             await this.acceptOperations(edits.map((edit, index) => this.rangeOperation({
@@ -2820,8 +2840,25 @@ export class WorkbookKernelSession {
         }
         const prepared = ordered.map(edit => ({ edit, op: this.compensation(edit, redo ? edit.after : edit.before) })).filter((entry): entry is { edit: Edit; op: OpEnvelope } => entry.op !== undefined);
         if (!prepared.length) return;
+        // Undo can reclaim a former header edited by a peer. Restore its
+        // constant title in this same batch and retain the peer value for redo.
+        const reclaimed: Edit[] = [];
+        if (targetCatalog && catalog?.catalogChange?.part !== "appearance") {
+            const claims = this.headerClaims(this.engine.shared, targetCatalog);
+            for (const { edit, op } of prepared) if (op.payload.kind === "map-set" && op.payload.key === "cell")
+                claims.delete(cellKey(edit.sheetId, edit.row, edit.column));
+            for (const { sheetId, row, column, name } of claims.values()) {
+                const cell = await this.getCell(sheetId, row, column);
+                if (!cell.formula && !cell.error && cell.value === name) continue;
+                const title = { value: name, ...(cell.styleId ? { styleId: cell.styleId } : {}) };
+                const edit = { sheetId, row, column, before: redo ? cell : title, after: redo ? title : cell };
+                prepared.push({ edit, op: this.compensation(edit, title)! });
+                reclaimed.push(edit);
+            }
+        }
         const packed = packWorkbookCellOperations(prepared.map(entry => entry.op)); for (const entry of prepared) entry.op = packed.replacement.get(entry.op) ?? entry.op;
         await this.acceptOperations(packed.operations, true, catalog ? packed.operations[0] : undefined);
+        edits.push(...reclaimed);
         for (const entry of prepared) { const restored = redo ? entry.edit.originalStamp?.opId : entry.edit.beforeStamp; if (entry.edit.catalogChange || entry.edit.axisChange || entry.edit.filterChange || entry.edit.rangePlan) this.restoredIdentities.set(this.stampKey(entry.op.opId), restored); else this.restoredCellIdentities.set(this.stampKey(entry.op.opId) + "\0" + cellKey(entry.edit.sheetId, entry.edit.row, entry.edit.column), restored); entry.edit.stamp = entry.op; }
     }
     private compensation(edit: Edit, cell: WorkbookCell): OpEnvelope | undefined {

@@ -4,8 +4,9 @@ import { workbookScalarValue } from "./read-view.js";
 import { resolveWorkbookCellFormat } from "../cell-format.js";
 import { ownWorkbookRecord } from "./owned-record.js";
 import type { WorkbookResolvedValues } from "../calculated-evaluator.js";
+import type { WorkbookReferenceArea } from "../reference.js";
 import type { ScalarResolved } from "../scalar.js";
-import type { TileScanner, TileSlice, RangeTask } from "./range-task.js";
+import type { TileScanner, RangeTask } from "./range-task.js";
 import { BitSet } from "./bitset.js";
 import { select } from "./range-statistics.js";
 import { encodeWords, decodeWords } from "./range-plan.js";
@@ -106,7 +107,7 @@ export function createWorkbookFilterState(store: ColumnarWorkbookStore, sheetId:
 export class WorkbookFilterEngine {
     private readonly records = new Map<string, WorkbookFilterRecord>();
     constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine,
-        private readonly readSlice: (sheetId: string, slice: TileSlice, task: RangeTask) => Promise<WorkbookResolvedValues | undefined>) {
+        private readonly load: (areas: readonly WorkbookReferenceArea[]) => Promise<void>) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
             const sheet = store.sheet(sheetId);
             if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));
@@ -183,7 +184,7 @@ export class WorkbookFilterEngine {
         };
     }
     private async threshold(sheetId: string, filter: WorkbookAutoFilter, column: number, rule: WorkbookFilterCriterion,
-        scan: TileScanner, task: RangeTask): Promise<((value: number | undefined) => boolean) | undefined> {
+        scan: TileScanner, task: RangeTask, readSlice: ReturnType<WorkbookFormulaEngine["scanValues"]>): Promise<((value: number | undefined) => boolean) | undefined> {
         if (rule.kind !== "top" && !(rule.kind === "dynamic" && (rule.type === "aboveAverage" || rule.type === "belowAverage"))) return undefined;
         const area = { sheetId, from: { row: filter.range.from.row + 1, column }, to: { row: filter.range.to.row, column } };
         if (area.from.row > area.to.row) return () => false;
@@ -192,7 +193,7 @@ export class WorkbookFilterEngine {
         for await (const part of scan(area, task)) {
             const { tile, row, endRow } = part;
             if (!tile) continue;
-            const resolved = tile.formulaAstIds ? await this.readSlice(sheetId, part, task) : undefined;
+            const resolved = tile.formulaAstIds ? await readSlice(part) : undefined;
             for (let i = row; i < endRow; i++) {
                 const at = tileOffset(i, column), type = tile.types[at];
                 const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula ? resolved!.number(sheetId, i, column) : undefined;
@@ -215,7 +216,7 @@ export class WorkbookFilterEngine {
     }
     async prepare(sheetId: string, state: WorkbookFilterState, scan: TileScanner, task: RangeTask, tables?: readonly WorkbookTable[]): Promise<BitSet> {
         const sheet = this.store.sheet(sheetId), source = sheet.metadata as unknown as WorkbookSheet | undefined;
-        const bitmap = new BitSet(sheet.rowCount);
+        const bitmap = new BitSet(sheet.rowCount), readSlice = this.formulas.scanValues(sheetId, task, this.load);
         const filters = [state.autoFilter, ...(tables ?? source?.tables ?? []).map(table => table.autoFilter)].filter((item): item is WorkbookAutoFilter => !!item);
         for (const filter of filters) for (const entry of filter.columns) {
             const { column, criterion } = entry;
@@ -223,11 +224,11 @@ export class WorkbookFilterEngine {
             const area = { sheetId, from: { row: filter.range.from.row + 1, column }, to: { row: Math.min(sheet.rowCount - 1, filter.range.to.row), column } };
             if (area.from.row > area.to.row) continue;
             const fast = state.fast && filters.length === 1;
-            const bound = fast ? undefined : await this.threshold(sheetId, filter, column, criterion, scan, task);
+            const bound = fast ? undefined : await this.threshold(sheetId, filter, column, criterion, scan, task, readSlice);
             const matches = fast ? this.predicate(sheetId, state) : this.predicate(sheetId, { autoFilter: { ...filter, columns: [entry] } }, "single");
             for await (const part of scan(area, task)) {
                 const { tile, row, endRow } = part;
-                const resolved = tile?.formulaAstIds ? await this.readSlice(sheetId, part, task) : undefined;
+                const resolved = tile?.formulaAstIds ? await readSlice(part) : undefined;
                 for (let r = row; r < endRow; r++) {
                     const at = tileOffset(r, column), type = tile?.types[at];
                     let value: FilterInput;

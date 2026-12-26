@@ -1,7 +1,7 @@
 import { createWorkbookResolvedValues } from "../calculated-evaluator.js";
 import { DocumentError } from "../../errors.js";
 import type { RangeFormulaUpdate, ColumnarTile, WorkbookCell } from "./types.js";
-import type { RangeTask } from "./range-task.js";
+import type { RangeTask, TileSlice } from "./range-task.js";
 import { createWorkbookScalarKernel, type ScalarResolved, type ScalarRuntimeHooks } from "../scalar.js";
 import { createFormulaTemplatePool, parseFormula, type FormulaExpression } from "../formula.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
@@ -518,19 +518,34 @@ export class WorkbookFormulaEngine {
             return this.resolvedValues(view.withCandidate(at.sheetId, at.row, at.column, cell), projection);
         } };
     }
-    /** A private value table for admitted rule and filter inputs. Share one
-     * iterative walk per slice, with no writes to tiles or published caches. */
+    /** Reuse only private scalars across a scan. Each slice still needs a
+     * fresh read view after loading its inputs, since prior tiles can evict. */
+    scanValues(sheetId: string, task: RangeTask, load: (areas: WorkbookReferenceArea[]) => Promise<void>, work?: ScalarRuntimeHooks) {
+        const calculated = new Map<string, ScalarResolved>();
+        return async (part: TileSlice) => {
+            const slice = { sheetId, from: { row: part.row, column: part.column }, to: { row: part.endRow - 1, column: part.endColumn - 1 } };
+            const targets = this.formulaLocations([slice]);
+            if (!targets.length) return;
+            const pending = targets.map(key).filter(id => !calculated.has(id));
+            const areas: WorkbookReferenceArea[] = [slice];
+            if (pending.length) this.addUpstream(new Set(pending), areas, calculated);
+            if (areas.length > 1 || !this.store.tiles.has(part.id)) await load(areas);
+            task.guard();
+            this.ensureIndex();
+            return this.resolvedValues(this.capture(), undefined, pending, work, calculated);
+        };
+    }
     currentValues(targets: readonly WorkbookReferenceLocation[] = [], work?: ScalarRuntimeHooks) {
         this.ensureIndex();
-        return this.resolvedValues(this.capture(), undefined, targets, work);
+        return this.resolvedValues(this.capture(), undefined, targets.map(key), work);
     }
-    private resolvedValues(view: WorkbookReadView, projection?: Projection, targets: readonly WorkbookReferenceLocation[] = [], work?: ScalarRuntimeHooks) {
-        const calculated = new Map<string, ScalarResolved>();
+    private resolvedValues(view: WorkbookReadView, projection?: Projection, targets: string[] = [],
+        work?: ScalarRuntimeHooks, calculated = new Map<string, ScalarResolved>()) {
         const resolve = (ids: string[], budget = work) => {
             const order = this.ordered(ids, calculated, projection, !projection);
             for (const _formula of this.evaluate(view, order, calculated, budget)) { /* recorded in calculated */ }
         };
-        if (targets.length) resolve(targets.map(key));
+        if (targets.length) resolve(targets);
         return createWorkbookResolvedValues(view, (at, budget) => {
             const id = key(at);
             if (!calculated.has(id)) resolve([id], budget);

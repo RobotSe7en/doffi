@@ -314,3 +314,65 @@ it("keeps cold calculated rows bound across a rename, history and reopen without
         expect((await next.getCell("s", 303, 1)).value).toBeNull();
     } finally { await next.dispose(); }
 });
+
+it("restores a reclaimed header on undo and returns the peer text on redo", async () => {
+    const { s, open, operations, value, table } = await fixture();
+    const tableId = (await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] }))!;
+    await s.editTable("s", { kind: "convert", tableId });
+    await s.flush();
+    const peer = await open("peer");
+    try {
+        await peer.setCell("s", 0, 0, { value: "Other" });
+        await s.applyRemoteOps(operations.at(-1)!);
+        await s.undo();
+        expect(table()?.columns[0]?.name).toBe("Units");
+        expect(await value(0, 0)).toBe("Units");
+        await s.redo();
+        expect(await value(0, 0)).toBe("Other");
+        await s.undo();
+        await s.flush();
+    } finally { await peer.dispose(); await s.dispose(); }
+    const reader = await open();
+    try { expect(await reader.getCell("s", 0, 0)).toEqual({ value: "Units" }); } finally { await reader.dispose(); }
+});
+
+it("keeps the last compact formula on released rows across resize, replacement, undo and reopen", async () => {
+    const { s, open } = await fixture();
+    const columns = (factor: number) => [{ index: 1, calculatedFormula: "=A2*" + factor }];
+    try {
+        const tableId = (await s.editTable("s", { kind: "create", range: area(0, 0, 4999, 1), columns: columns(1) }))!;
+        await s.editTable("s", { kind: "update", tableId, columns: columns(2) });
+        await s.editTable("s", { kind: "update", tableId, range: area(0, 0, 9, 1) });
+        await s.editTable("s", { kind: "update", tableId, columns: columns(3) });
+        expect((await s.getCell("s", 4999, 1)).formula).toBe("=(A5000*2)");
+        expect((await s.getCell("s", 1, 1)).formula).toBe("=A2*3");
+        expect((await s.getCell("s", 9, 1)).formula).toBe("=(A10*3)");
+        await s.undo();
+        expect((await s.getCell("s", 9, 1)).formula).toBe("=(A10*2)");
+        await s.redo();
+        await s.flush();
+    } finally { await s.dispose(); }
+    const reader = await open();
+    try {
+        expect((await reader.getCell("s", 4999, 1)).formula).toBe("=(A5000*2)");
+        expect((await reader.getCell("s", 9, 1)).formula).toBe("=(A10*3)");
+    } finally { await reader.dispose(); }
+});
+
+it("accepts a header rename followed by an axis shift in one catch-up frame", async () => {
+    const { s, open, operations } = await fixture();
+    await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] });
+    await s.flush();
+    const peer = await open("peer");
+    try {
+        await s.setCells([{ sheetId: "s", ...at(0, 0), cell: { value: "Count" } },
+            { sheetId: "s", ...at(0, 2), cell: { value: "Price" } }]);
+        await s.insertRows("s", 0);
+        await s.editTable("s", { kind: "create", range: area(1, 2, 4, 2) });
+        await peer.applyRemoteOps(operations.slice(-3).flat());
+        expect((await peer.getCell("s", 1, 0)).value).toBe("Count");
+        await peer.flush();
+    } finally { await s.dispose(); await peer.dispose(); }
+    const reader = await open();
+    try { expect((await reader.getCell("s", 1, 0)).value).toBe("Count"); } finally { await reader.dispose(); }
+});
