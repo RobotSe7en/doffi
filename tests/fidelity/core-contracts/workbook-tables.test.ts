@@ -16,8 +16,8 @@ async function fixture() {
             strings: [""], styles: [null], dateSystem: "1900",
         },
     } }, "");
-    const open = async () => {
-        const s = createWorkbookKernelSession({ actorId: "human", store, maxResidentTiles: 4, clientOptions: { inlineFallback: true },
+    const open = async (actorId = "human") => {
+        const s = createWorkbookKernelSession({ actorId, store, maxResidentTiles: 4, clientOptions: { inlineFallback: true },
             onLocalOperations: batch => operations.push(batch.slice()) });
         await s.open();
         return s;
@@ -132,5 +132,95 @@ it("replays promoted headers, inserted columns and calculated seeds above the ax
         await s.flush();
         const other = await open();
         try { expect((await other.getCell("s", 0, 1)).value).toBe("10"); } finally { await other.dispose(); }
+    } finally { await s.dispose(); }
+});
+
+it("rewrites calculated references without refilling constant or blank exceptions", async () => {
+    const { s, value, table } = await fixture();
+    try {
+        const tableId = (await s.editTable("s", { kind: "create", name: "Budget", range: area(0, 0, 3, 2), columns: edits }))!;
+        await s.setCell("s", 2, 2, { value: 99 });
+        await s.setCell("s", 3, 2, { value: null });
+        await s.setCells(["Count", "Rate"].map((value, column) => ({ sheetId: "s", row: 0, column, cell: { value } })));
+        expect([await value(1, 2), await value(2, 2), await value(3, 2)]).toEqual([10, 99, null]);
+        expect((await s.getCell("s", 1, 2)).formula).toBe(table()!.columns[2]!.calculatedFormula);
+        await s.editTable("s", { kind: "update", tableId, columns: [{ index: 2, calculatedFormula: "=[@Count]+[@Rate]" }] });
+        expect([await value(2, 2), await value(3, 2)]).toEqual([12, 13]);
+    } finally { await s.dispose(); }
+});
+
+it("rejects the whole pending suggestion when a rebased cell has become a table header", async () => {
+    const { s, open, value, operations } = await fixture();
+    try {
+        await s.setCell("s", 0, 0, { value: "Units" });
+        await s.setCells([
+            { sheetId: "s", row: 2, column: 0, cell: { value: 88 } },
+            { sheetId: "s", row: 0, column: 0, cell: { value: "Other" } },
+        ], { branchId: "sug:old" });
+        await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0) });
+        const count = operations.length;
+        await expect(s.acceptBranch("sug:old")).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(operations).toHaveLength(count);
+        expect(s.suggestions("sug:old")).toHaveLength(2);
+        expect([await value(0, 0), await value(2, 0)]).toEqual(["Units", 2]);
+        await s.flush();
+    } finally { await s.dispose(); }
+    const reader = await open();
+    try { expect((await reader.getCell("s", 0, 0)).value).toBe("Units"); } finally { await reader.dispose(); }
+});
+
+it("rejects a concurrent winning freeze catalog that would roll back a renamed header without its cell", async () => {
+    const { s, open, table, operations } = await fixture();
+    await s.editTable("s", { kind: "create", name: "Budget", range: area(0, 0, 3, 2), columns: edits });
+    await s.flush();
+    const peer = await open("z-peer"), observer = await open("observer");
+    try {
+        await s.setCell("s", 0, 0, { value: "Count" });
+        const rename = operations.at(-1)!;
+        await peer.setFreeze("s", 1, 0);
+        const freeze = operations.at(-1)!;
+        expect(freeze[0]!.clock).toBe(rename[0]!.clock);
+        await expect(observer.applyRemoteOps([...rename, ...freeze])).rejects.toMatchObject({ code: "RevisionConflict" });
+        await observer.applyRemoteOps(rename);
+        expect((await observer.getCell("s", 0, 0)).value).toBe("Count");
+        await expect(s.applyRemoteOps(freeze)).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(workbookSheetMetadata(s.getStyles().workbook.sheets[0]!).frozen.rows).toBe(0);
+        expect(table()!.columns[0]!.name).toBe("Count");
+        await expect(peer.applyRemoteOps(rename)).rejects.toMatchObject({ code: "InvalidOperation" });
+        expect((await peer.getCell("s", 0, 0)).value).toBe("Units");
+        await s.flush();
+    } finally { await observer.dispose(); await peer.dispose(); await s.dispose(); }
+    const reader = await open();
+    try { expect((await reader.getCell("s", 0, 0)).value).toBe("Count"); } finally { await reader.dispose(); }
+});
+
+it("binds calculated and total formulas to the table at B2 during a header swap", async () => {
+    const { s, table, value } = await fixture();
+    try {
+        await s.setCell("s", 2, 2, { value: 4 });
+        await s.editTable("s", { kind: "create", name: "Budget", range: area(1, 1, 4, 3), totals: true,
+            columns: [...edits.slice(0, 2), { ...edits[2]!, totalFunction: "custom", totalFormula: "=SUM([Units])" }] });
+        await s.setCells(["Price", "Units"].map((value, i) => ({ sheetId: "s", row: 1, column: i + 1, cell: { value } })));
+        const cost = table()!.columns[2]!;
+        expect(cost.calculatedFormula).toMatch(/Price.*Units/);
+        expect(cost.totalFormula).toBe("=SUM([Price])");
+        expect((await s.getCell("s", 2, 3)).formula).toBe(cost.calculatedFormula);
+        expect([await value(2, 3), await value(4, 3)]).toEqual([40, 20]);
+    } finally { await s.dispose(); }
+});
+
+it("keeps bare table references workbook-scoped only where the renamed table is shadowed", async () => {
+    const { s, open } = await fixture();
+    try {
+        const tableId = (await s.editTable("s", { kind: "create", name: "Budget", range: area(0, 0, 3, 2), columns: edits }))!;
+        const other = await s.addSheet("Other");
+        await s.editDefinedName({ kind: "define", definition: { name: "Sales", sheetId: other, expression: "=42", origin: at(0, 0) } });
+        for (const id of ["s", other]) await s.setCell(id, 0, 6, { value: null, formula: "=SUM(Budget)" });
+        await s.editTable("s", { kind: "update", tableId, name: "Sales" });
+        expect(await s.getCell(other, 0, 6)).toMatchObject({ formula: "=SUM([0]!Sales)", value: 96 });
+        expect(await s.getCell("s", 0, 6)).toMatchObject({ formula: "=SUM(Sales)", value: 96 });
+        await s.flush();
+        const reader = await open();
+        try { expect((await reader.getCell(other, 0, 6)).value).toBe(96); } finally { await reader.dispose(); }
     } finally { await s.dispose(); }
 });

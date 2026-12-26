@@ -255,7 +255,11 @@ export function rewriteBoundFormula(source: string, from: FormulaLocation, to: F
         && bindings.tables?.some(table => same(table.name, node.name) && same(table.sheet, change.sheet))) return refError();
       if (node.sheet !== "" && change.kind === "renameTable" && same(node.name, change.from)) {
         if (!bindings.isTableName) invalid("Bare table rename requires resolved name bindings.");
-        if (bindings.isTableName(node.name, node.sheet || from.sheet, node.workbook)) return { ...node, name: change.to };
+        if (bindings.isTableName(node.name, node.sheet || from.sheet, node.workbook)) {
+          if (node.sheet === undefined && node.workbook === undefined && bindings.resolveName?.(change.to, to.sheet, false) !== undefined)
+            return { kind: "name", name: change.to, workbook: 0 };
+          return { ...node, name: change.to };
+        }
       }
       if (node.workbook === 0) return node;
       return { ...node, ...(node.sheet === undefined && same(sheet, to.sheet) ? {} : { sheet: node.sheet === "" && same(sheet, to.sheet) ? "" : sheet }) };

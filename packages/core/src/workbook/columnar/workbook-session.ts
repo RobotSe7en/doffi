@@ -1719,6 +1719,51 @@ export class WorkbookKernelSession {
         }
         verify();
     }
+    // Catalog and cell clocks compete independently. Check each winning
+    // catalog with its writes, including intermediate edits in a catch-up frame.
+    private checkHeaderChanges(ops: readonly OpEnvelope[], changes: ReadonlyMap<number, CatalogChange>,
+        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): void {
+        const required = new Set<string>();
+        const verify = () => {
+            if (required.size) throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
+        };
+        let previous: WorkbookSharedData | WorkbookCatalog = this.engine.shared;
+        for (const [index, op] of ops.entries()) {
+            const catalog = changes.get(index);
+            if (catalog && catalog.part !== "appearance") {
+                verify();
+                for (const sheet of catalog.sheets) {
+                    const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+                    if (!tables?.length) continue;
+                    const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
+                    const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
+                    for (const table of tables) {
+                        const before = old.get(table.tableId);
+                        if (!table.header || !before?.header) continue;
+                        // Axis projections carry their own promoted headers as seeds.
+                        if (sheet.tableVersions?.[table.tableId] === prior?.tableVersions?.[table.tableId] &&
+                            catalog.axisEdits.length !== (previous.axisEdits?.length ?? 0)) continue;
+                        const { row, column } = table.range.from;
+                        for (const [i, next] of table.columns.entries()) {
+                            const priorColumn = before.columns[i];
+                            if (priorColumn?.columnId === next.columnId && priorColumn.name !== next.name)
+                                required.add(cellKey(sheet.sheetId, row, column + i));
+                        }
+                    }
+                }
+                previous = catalog;
+            }
+            // The write preflight already matched the text to this catalog.
+            if (!required.size || op.branchId !== "main") continue;
+            for (const { sheetId, row, column } of writes.get(op) ?? []) {
+                const key = cellKey(sheetId, row, column);
+                if (!required.has(key)) continue;
+                const prior = this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(row, column));
+                if (!prior || winsCell(op, prior)) required.delete(key);
+            }
+        }
+        verify();
+    }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         if (send) validateKernelValue(ops);
@@ -1851,6 +1896,7 @@ export class WorkbookKernelSession {
         }
         const ids = [...new Set(ops.filter(op => !isRange(op) && this.hasTileSource(op.chunkId) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
+        if (catalog && !send) this.checkHeaderChanges(ops, changes, writes);
         if (minimum !== Infinity) {
             if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
             this.checkStyleRetirements(ops, changes, writes, minimum, send, closed);
@@ -2914,6 +2960,8 @@ export class WorkbookKernelSession {
         await this.commitStructure(steps, selected);
     }
     private checkProposalStamp(op: OpEnvelope, value: WorkbookCellOperationValue): void {
+        if (changedHeader(this.engine.sheet(value.sheetId), value))
+            throw new DocumentError("RevisionConflict", "The suggested cell is now a table header.");
         const expected = op.condition?.previous;
         if (expected === undefined) return;
         const winner = WorkbookKernelSession.loadedCellVersion(this, op.chunkId, value.row, value.column);

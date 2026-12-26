@@ -65,11 +65,29 @@ export function tableReferences(before: WorkbookCatalog, changes: readonly Bound
         if (!cell.formula || !changes.length) return entry;
         return { ...entry, cell: { ...cell, formula: rewrite(cell.formula, entry.sheetId, entry) } };
     };
-    const apply = (catalog: WorkbookCatalog) => {
+    const apply = (catalog: WorkbookCatalog, plannedTableId?: string) => {
         if (!changes.length) return catalog;
         const metadata = (value: KernelValue, sheet: string) => workbookShiftMetadata(value, undefined, (expression, origin) => rewrite(expression, sheet, origin));
-        return { ...catalog, sheets: catalog.sheets.map(sheet => sheet.metadata ?
-            { ...sheet, metadata: metadata(sheet.metadata, sheet.sheetId), rulesChanged: true } : sheet),
+        return { ...catalog, sheets: catalog.sheets.map(sheet => {
+            if (!sheet.metadata) return sheet;
+            // Table formulas have their own origins. The edited table is replaced
+            // by the plan below, which already rewrites its retained formulas.
+            const { tables, ...rest } = sheet.metadata as unknown as WorkbookSheet;
+            const next = metadata(rest as unknown as KernelValue, sheet.sheetId) as unknown as WorkbookSheet;
+            if (tables) next.tables = tables.map(table => {
+                if (table.tableId === plannedTableId) return table;
+                const { from, to } = table.range;
+                return { ...table, columns: table.columns.map((column, i) => {
+                    if (!column.calculatedFormula && !column.totalFormula) return column;
+                    const at = (expression: string, row: number) =>
+                        rewrite(expression, sheet.sheetId, { row, column: from.column + i }, false, table.name);
+                    return { ...column,
+                        ...(column.calculatedFormula ? { calculatedFormula: at(column.calculatedFormula, from.row + Number(table.header)) } : {}),
+                        ...(column.totalFormula ? { totalFormula: at(column.totalFormula, to.row) } : {}) };
+                }) };
+            });
+            return { ...sheet, metadata: next as unknown as KernelValue, rulesChanged: true };
+        }),
             visualRules: catalog.visualRules.map(rule => metadata(rule as unknown as KernelValue, rule.sheetId) as unknown as typeof rule),
             definedNames: (catalog.definedNames as unknown as WorkbookDefinedName[]).map(name => ({
                 ...name, expression: rewrite(name.expression, name.sheetId ?? sheets[0]!.sheetId, name.origin, true),
@@ -171,10 +189,11 @@ export async function planTable(catalog: WorkbookCatalog, sheetId: string, edit:
             const col = from.column + i, prior = old?.columns[i], patch = patches.get(i);
             if (column.calculatedFormula) {
                 const origin = { column: col, row: first };
-                if (!patch?.calculatedFormula && old && changes.length)
+                const replaced = prior?.calculatedFormula !== column.calculatedFormula;
+                if (!replaced && old && changes.length)
                     column.calculatedFormula = binding.rewrite(column.calculatedFormula, sheetId, origin, false, old.name);
                 parseFormula(column.calculatedFormula, origin);
-                const start = !old || prior?.calculatedFormula !== column.calculatedFormula || from.row !== old.range.from.row ||
+                const start = !old || replaced || from.row !== old.range.from.row ||
                     from.column !== old.range.from.column || header !== old.header ? first : old.range.to.row - Number(old.totals) + 1;
                 if (start <= last) {
                     const seed = { row: start, column: col };
@@ -204,7 +223,7 @@ export async function planTable(catalog: WorkbookCatalog, sheetId: string, edit:
     }
     const refs = binding ?? tableReferences(catalog, changes), versionId = allocate();
     const change = (input: WorkbookCatalog): WorkbookCatalog => {
-        const next = refs.apply(input);
+        const next = refs.apply(input, tableId);
         return { ...next, sheets: next.sheets.map(item => {
             if (item.sheetId !== sheetId) return item;
             const current = workbookSheetMetadata(item);
