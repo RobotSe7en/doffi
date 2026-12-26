@@ -35,7 +35,7 @@ async function fixture(cells: Entry[], metadata = {}, visualRules?: WorkbookNati
   const shared = { ...data, sheets: [{ ...data.sheets[0]!, tileIds: ids }], strings: engine.strings.snapshot() };
   await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: {
     format: "doffi-workbook-chunks", version: 1, data: shared as unknown as KernelValue,
-  } }, "");
+  } }, ".low{color:red}.high{color:green}.fill{--office-scale-color:#123456}");
   for (const [id, tile] of engine.tiles) await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), 0);
   const session = createWorkbookKernelSession({ actorId: "user", store, maxResidentTiles: 1, clientOptions: { inlineFallback: true } });
   await session.open();
@@ -506,12 +506,14 @@ it("keeps styled blanks in print layout but excludes them from current COUNTA", 
   const { store, session } = await fixture([[0, 0, { value: 2 }], [1, 0, { value: null, styleId: 1 }],
     [0, 1, formula("=COUNTA(A1:A2)", 99)]]);
   await session.dispose();
-  const { openDocument, printReadView, createWorkbookCalculator } = await import("@doffi/core/internal");
-  const { assembleWorkbookForRender } = await import("../../../packages/node/src/chunked/assembly.js");
-  const view = printReadView(openDocument(await assembleWorkbookForRender(store), { kind: "workbook" }));
+  const { createWorkbookReadSession, createWorkbookCalculator } = await import("@doffi/core/internal");
+  const { captureWorkbookPrintSource } = await import("../../../packages/render/src/workbook/print-source.js");
+  const reader = createWorkbookReadSession(store);
+  await reader.open();
+  const { view } = await captureWorkbookPrintSource(reader, store, new AbortController().signal);
   const calculator = createWorkbookCalculator(view);
   try {
     expect([...view.displayCells({ sheetId: "s", ...range })]).toHaveLength(2);
     expect(calculator.calculateSync().cells[0]).toMatchObject({ state: "valid", value: { type: "number", value: 1 } });
-  } finally { calculator.dispose(); }
+  } finally { calculator.dispose(); await reader.dispose(); }
 });

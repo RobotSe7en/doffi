@@ -16,3 +16,11 @@ it("writes explicitly requested native OPC containers through the public bounded
   expect(() => writeDocumentZip(new Map([["../unsafe.xml", new Uint8Array()]]), { container: "opc" })).toThrow();
   expect(() => writeDocumentZip(parts, { container: "unknown" as never })).toThrow();
 });
+
+it("rejects historical workbook ZIP writes without changing native OPC support", async () => {
+  const manifest = { format: "doffi", formatVersion: 1, kind: "workbook", documentId: "v1", revision: 0,
+    chunks: [], styles: [], metadata: "metadata.json", annotations: "annotations.json", assets: [] };
+  const files = new Map([["manifest.json", new TextEncoder().encode(JSON.stringify(manifest))]]);
+  expect(() => writeDocumentZip(files)).toThrowError(expect.objectContaining({ code: "UnsupportedFormat" }));
+  await expect(writeDocumentZipAsync(files)).rejects.toMatchObject({ code: "UnsupportedFormat" });
+});

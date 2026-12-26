@@ -30,7 +30,6 @@ export type {
   BrowserWordPackage,
   BrowserWorkbookPackage,
   BrowserPresentationPackage,
-  BrowserWorkbookVisualPayload,
   BrowserRenderBridge,
 } from "./contracts.js";
 export {

@@ -1,6 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { openDocument, validateManifest } from "@doffi/core/internal";
 import { afterEach, expect, test } from "vitest";
 import { checkBoundaries, checkDeclarations } from "../../../scripts/check-boundaries.mjs";
 
@@ -66,7 +68,7 @@ test.each(["fflate", "saxes", "parse5", "css-tree", "@noble/hashes", "zod"])("al
   expect(checkBoundaries(root)).toEqual([]);
 });
 
-test.each(["@doffi/core/internal", "@doffi/render/internal"])("excludes %s from Playground", specifier => {
+test.each(["@doffi/core/internal", "@doffi/render" + "/internal"])("excludes %s from Playground", specifier => {
   const root = fixture("apps/playground", 'void import("' + specifier + '");');
   expect(checkBoundaries(root)).toContainEqual(expect.stringContaining("Unauthorized internal"));
 });
@@ -92,4 +94,45 @@ test("follows relative declaration paths and indirect exported signatures", () =
   writeFileSync(join(directory, "dist/barrel.d.ts"), 'export * as api from "./internal.js";');
   writeFileSync(join(directory, "dist/index.d.ts"), 'export { api } from "./barrel.js";');
   expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("references"));
+});
+
+test("removes the render subpath from package resolution", () => {
+  // Exercise Node's ESM resolver directly, outside Vitest's Vite transform.
+  execFileSync(process.execPath, ["--input-type=module", "-e", [
+    'import assert from "node:assert/strict";',
+    'await assert.rejects(import("@doffi/render" + "/internal"), { code: "ERR_PACKAGE_PATH_NOT_EXPORTED" });',
+  ].join("\n")]);
+});
+
+test.each([
+  'import { openDocument } from "@doffi/core/internal";',
+  'import { createWorkbookReferenceResolver, openDocument as other } from "@doffi/core/internal";',
+  'import * as api from "@doffi/core/internal";',
+  'void import("@doffi/core/internal");',
+  'type T = import("@doffi/core/internal").WorkbookReadView;',
+])("limits the Node agent bridge to its named resolver import (%s)", source => {
+  const root = fixture("packages/node", "export {};", { "@doffi/core": "workspace:*" });
+  const directory = join(root, "packages/node/src/chunked");
+  mkdirSync(directory);
+  writeFileSync(join(directory, "agent-bridge.ts"), source);
+  expect(checkBoundaries(root)).toContainEqual(expect.stringContaining("Node may only import"));
+});
+
+test.each(["WorkbookReadView", "WorkbookDisplayMetadata", "WorkbookProjection", "WorkbookDisplayCell", "LegacyWorkbookRecord"])("rejects %s through a public alias", name => {
+  const root = fixture("packages/core", ""), directory = join(root, "packages/core");
+  mkdirSync(join(directory, "dist"));
+  writeFileSync(join(directory, "dist/index.d.ts"), "interface " + name + " { id: string } export type Alias = " + name + ";");
+  expect(checkDeclarations([directory])).toContainEqual(expect.stringContaining("Internal signature"));
+});
+
+test("distinguishes unsupported historical workbooks from invalid manifests", () => {
+  const manifest = { format: "doffi", formatVersion: 1, documentId: "retired", revision: 0, kind: "workbook",
+    chunks: [], styles: ["styles.css"], metadata: "metadata.json", annotations: "annotations.json", assets: [] };
+  const open = (value: unknown) => openDocument(new Map([["manifest.json", new TextEncoder().encode(JSON.stringify(value))]]));
+  expect(validateManifest(manifest)).toEqual(manifest);
+  expect(() => open(manifest)).toThrowError(expect.objectContaining({ code: "UnsupportedFormat" }));
+  for (const invalid of [{ ...manifest, chunks: null }, { ...manifest, metadata: manifest.annotations }]) {
+    expect(() => validateManifest(invalid)).toThrowError(expect.objectContaining({ code: "InvalidDocument" }));
+    expect(() => open(invalid)).toThrowError(expect.objectContaining({ code: "InvalidDocument" }));
+  }
 });

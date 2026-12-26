@@ -7,7 +7,6 @@ export { checkDeclarations } from "./check-declarations.mjs";
 
 const internalConsumers = new Map([
   ["@doffi/core/internal", ["packages/office", "packages/render", "packages/editor", "packages/node"]],
-  ["@doffi/render/internal", ["packages/editor", "packages/node"]],
 ]);
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -53,7 +52,10 @@ function moduleReferences(path) {
     ts.forEachChild(node, visit);
   }
   visit(source);
-  return references.map((node) => node && ts.isStringLiteralLike(node) ? node.text : null);
+  return references.map(node => ({
+    specifier: node && ts.isStringLiteralLike(node) ? node.text : null,
+    statement: node?.parent,
+  }));
 }
 
 function contains(directory, path) {
@@ -97,13 +99,22 @@ export function checkBoundaries(root = repositoryRoot) {
         if (ast.statements.some(node => ts.isExportDeclaration(node) && (!node.exportClause || ts.isNamespaceExport(node.exportClause))))
           report(file, "Use explicit named exports at public entries");
       }
-      for (const specifier of moduleReferences(file)) {
+      for (const { specifier, statement } of moduleReferences(file)) {
         if (specifier === null) {
           report(file, "Module references must be string literals so package boundaries can be checked");
           continue;
         }
         const consumers = internalConsumers.get(specifier);
-        if (consumers && !consumers.includes(project.path)) report(file, "Unauthorized internal dependency " + specifier);
+        if (/^@doffi\/[^/]+\/internal(?:\/|$)/.test(specifier) && !consumers?.includes(project.path))
+          report(file, "Unauthorized internal dependency " + specifier);
+        if (consumers && project.path === "packages/node") {
+          const clause = ts.isImportDeclaration(statement) && statement.importClause;
+          const bindings = clause?.namedBindings;
+          if (file !== resolve(project.directory, "src/chunked/agent-bridge.ts") || clause?.name ||
+            !bindings || !ts.isNamedImports(bindings) || bindings.elements.length !== 1 ||
+            (bindings.elements[0].propertyName ?? bindings.elements[0].name).text !== "createWorkbookReferenceResolver")
+            report(file, "Node may only import createWorkbookReferenceResolver in agent-bridge");
+        }
         if (entry && (consumers || (specifier.startsWith(".") &&
           resolve(dirname(file), specifier).replace(/\.[jt]s$/, "") === resolve(project.directory, "src/internal"))))
           report(file, "Public entry references an internal module");

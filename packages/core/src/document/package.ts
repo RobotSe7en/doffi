@@ -5,21 +5,15 @@ import { checkLimit, invalid } from "./validation.js";
 // Standard UTF-8 codecs exist in supported browsers and Node. Keep their platform
 // declarations private so public core types need neither DOM nor Node ambient types.
 const codecs = globalThis as unknown as {
-  TextDecoder: new (label: string, options: { fatal: boolean; ignoreBOM?: boolean }) => { decode(bytes: Uint8Array): string };
+  TextDecoder: new (label: string, options: { fatal: boolean }) => { decode(bytes: Uint8Array): string };
   TextEncoder: new () => { encode(text: string): Uint8Array };
 };
 
 const sharedEncoder = new codecs.TextEncoder();
 const sharedDecoder = new codecs.TextDecoder("utf-8", { fatal: true });
-const sharedIgnoreBomDecoder = new codecs.TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 export function encode(text: string): Uint8Array {
   return sharedEncoder.encode(text);
-}
-
-/** Detach already valid document text using shared non-streaming codecs. */
-export function createUtf8TextCopy(): (text: string) => string {
-  return (text) => sharedIgnoreBomDecoder.decode(sharedEncoder.encode(text));
 }
 
 export function copyPackage(input: DocumentPackage, limits: DocumentReadLimits): Map<string, Uint8Array> {

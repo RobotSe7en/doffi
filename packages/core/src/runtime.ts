@@ -3,16 +3,8 @@ import type {
   AssetDescriptor,
   ContentDocumentManifest,
   ContentDocumentMetadata,
-  WorkbookManifest,
 } from "./contracts/document.js";
-import type {
-  WorkbookDocumentMetadata,
-  WorkbookValue,
-  WorkbookFormulaSource,
-  WorkbookCoordinate,
-} from "./contracts/workbook.js";
 import type { ContextStyle } from "./contracts/document.js";
-import type { WorkbookReferenceLocation, WorkbookReferenceResult } from "./workbook/reference.js";
 
 export type DeepReadonly<Value> = Value extends readonly (infer Item)[]
   ? readonly DeepReadonly<Item>[]
@@ -36,28 +28,6 @@ export interface ContentDocumentSnapshot {
   readonly metadata: DeepReadonly<ContentDocumentMetadata>;
   readonly annotations: readonly DeepReadonly<Annotation>[];
 }
-export interface LegacyWorkbookSnapshot {
-  readonly manifest: DeepReadonly<WorkbookManifest>;
-  readonly styles: readonly DeepReadonly<ContextStyle>[];
-  readonly metadata: DeepReadonly<WorkbookDocumentMetadata>;
-  readonly annotations: readonly DeepReadonly<Annotation>[];
-  readonly content?: { readonly path: string; readonly html: string };
-}
-export type DocumentSnapshot = ContentDocumentSnapshot | LegacyWorkbookSnapshot;
-export interface LegacyWorkbookCell extends WorkbookCoordinate {
-  readonly sheetId: string;
-  readonly value: DeepReadonly<WorkbookValue>;
-  readonly formula?: DeepReadonly<WorkbookFormulaSource>;
-  readonly html: string;
-  readonly text: string;
-  readonly cssClass?: string;
-  readonly formatId?: string;
-}
-export interface LegacyWorkbookWindow extends WorkbookCoordinate {
-  readonly sheetId: string;
-  readonly rows: number;
-  readonly columns: number;
-}
 export interface WorkbookReadLimits {
   readonly maxCells: number;
   readonly maxFormulas: number;
@@ -77,9 +47,8 @@ export interface DocumentReadLimits {
 
 export interface OpenDocumentOptions {
   readonly limits?: Partial<DocumentReadLimits>;
-  readonly workbookLimits?: Partial<WorkbookReadLimits>;
   /** Optional expected format; a mismatch fails without converting content. */
-  readonly kind?: "document" | "presentation" | "workbook";
+  readonly kind?: "document" | "presentation";
 }
 
 /** A derived node view. Text offsets use UTF-16; br is \n and img is U+FFFC. */
@@ -103,20 +72,6 @@ export interface ContentDocumentModel {
   getAsset?(path: string, maxBytes?: number): Uint8Array | undefined;
   serialize(): DocumentPackage;
 }
-export interface LegacyWorkbookModel {
-  readonly kind: "workbook";
-  snapshot(): LegacyWorkbookSnapshot;
-  getNode(nodeId: string): DocumentNode | undefined;
-  getCell(sheetId: string, row: number, column: number): LegacyWorkbookCell | undefined;
-  readWindow(window: LegacyWorkbookWindow): readonly LegacyWorkbookCell[];
-  /** Copy one manifest-declared asset without serializing cell chunks. The
-   * optional byte budget is checked before allocating the returned copy. */
-  getAsset(path: string, maxBytes?: number): Uint8Array | undefined;
-  /** Resolve source ranges without evaluating formulas or expanding cells. */
-  resolveReference(expression: string, origin: WorkbookReferenceLocation): WorkbookReferenceResult;
-  serialize(): DocumentPackage;
-}
-export type DocumentModel = ContentDocumentModel | LegacyWorkbookModel;
 
 export interface DocumentNodeChange {
   readonly nodeId: string;

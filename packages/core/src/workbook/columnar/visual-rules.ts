@@ -123,13 +123,14 @@ interface CachedRule { readonly revision: number; readonly evictionVersion: numb
  * small icon references and eligible visible coordinates cross the RPC. */
 export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
   private readonly cache = new Map<string, CachedRule>();
+  private readonly printFailures?: Map<string, string>;
   constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine | WorkbookResolvedValues, private readonly loadAreas: (areas: readonly WorkbookReferenceArea[]) => Promise<void>,
     private readonly scalarRules: (sheetId: string, coordinates: readonly WorkbookCoordinate[],
       context: { visualTask: RangeTask | undefined; budget: RuleBudget }) => Promise<WorkbookRuleReadResponse>,
     private readonly values?: WorkbookResolvedValues) {
     // A print reader binds the session's already admitted definitions to
     // one completed value table. Its threshold cache belongs to that job.
-    if ("view" in formulas) return;
+    if ("view" in formulas) { this.printFailures = new Map(); return; }
     const identities = new Set<string>();
     for (const rule of store.shared.visualRules ?? []) { validateWorkbookVisualRule(rule); store.sheet(rule.sheetId); if (identities.has(rule.ruleId)) throw new DocumentError("InvalidDocument", "Duplicate visual rule identity."); identities.add(rule.ruleId); }
   }
@@ -263,7 +264,7 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
     const rules: WorkbookResolvedVisualRule[] = [], issues: { ruleId: string; reason: string; row?: number; column?: number }[] = [], resolved = new Map<string, WorkbookResolvedVisualRule>();
     for (const definition of definitions) {
       try {
-        const reason = unavailable.get(definition.ruleId);
+        const reason = this.printFailures?.get(definition.ruleId) ?? unavailable.get(definition.ruleId);
         if (reason !== undefined) issues.push({ ruleId: definition.ruleId, reason });
         else {
           const result = await this.resolve(definition, values, budget, task, samples?.get(definition.ruleId));
@@ -274,6 +275,8 @@ export class WorkbookVisualRuleEngine implements WorkbookVisualRuleReader {
         task?.guard();
         values.view.assertCurrent();
         if (error instanceof DocumentError && error.code !== "UnsupportedFeature") throw error;
+        // Only a pinned job has an immutable threshold domain across batches.
+        if (error instanceof DocumentError) this.printFailures?.set(definition.ruleId, error.message);
         issues.push({ ruleId: definition.ruleId, reason: error instanceof Error ? error.message : "visual-rule-unavailable" });
       }
       if (definition.kind === "iconSet" && definition.dialect === "legacy" && definition.thresholds.slice(1).some(threshold => definition.percent ? ["num", "formula"].includes(threshold.type) : ["percent", "percentile"].includes(threshold.type))) issues.push({ ruleId: definition.ruleId, reason: "legacy-percent-type-ambiguity" });

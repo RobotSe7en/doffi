@@ -9,6 +9,7 @@ import type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, Wor
 import { ownWorkbookRecord, areaKey } from "./owned-record.js";
 import { editName, type WorkbookNameEdit } from "./names.js";
 import { changeRule, containsValidation, workbookRuleVersion } from "./rules.js";
+import { admitWorkbookData } from "./admission.js";
 import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookCommentEdit } from "./comments.js";
 import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
@@ -284,6 +285,7 @@ export class WorkbookKernelSession {
         this.tokens = styles.tokens;
         this.themeCss = styles.themeCss;
         const shared = readWorkbookStyles(this.tokens);
+        const admittedSheets = admitWorkbookData(shared, this.manifest, this.themeCss);
         if (shared.retiredAgentStyles) this.retiredAgentStyles = new Set(shared.retiredAgentStyles);
         this.sharedStyles = shared; this.chartPreview = undefined; this.chartTiles = undefined;
         this.engine?.retire();
@@ -322,6 +324,17 @@ export class WorkbookKernelSession {
                         this.apply(op);
                     }
                 }
+            }
+        }
+        // A header may live on a cold tile or be replaced by a journal write.
+        // Read just its row after replay, before exposing the stored catalog.
+        for (const { sheetId, tables } of admittedSheets) for (const table of tables ?? []) if (table.header) {
+            const { row, column } = table.range.from;
+            await this.ensureViewport({ sheetId, row, column, rows: 1, columns: table.columns.length });
+            for (const [index, field] of table.columns.entries()) {
+                const cell = this.engine.getCell(sheetId, row, column + index);
+                if (cell.formula || cell.value !== field.name)
+                    throw new DocumentError("InvalidDocument", "A table column name must match its constant text header cell.");
             }
         }
         const first = shared.sheets[0];

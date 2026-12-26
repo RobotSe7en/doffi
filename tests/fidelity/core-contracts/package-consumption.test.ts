@@ -82,10 +82,13 @@ afterAll(() => { if (temporary) rmSync(temporary, { recursive: true, force: true
 
 test("all five tarballs carry canonical licenses and exclude retired files and private assets", () => {
   const retired: Record<string, string[]> = {
-    core: ["dist/session/", "dist/document-session.", "dist/contracts/interaction.", "dist/document/edit."],
-    render: ["dist/preview.", "dist/preview-host.", "dist/pagination.", "dist/print.", "dist/workbook/preview.", "dist/presentation/preview."],
+    core: [...["model", "source", "source-changes", "chunk-index", "chunk-text-cache", "cell-read-cache", "content",
+      "metadata", "objects", "charts", "comments", "cell-styles", "rules", "tables", "ranges"].map(file => "dist/workbook/" + file + "."),
+      "dist/workbook/columnar/formula-bridge.", "dist/session/", "dist/document-session.", "dist/contracts/interaction.", "dist/document/edit."],
+    render: ["dist/internal.", ...["plain-cell-source", "preview-source", "preview-contracts", "read-ahead", "annotation-projection",
+      "row-invalidation", "rule-response", "read-transport", "chart-source"].map(file => "dist/workbook/" + file + "."), "dist/preview.", "dist/preview-host.", "dist/pagination.", "dist/print.", "dist/workbook/preview.", "dist/presentation/preview."],
     editor: ["dist/workbench-v3/", "dist/react-v3/", "dist/workbench.", "dist/interaction.", "dist/workbook/", "dist/presentation/", "dist/rich-text/", "dist/react-office/"],
-    office: ["dist/xlsx-import.", "dist/xlsx-export.js", "dist/xlsx/read."], node: ["dist/protocol."],
+    office: ["dist/xlsx-import.", "dist/xlsx-export.js", "dist/xlsx/read."], node: ["dist/protocol.", "dist/chunked/assembly.", "dist/chunked/workbook-print-visuals."],
   };
   for (const name of modules) {
     const entries = run("tar", ["-tzf", archives.find(path => path.includes(`doffi-${name}-`))!], repository).split("\n").filter(Boolean).map(path => path.replace(/^package\//, ""));
@@ -119,6 +122,11 @@ import { readFile } from "node:fs/promises";
 import * as core from "@doffi/core";
 import * as office from "@doffi/office";
 import * as node from "@doffi/node";
+const render = "@doffi/render";
+await assert.rejects(import(render + "/internal"), {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
+assert.equal("renderWorkbookPrint" in await import(render), false);
+const historical = {format:"doffi",formatVersion:1,kind:"workbook",documentId:"v1",revision:0,chunks:[],styles:[],assets:[],metadata:"metadata.json",annotations:"annotations.json"};
+assert.throws(() => office.writeDocumentZip(new Map([["manifest.json", new TextEncoder().encode(JSON.stringify(historical))]])), {code:"UnsupportedFormat"});
 for (const name of ${JSON.stringify(modules.map(name => "@doffi/" + name))}) {
   assert.equal(Object.prototype.toString.call(await import(name)), "[object Module]");
   await assert.rejects(import(name + "/dist/index.js"), {code:"ERR_PACKAGE_PATH_NOT_EXPORTED"});
@@ -313,7 +321,14 @@ import { mountPresentationWorkbench } from "@doffi/editor";
 import { createWorkbenchComboBox } from "@doffi/editor";
 void [importDocxToChunkedPackage,exportChunkedPackageToDocx,importPptxToChunkedPackage,exportChunkedPackageToPptx,importXlsxToChunkedPackage,exportChunkedPackageToXlsx];
 import type { WorkbookCell, WorkbookSheetDescriptor, WorkbookSheetRange, WorkbookFilterState, WorkbookPackageStore } from "@doffi/core";
-// @ts-expect-error HTML models are internal.
+import type { BrowserRenderBridge, BrowserWorkbookPackage } from "@doffi/render";
+declare const bridge: BrowserRenderBridge, printInput: BrowserWorkbookPackage;
+void bridge.mountWorkbook(printInput);
+// @ts-expect-error The HTML file bridge is retired.
+bridge.mount([]);
+// @ts-expect-error The workbook composer is package-private.
+import { renderWorkbookPrint } from "@doffi/render";
+// @ts-expect-error The HTML workbook model is retired.
 import type { WorkbookModel } from "@doffi/core";
 // @ts-expect-error HTML models are internal.
 import type { ContentDocumentModel } from "@doffi/core";

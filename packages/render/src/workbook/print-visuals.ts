@@ -1,8 +1,8 @@
 import { DocumentError } from "@doffi/core";
 import type { WorkbookCoordinate, WorkbookKernelSession, WorkbookResolvedVisualRule, WorkbookVisualRuleReadResponse } from "@doffi/core";
 import { createWorkbookPrintVisualReader, type WorkbookResolvedValues } from "@doffi/core/internal";
-import type { BrowserWorkbookVisualPayload, LayoutDiagnostic, RenderOptions, WorkbookPrintedPage } from "../contracts.js";
-import { paintWorkbookPrintVisuals } from "./canvas/print-visuals.js";
+import type { LayoutDiagnostic, RenderOptions, WorkbookPrintedPage } from "../contracts.js";
+import { paintWorkbookPrintVisuals, type WorkbookPrintOverlays } from "./canvas/print-visuals.js";
 
 export type WorkbookVisualOutput = Pick<RenderOptions, "format" | "pageIndex" | "maxPixels" | "scale">;
 
@@ -17,25 +17,42 @@ export async function paintPrintRules(session: WorkbookKernelSession, values: Wo
     pageIndex !== undefined && (!Number.isSafeInteger(pageIndex) || pageIndex < 0))
     throw new DocumentError("InvalidOperation", "Invalid workbook visual output settings.");
   let remaining = maxPixels;
-  const sheets: BrowserWorkbookVisualPayload["sheets"][number][] = [];
   const enabled = new Set(session.getStyles().workbook.visualRules!.map(rule => rule.sheetId));
-  const grouped = new Map<string, Map<number, WorkbookCoordinate>>();
-  for (const { index, rect, sheetId } of printed) {
+  for (const { index, rect } of printed) {
     if (format === "pdf" || pageIndex === undefined || pageIndex === index)
       remaining -= Math.ceil(rect.width * 96 / 72 * scale) * Math.ceil(rect.height * 96 / 72 * scale);
-    if (!enabled.has(sheetId)) continue;
-    let coordinates = grouped.get(sheetId);
-    if (!coordinates) grouped.set(sheetId, coordinates = new Map());
-    for (const cell of pages[index]!.shadowRoot!.querySelectorAll<HTMLElement>('[data-office-view="workbook-cell"]')) {
-      const row = Number(cell.dataset.row), column = Number(cell.dataset.column);
-      coordinates.set(row * 16384 + column, { row, column });
-    }
   }
   if (remaining <= 0) throw new DocumentError("ResourceLimitExceeded", "Workbook output leaves no pixel budget for native visuals.");
+  function* coordinates() {
+    for (const { index, sheetId } of printed) if (enabled.has(sheetId)) {
+      for (const cell of pages[index]!.shadowRoot!.querySelectorAll<HTMLElement>('[data-office-view="workbook-cell"]'))
+        yield { sheetId, row: Number(cell.dataset.row), column: Number(cell.dataset.column) };
+    }
+  }
+  const sheets = await resolvePrintRules(session, values, coordinates(), maxNodes, signal);
+  for (const sheet of sheets) for (const issue of sheet.issues)
+    diagnostics.push({ code: "NativeFormatting", message: issue.reason, nodeId: issue.ruleId });
+  return paintWorkbookPrintVisuals(pages[0]!.ownerDocument, { sheets, themeCss, maxPixels: remaining, maxNodes, scale });
+}
+
+export async function resolvePrintRules(session: WorkbookKernelSession, values: WorkbookResolvedValues,
+  printed: Iterable<WorkbookCoordinate & { sheetId: string }>, maxNodes: number, signal: AbortSignal): Promise<WorkbookPrintOverlays["sheets"]> {
+  if (signal.aborted) throw new DocumentError("OperationCancelled", "Workbook printing was cancelled.");
+  const sheets: WorkbookPrintOverlays["sheets"][number][] = [];
+  const grouped = new Map<string, Map<number, WorkbookCoordinate>>();
+  let count = 0;
+  for (const { sheetId, row, column } of printed) {
+    let coordinates = grouped.get(sheetId);
+    if (!coordinates) grouped.set(sheetId, coordinates = new Map());
+    const key = row * 16384 + column;
+    if (coordinates.has(key)) continue;
+    if (++count > maxNodes) throw new DocumentError("ResourceLimitExceeded", "Workbook visual coordinates exceed the print budget.");
+    coordinates.set(key, { row, column });
+  }
   const readWorkbookVisualRules = createWorkbookPrintVisualReader(session.store, values, signal);
   for (const [sheetId, coordinates] of grouped) {
     const points = [...coordinates.values()], rules = new Map<string, WorkbookResolvedVisualRule>();
-    const cells: BrowserWorkbookVisualPayload["sheets"][number]["cells"][number][] = [];
+    const cells: WorkbookPrintOverlays["sheets"][number]["cells"][number][] = [];
     const issues: WorkbookVisualRuleReadResponse["issues"][number][] = [];
     for (let offset = 0; offset < points.length; offset += 4096) {
       const batch = await readWorkbookVisualRules(sheetId, points.slice(offset, offset + 4096));
@@ -44,10 +61,9 @@ export async function paintPrintRules(session: WorkbookKernelSession, values: Wo
       for (const issue of batch.issues) {
         if (issue.row === undefined && issues.some(old => old.ruleId === issue.ruleId && old.reason === issue.reason)) continue;
         issues.push(issue);
-        diagnostics.push({ code: "NativeFormatting", message: issue.reason, nodeId: issue.ruleId });
       }
     }
     sheets.push({ sheetId, rules: [...rules.values()], cells, issues });
   }
-  return paintWorkbookPrintVisuals(pages[0]!.ownerDocument, { sheets, themeCss, maxPixels: remaining, maxNodes, scale });
+  return sheets;
 }

@@ -1,7 +1,6 @@
 import { readWordPageBoundary } from "./word/page-projection.js";
-import { paintWorkbookPrintVisuals } from "./workbook/canvas/print-visuals.js";
 import { DocumentError, createWordKernelSession, createPresentationKernelSession, decodeChunkManifest } from "@doffi/core";
-import { createWorkbookReadSession, openDocument } from "@doffi/core/internal";
+import { createWorkbookReadSession } from "@doffi/core/internal";
 import type { WordKernelSession, ChunkPackageStore, WorkbookKernelSession, PresentationKernelSession } from "@doffi/core";
 import { renderWordPrint } from "./word/print.js";
 import type { WordPrintDocument } from "./word/print.js";
@@ -19,7 +18,6 @@ let wordPrint: WordPrintDocument | undefined;
 let wordSession: WordKernelSession | undefined;
 let wordReport: WordRenderReport | undefined;
 let wordPrintStyle: HTMLStyleElement | undefined;
-let clearWorkbookVisuals: (() => void) | undefined;
 let workbook: WorkbookPrintDocument | undefined;
 let workbookJob: { session: WorkbookKernelSession; abort: AbortController } | undefined;
 let presentationPrint: PresentationPrintDocument | undefined;
@@ -119,15 +117,6 @@ window.__doffiRender = {
       return { ok: true, report: presentationReport };
     } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
   },
-  paintWorkbookVisuals(payload) {
-    try {
-      if (!workbook) throw new DocumentError("InvalidOperation", "Workbook printing must be mounted first.");
-      clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
-      clearWorkbookVisuals = paintWorkbookPrintVisuals(document, payload);
-      const diagnostics = payload.sheets.flatMap(sheet => sheet.issues.map(issue => ({ code: "NativeFormatting" as const, message: issue.reason, nodeId: issue.ruleId })));
-      return { ok: true, report: { ...workbook.report, diagnostics: [...workbook.report.diagnostics, ...diagnostics] } };
-    } catch (reason) { return failure(reason); }
-  },
   async mountWord(input, options) {
     try {
       window.__doffiRender.dispose();
@@ -184,20 +173,6 @@ window.__doffiRender = {
       return failure(reason);
     }
   },
-  async mount(files, options) {
-    try {
-      window.__doffiRender.dispose();
-      const input = new Map(files.map(([path, base64]) => [path, decodeBase64(base64)]));
-      document.body.style.margin = "0";
-      const host = document.createElement("div"); document.body.replaceChildren(host);
-      const model = openDocument(input);
-      activeWebFonts = toWordWebFonts(options?.webFonts);
-      if (model.kind !== "workbook") throw new DocumentError("UnsupportedFormat", "This package print bridge supports workbook models only.");
-      workbook = await renderWorkbookPrint(host, model, { ...options?.workbook,
-        ...(options?.limits ? { limits: options.limits } : {}), ...(activeWebFonts ? { webFonts: activeWebFonts } : {}) });
-      return { ok: true, report: workbook.report };
-    } catch (reason) { window.__doffiRender.dispose(); return failure(reason); }
-  },
   async preparePrint() {
     try {
       const report = wordReport ?? presentationReport ?? workbook?.report;
@@ -216,7 +191,6 @@ window.__doffiRender = {
     return { x, y, width, height };
   },
   dispose() {
-    clearWorkbookVisuals?.(); clearWorkbookVisuals = undefined;
     wordPrint?.dispose(); wordPrint = undefined;
     if (wordSession) void wordSession.dispose().catch(() => {});
     wordSession = undefined; wordReport = undefined; wordPrintStyle?.remove(); wordPrintStyle = undefined;

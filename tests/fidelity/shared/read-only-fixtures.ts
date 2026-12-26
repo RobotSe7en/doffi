@@ -36,9 +36,7 @@ export function readOnlyFiles(name: "report" | "fidelity" | "presentation" = "re
   return new Map(Object.entries(sources[name]!).map(([path, value]) => [path, new Uint8Array(Buffer.from(value, "base64"))]));
 }
 export function openContent(files: DocumentPackage, options?: OpenDocumentOptions): ContentDocumentModel {
-  const model = readDocument(files, options);
-  if (model.kind === "workbook") throw new Error("Expected content source in this fixture.");
-  return model;
+  return readDocument(files, options);
 }
 const files = readOnlyFiles(), json = (path: string): unknown => JSON.parse(new TextDecoder().decode(files.get(path)!));
 export const manifest = json("manifest.json") as ContentDocumentManifest;

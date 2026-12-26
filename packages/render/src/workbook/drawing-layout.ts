@@ -1,4 +1,4 @@
-import { DocumentError, evaluatePresentationPreset } from "@doffi/core";
+import { DEFAULT_CHART_READ_LIMITS, DocumentError, evaluatePresentationPreset } from "@doffi/core";
 import type { DeepReadonly, WorkbookNumberFormatter, WorkbookObject } from "@doffi/core";
 import type { FontResolution } from "../contracts.js";
 import { createDrawingGeometryView } from "../drawing-geometry.js";
@@ -6,8 +6,7 @@ import { strokeAttributes } from "../drawing/appearance.js";
 import { markViewNode } from "../view-nodes.js";
 import { prepareWorkbookAssets } from "./assets.js";
 import type { WorkbookAssetLimits, WorkbookAssetSource, WorkbookPreparedAssets } from "./assets.js";
-import { DEFAULT_CHART_READ_LIMITS } from "./chart-source.js";
-import type { WorkbookChartSource } from "./chart-source.js";
+import type { WorkbookChartSource } from "@doffi/core/internal";
 import { bindWorkbookChartData } from "./chart-values.js";
 import type { WorkbookChartBinding, WorkbookChartDataDiagnostic } from "./chart-values.js";
 import { layoutWorkbookChart } from "./chart-layout.js";

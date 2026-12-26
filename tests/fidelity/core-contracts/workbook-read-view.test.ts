@@ -100,3 +100,27 @@ it("separates manual hiding and automatic filters and retains falsey and typed f
     ["boolean", "imported"], ["text", "imported"], ["number", "imported"], ["error", "imported"], ["blank", "unavailable"],
   ]);
 });
+
+it("preserves supplementary text, variation selectors, literal BOMs and line endings across isolated tile reads", () => {
+  const store = createStore();
+  const samples = ["😀禰󠄀", "\ufeffsource", "plain", "\r\n", "\ufeffagain", "", "中文 Latin 😀禰󠄀 >", "中😀禰󠄀\n字", "😀禰󠄀\n&\r<", "plain text\nwith a tab\t", "x".repeat(32767)];
+  for (const [index, value] of samples.entries()) store.setCell("s", 255 + index, 32, { value });
+  store.setCell("s.t0", 255, 32, { value: "other" });
+  const view = createWorkbookReadView(store);
+  const window = { sheetId: "s", row: 255, column: 32, rows: samples.length, columns: 1 };
+  expect(view.getCell("s", 255, 32)?.text.length).toBe(5);
+  const snapshot = store.strings.snapshot();
+  Reflect.set(snapshot, snapshot.indexOf(samples[0]!), "mutated");
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const cells = view.readWindow(window);
+    expect(cells.map(cell => cell.text)).toEqual(samples);
+    for (const [i, value] of samples.entries()) {
+      expect(view.getCell("s", 255 + i, 32)?.value).toEqual({ type: "text", value });
+      // Each projection is detached. A caller cannot mutate the source.
+      Reflect.set(cells[i]!, "text", "changed");
+      expect(view.getCell("s", 255 + i, 32)?.text).toBe(value);
+    }
+    expect(view.getCell("s.t0", 255, 32)?.text).toBe("other");
+    expect(view.getCell("s", 255, 31)).toBeUndefined();
+  }
+});

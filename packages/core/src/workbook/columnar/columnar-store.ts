@@ -1,13 +1,12 @@
 import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../../document/package.js";
-import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookTileId } from "./types.js";
+import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookSheetMetadata, workbookTileId } from "./types.js";
 import type { ColumnarTile, WorkbookCell, WorkbookSharedData, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
 import { StringInternPool, StyleTable } from "./string-pool.js";
 import { BitSet } from "./bitset.js";
 import { FenwickTree, excelColumnWidthPixels } from "./fenwick.js";
 import { AxisDimensions } from "../axis-dimensions.js";
-import { workbookSheetMetadata } from "./structure.js";
 export class ColumnarWorkbookStore {
     readonly tiles = new Map<string, ColumnarTile>();
     readonly strings: StringInternPool;

@@ -60,7 +60,7 @@ export function buildDocumentState(
   native?: {
     manifest: ContentDocumentManifest;
     direct?: ContentTreeInput;
-    verified: ReadonlyMap<string, string>;
+    verified?: ReadonlyMap<string, string>;
   },
 ): DocumentState {
   const direct = native?.direct;
@@ -87,7 +87,7 @@ export function buildDocumentState(
     const old = previousAssets.get(asset.path), bytes = files.get(asset.path);
     if (!bytes) throw new DocumentError("AssetUnavailable", "A declared resource is not supplied in the package.");
     if (old && old.sha256 === asset.sha256 && old.mimeType === asset.mimeType && bytes === previous!.files.get(asset.path)) continue;
-    if (native?.verified.get(asset.path) === asset.sha256)
+    if (native?.verified?.get(asset.path) === asset.sha256)
       validateAssetFormat(asset, bytes);
     else validateAsset(asset, bytes);
   }

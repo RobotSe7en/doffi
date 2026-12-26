@@ -185,7 +185,7 @@ it.each(["row", "column"] as const)("preserves independent move/size flags and n
   const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "fixed-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(2), to: marker(5), moveWithCells, sizeWithCells } }));
   const annotation: Annotation = { annotationId: "note", documentId: "preview", baseRevision: 0, status: "open", instruction: "note", anchor: { kind: "cells", sheetId: "s1", ranges: [{ from: { row: 2, column: 2 }, to: { row: 2, column: 2 } }] } };
   const box = { anchor: objects[0]!.anchor, visible: true, printable: true, locked: false, lockText: false, defaultSize: false, disabled: false, autoFill: false, autoLine: false, autoScale: false, justifyLastLine: false };
-  const { session, store } = await fixture(false, true, { native: { objects, comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
+  const { session, store } = await fixture(false, true, { native: { objects, charts: [], comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
   const project = (s: WorkbookKernelSession) => projectWorkbookDisplayMetadata(s.getStyles().workbook, "preview", s.previewRevision, "");
   const rects = async (s: WorkbookKernelSession) => Promise.all(project(s).workbook.objects!.map(async object => {
     if (object.anchor.kind !== "two-cell") throw new Error("Missing two-cell anchor");
@@ -213,7 +213,7 @@ it.each(["insert", "delete"] as const)("keeps drawing source anchors unchanged a
   const flags = [[true, true], [true, false], [false, false], [false, true]] as const;
   const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "filtered-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(3), to: marker(5), moveWithCells, sizeWithCells } }));
   const { session, store } = await fixture(false, true, {
-    native: { objects },
+    native: { objects, charts: [] },
     metadata: { defaultColumnWidth: 8.43, autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
     populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
   });

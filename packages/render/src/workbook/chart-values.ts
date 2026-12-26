@@ -3,7 +3,7 @@ import { DocumentError } from "@doffi/core";
 import type { DeepReadonly, WorkbookChart, WorkbookChartVector, WorkbookDisplayFormat, WorkbookNumberFormatter, WorkbookValue } from "@doffi/core";
 import type { BasicChartData } from "../chart.js";
 import { checkWindowIdentity } from "./window-source.js";
-import type { WorkbookChartCell, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartReferenceData, WorkbookChartReferenceSlot } from "./chart-source.js";
+import type { WorkbookChartCell, WorkbookChartData, WorkbookChartReadResponse, WorkbookChartReferenceData, WorkbookChartReferenceSlot } from "@doffi/core";
 
 export interface WorkbookChartBindingLimits { readonly maxCharts: number; readonly maxReferences: number; readonly maxPoints: number; readonly maxCodeUnits: number }
 export interface WorkbookChartDataDiagnostic {

@@ -1,4 +1,4 @@
-import { validateStoredPrint } from "./print.js";
+import { ident, parse, walk } from "css-tree";
 import { drawingSources } from "./drawing-transfer.js";
 import { projectDrawingContent, applyChartEdit } from "./drawings.js";
 import { projectCommentStories } from "./comment-projection.js";
@@ -203,7 +203,6 @@ export function projectWorkbookDisplayMetadata(shared: WorkbookSharedData, docum
     if (!workbook.themeCssClass && /\.xlsx-theme\s*\{/.test(themeCss)) workbook.themeCssClass = "xlsx-theme";
     if (!shared.numberFormats) workbook.numberFormats = [{ formatId: "general", code: "General" }];
     themeCss ||= ".cell-default{font-family:serif;font-size:11pt}";
-    validateStoredPrint(sheets, themeCss);
   }
   return {
     documentId, revision, ...(shared.locale ? { locale: shared.locale } : {}), workbook, themeCss,
@@ -211,4 +210,11 @@ export function projectWorkbookDisplayMetadata(shared: WorkbookSharedData, docum
     assets: Object.entries(shared.assets ?? {}).map(([path, { sha256, mimeType }]) => ({ path, sha256, mimeType })),
     ...(contentHtml ? { contentHtml } : {}),
   };
+}
+
+/** Drawing sources can be projected after a theme edit. */
+export function workbookDrawingClasses(themeCss: string): ReadonlySet<string> {
+  const classes = new Set<string>();
+  walk(parse(themeCss), node => { if (node.type === "ClassSelector") classes.add(ident.decode(node.name)); });
+  return classes;
 }

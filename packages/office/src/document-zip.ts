@@ -293,7 +293,6 @@ function* writeZipSteps(
   if (document)
     openDocument(files, {
       limits,
-      ...(options.workbookLimits ? { workbookLimits: options.workbookLimits } : {}),
       ...(options.kind ? { kind: options.kind } : {}),
     });
   const writer = openOpcZipWriter(options, async () => {});

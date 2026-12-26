@@ -1,17 +1,13 @@
 import type {
   ContentDocumentModel,
-  DocumentModel,
   DocumentPackage,
   OpenDocumentOptions,
-  LegacyWorkbookModel,
 } from "./runtime.js";
 import { copyPackage } from "./document/package.js";
 import { buildDocumentState } from "./document/state.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS, readLimits } from "./document/validation.js";
 import { readManifest } from "./document/manifest.js";
 import { DocumentError } from "./errors.js";
-import { openWorkbookModel } from "./workbook/model.js";
-import { takeSerializedWorkbook } from "./workbook/source.js";
 import { contentModel, contentSource } from "./document/model-source.js";
 import type { DocumentReadLimits } from "./runtime.js";
 
@@ -20,17 +16,8 @@ export { DEFAULT_DOCUMENT_READ_LIMITS } from "./document/validation.js";
 /** Open authorized in-memory files. Performs no filesystem, network or model I/O. */
 export function openDocument(
   input: DocumentPackage,
-  options: OpenDocumentOptions & { readonly kind: "workbook" },
-): LegacyWorkbookModel;
-export function openDocument(
-  input: DocumentPackage,
-  options: OpenDocumentOptions & { readonly kind: "document" | "presentation" },
-): ContentDocumentModel;
-export function openDocument(input: DocumentPackage, options?: OpenDocumentOptions): DocumentModel;
-export function openDocument(
-  input: DocumentPackage,
   options: OpenDocumentOptions = {},
-): DocumentModel {
+): ContentDocumentModel {
   const limits = readLimits(options.limits);
   const files = copyPackage(input, limits),
     manifest = readManifest(files);
@@ -40,14 +27,8 @@ export function openDocument(
       "Document kind does not match the expected format.",
     );
   if (manifest.kind === "workbook")
-    return openWorkbookModel(
-      files,
-      manifest,
-      limits,
-      options.workbookLimits,
-      takeSerializedWorkbook(input),
-    );
-  return contentModel(buildDocumentState(files, limits));
+    throw new DocumentError("UnsupportedFormat", "HTML workbook packages are no longer supported.");
+  return contentModel(buildDocumentState(files, limits, undefined, { manifest }));
 }
 
 /** Capture a validated revision for consumers whose limits cover the opened state. */

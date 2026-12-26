@@ -201,7 +201,7 @@ it("keeps Worker viewport and input responsive during half-million-row operation
         negativeBarColorSameAsPositive: true, negativeBarBorderColorSameAsPositive: true,
         thresholds: [{ gte: true, type: "min" }, { gte: true, type: "percentile", value: 50 }],
     };
-    await store.writeStyles({ ...styles.tokens, workbook: { ...workbook, data: { ...workbook.data as object, visualRules: [rule] } } }, styles.themeCss);
+    await store.writeStyles({ ...styles.tokens, workbook: { ...workbook, data: { ...workbook.data as object, visualRules: [rule] } } }, styles.themeCss + ".fill{--office-scale-color:#123456}");
     const script = [
         "const {parentPort}=require('node:worker_threads');",
         "let peak=0; setInterval(()=>{const {heapUsed,external}=process.memoryUsage();",

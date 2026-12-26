@@ -1,4 +1,4 @@
-import { WorkbookErrorValueSchema } from "../../contracts/workbook.js";
+import { WorkbookErrorValueSchema, type WorkbookSheet } from "../../contracts/workbook.js";
 import type { KernelValue } from "../../kernel/types.js";
 import type { ChunkPackageStore } from "../../chunk-package/store.js";
 export const TILE_ROWS = 256;
@@ -76,6 +76,10 @@ export interface WorkbookSheetDescriptor {
     readonly defaultRowHeight?: number;
     readonly defaultColumnWidth?: number;
     readonly metadata?: KernelValue;
+}
+export function workbookSheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
+  const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
+  return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
 }
 export interface WorkbookAssetReference {
     readonly sha256: string;
