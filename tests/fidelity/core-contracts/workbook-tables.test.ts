@@ -394,6 +394,38 @@ it("keeps a renamed structured reference on cold calculated rows released by a s
     } finally { await s.dispose(); }
 });
 
+it("keeps renamed structured references on leading-edge and combined table/column shrinks", async () => {
+    for (const mode of ["leading", "combined"] as const) {
+        const { s, open } = await fixture();
+        try {
+            await s.setCells(Array.from({ length: 19 }, (_, i) => ({
+                sheetId: "s", row: (i + 1) * 256, column: 1, cell: { value: null, formula: "=1" },
+            })));
+            const tableId = (await s.editTable("s", { kind: "create", name: "Rates", range: area(0, 0, 4999, 1), columns: [
+                { index: 0, name: "Rate" }, { index: 1, name: "Total", calculatedFormula: "=SUM(Rates[Rate])" },
+            ] }))!;
+            if (mode === "leading") {
+                await s.setCell("s", 0, 0, { value: "Price" });
+                await s.editTable("s", { kind: "update", tableId, range: area(4990, 0, 4999, 1) });
+            } else {
+                await s.editTable("s", { kind: "update", tableId, name: "Tariffs", columns: [{ index: 0, name: "Price" }] });
+                await s.editTable("s", { kind: "update", tableId, range: area(0, 0, 9, 1) });
+            }
+            await s.flush();
+        } finally { await s.dispose(); }
+        const reader = await open(mode);
+        try {
+            if (mode === "leading") {
+                expect((await reader.getCell("s", 2999, 1)).formula).toBe("=SUM(Rates[Price])");
+                expect((await reader.getCell("s", 4991, 1)).formula).toBe("=SUM(Rates[Price])");
+            } else {
+                expect((await reader.getCell("s", 4999, 1)).formula).toBe("=SUM(Tariffs[Price])");
+                expect((await reader.getCell("s", 1, 1)).formula).toBe("=SUM(Tariffs[Price])");
+            }
+        } finally { await reader.dispose(); }
+    }
+});
+
 it("projects a replacement insertion at the same index after undo and rename in one catch-up frame", async () => {
     const { s, open, operations } = await fixture();
     await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] });

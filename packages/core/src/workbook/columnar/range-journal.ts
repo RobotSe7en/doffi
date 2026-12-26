@@ -1,7 +1,8 @@
 import { containsPoint } from "./range-content.js";
 import { sourceAxis, type AxisStep } from "./axis-shift.js";
-import { workbookShiftIndex, type CatalogChange, type CatalogVersion } from "./structure.js";
-import type { WorkbookSheet, WorkbookTable } from "../../contracts/workbook.js";
+import { workbookSheetMetadata, workbookShiftIndex, type CatalogChange, type CatalogVersion } from "./structure.js";
+import type { WorkbookDefinedName, WorkbookSheet, WorkbookTable } from "../../contracts/workbook.js";
+import { nameBindings } from "./names.js";
 import type { OpEnvelope } from "../../kernel/types.js";
 import { copyFormula, rewriteBoundFormula, rewriteFormula } from "../formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -56,7 +57,7 @@ function retainedTemplate(template: ReturnType<typeof columnTemplate>, row: numb
 }
 // Released rows belong to the original fill, even after a smaller replacement.
 // Rebind its structured references by column identity against the winning table.
-function releasedSeed(item: Entry, table: WorkbookTable, sheet: string) {
+function releasedSeed(item: Entry, table: WorkbookTable, sheet: string, shared: WorkbookSharedData) {
     const { calculated, data } = item;
     if (!calculated || data.kind !== "fill") return;
     const original = calculated.table, names = new Map<string, string>();
@@ -65,10 +66,22 @@ function releasedSeed(item: Entry, table: WorkbookTable, sheet: string) {
         const name = current.get(column.columnId);
         if (name && name !== column.name) names.set(column.name.toLowerCase(), name);
     }
-    if (!names.size) return;
+    const renamedTable = table.name !== original.name;
+    if (!names.size && !renamedTable) return;
     const at = { sheet, ...data.source.from };
-    return rewriteBoundFormula(data.seeds[0]!.formula!, at, at,
+    let formula = data.seeds[0]!.formula!;
+    if (names.size) formula = rewriteBoundFormula(formula, at, at,
         { kind: "renameColumns", table: original.name, names }, { table: original.name });
+    if (renamedTable) {
+        const bindings = nameBindings(shared.sheets.map(workbookSheetMetadata),
+            (shared.definedNames ?? []) as unknown as WorkbookDefinedName[]);
+        formula = rewriteBoundFormula(formula, at, at, { kind: "renameTable", from: original.name, to: table.name }, {
+            ...bindings, table: original.name,
+            isTableName: (token, owner, book) => token.toUpperCase() === original.name.toUpperCase() &&
+                bindings.resolveName!(token, owner, false, book) === undefined,
+        });
+    }
+    return formula;
 }
 const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
@@ -533,7 +546,8 @@ export class WorkbookRangeJournal {
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
             const blocks = new Map<number, RowBlock>();
             const template = columnTemplate(item, store.shared.sheets);
-            const released = template && row1 > template.last ? releasedSeed(item, template.table, sheet.name) : undefined;
+            const released = template && (row0 < template.origin.row || row1 > template.last)
+                ? releasedSeed(item, template.table, sheet.name, store.shared) : undefined;
             if (order) {
                 const sources = new Set<number>();
                 for (let row = row0; row <= row1; row++) {
