@@ -1,16 +1,16 @@
 import { beginWorkbookValidation, workbookRuleIssue as issue, compareWorkbookRule as compare } from "./validation.js";
 import { DocumentError } from "../errors.js";
-import type { DeepReadonly, LegacyWorkbookModel } from "../runtime.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookReadView } from "./read-view.js";
 import type { WorkbookConditionalRule, WorkbookCoordinate, WorkbookDataValidation, WorkbookRange } from "../contracts/workbook.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { createWorkbookScalarEvaluator } from "./scalar.js";
-import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./calculated-evaluator.js";
+import { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator, type WorkbookResolvedValues } from "./calculated-evaluator.js";
 import type { WorkbookCalculationResult } from "./calculation.js";
 import type { WorkbookScalarContext, WorkbookScalarResult } from "./scalar.js";
 import { scalarToNumber, scalarToText } from "./scalar-values.js";
 import type { ScalarValue } from "./scalar-values.js";
 import type { WorkbookReferenceLocation } from "./reference.js";
-import { currentWorkbookModel } from "./source.js";
 
 export interface WorkbookRuleReadLimits {
   readonly maxCells: number; readonly maxRules: number; readonly maxValues: number; readonly maxSteps: number; readonly maxCodeUnits: number;
@@ -80,15 +80,38 @@ function proportion(value: number, from: number, to: number): number {
   return Math.max(0, Math.min(1, (value / scale - from / scale) / (to / scale - from / scale)));
 }
 
+/** One allowance for a rule request, including fresh formula work done
+ * during streamed sampling and private dependency evaluation. */
+export function createRuleBudget(limits = DEFAULT_WORKBOOK_RULE_LIMITS, signal?: WorkbookRuleReadOptions["signal"]) {
+  const used = { steps: 0, units: 0, readCells: 0 };
+  const hooks = {
+    step() {
+      if (signal?.aborted) throw new DocumentError("OperationCancelled", "Workbook rule reading was cancelled.");
+      checkLimit(++used.steps, limits.maxSteps);
+    },
+    account(amount: number) { checkLimit(used.units += amount, limits.maxCodeUnits); },
+    read() { checkLimit(++used.readCells, limits.maxValues); },
+  };
+  function charge(result: WorkbookScalarResult): WorkbookScalarResult {
+    hooks.account(result.codeUnits);
+    checkLimit(used.steps += result.steps, limits.maxSteps);
+    checkLimit(used.readCells += result.readCells, limits.maxValues);
+    return result;
+  }
+  return { used, hooks, charge };
+}
+export type RuleBudget = ReturnType<typeof createRuleBudget>;
+
 /** Evaluate only requested source coordinates and the dependencies needed by
  * their rules. No rule operation modifies imported values or their caches.
  * Request identity and all batch budgets are captured before the first yield. */
-export async function readWorkbookRules(model: LegacyWorkbookModel, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}): Promise<WorkbookRuleReadResponse> {
-  model = currentWorkbookModel(model);
+export async function readWorkbookRules(source: WorkbookReadView | WorkbookResolvedValues, input: WorkbookRuleReadRequest, options: WorkbookRuleReadOptions = {}, started?: RuleBudget): Promise<WorkbookRuleReadResponse> {
+  const model = "view" in source ? source.view : source;
+  model.assertCurrent();
   if (!input || typeof input !== "object" || !options || typeof options !== "object" || options.yield !== undefined && typeof options.yield !== "function"
     || options.signal !== undefined && (!options.signal || typeof options.signal.aborted !== "boolean")) throw new DocumentError("InvalidOperation", "Invalid workbook rule query options.");
-  const snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === input.sheetId);
-  if (input.documentId !== snapshot.manifest.documentId || input.revision !== snapshot.manifest.revision) throw new DocumentError("RevisionConflict", "Workbook rules belong to another source revision.");
+  const sheet = model.workbook.sheets.find(sheet => sheet.sheetId === input.sheetId);
+  if (input.documentId !== model.documentId || input.revision !== model.revision) throw new DocumentError("RevisionConflict", "Workbook rules belong to another source revision.");
   if (!sheet || input.includeCurrent !== undefined && typeof input.includeCurrent !== "boolean" || Object.keys(input).some(key => !["documentId", "revision", "sheetId", "coordinates", "includeCurrent", ...Object.keys(DEFAULT_WORKBOOK_RULE_LIMITS)].includes(key))
     || Object.keys(options).some(key => !["signal", "yield", "calculation", "cachedValues", "scaleStatistics"].includes(key))
     || options.scaleStatistics !== undefined && (!(options.scaleStatistics instanceof Map) ||
@@ -105,12 +128,12 @@ export async function readWorkbookRules(model: LegacyWorkbookModel, input: Workb
     return { row: coordinate.row, column: coordinate.column };
   });
   if (new Set(coordinates.map(coordinateKey)).size !== coordinates.length) throw new DocumentError("InvalidOperation", "Workbook rule coordinates must be unique.");
-  const sheetId = sheet.sheetId, documentId = snapshot.manifest.documentId, revision = snapshot.manifest.revision, signal = options.signal, checkpoint = options.yield;
+  const sheetId = sheet.sheetId, documentId = model.documentId, revision = model.revision, signal = options.signal, checkpoint = options.yield;
   const calculation = options.calculation, includeCurrent = input.includeCurrent === true;
-  let steps = 0, units = 0, readCells = 0, retainedSamples = 0, checkpoints = 0;
-  const step = (): void => { if (signal?.aborted) throw new DocumentError("OperationCancelled", "Workbook rule reading was cancelled."); checkLimit(++steps, limits.maxSteps); };
-  const account = (amount: number): void => { units += amount; checkLimit(units, limits.maxCodeUnits); };
-  const yieldIfNeeded = async (): Promise<void> => { step(); if (++checkpoints % 32 === 0 && checkpoint) { await checkpoint(); step(); } };
+  const { used, hooks, charge } = started ?? createRuleBudget(limits, signal);
+  const { step, account } = hooks;
+  let retainedSamples = 0, checkpoints = 0;
+  const yieldIfNeeded = async (): Promise<void> => { step(); if (++checkpoints % 32 === 0 && checkpoint) { await checkpoint(); model.assertCurrent(); step(); } };
   const matched = new Map(coordinates.map(coordinate => [coordinateKey(coordinate), new Set<Rule>()]));
   const rowGroups = new Map<number, WorkbookCoordinate[]>();
   for (const coordinate of coordinates) {
@@ -129,19 +152,19 @@ export async function readWorkbookRules(model: LegacyWorkbookModel, input: Workb
   }
   const evaluatorLimits = { maxSteps: limits.maxSteps, maxCells: limits.maxValues, maxCodeUnits: limits.maxCodeUnits };
   const evaluator = calculation !== undefined ? createWorkbookCalculatedEvaluator(model, calculation, evaluatorLimits)
-    : options.cachedValues !== undefined ? createWorkbookCachedEvaluator(model, evaluatorLimits, options.cachedValues) : createWorkbookScalarEvaluator(model, evaluatorLimits);
+    : options.cachedValues !== undefined ? createWorkbookCachedEvaluator(model, evaluatorLimits, options.cachedValues)
+    : "view" in source ? source.evaluator(evaluatorLimits, hooks) : createWorkbookScalarEvaluator(model, evaluatorLimits);
   const currentValues = new Map<string, WorkbookRuleValue>(), samples = new Map<string, Samples>();
   const location = (coordinate: WorkbookCoordinate): WorkbookReferenceLocation => ({ sheetId, row: coordinate.row, column: coordinate.column });
   function accept(result: WorkbookScalarResult): WorkbookRuleValue {
-    account(result.codeUnits);
-    steps += result.steps; readCells += result.readCells; checkLimit(steps, limits.maxSteps); checkLimit(readCells, limits.maxValues);
+    charge(result);
     if (result.kind === "value") { if (result.value.type === "text") account(result.value.value.length); return { kind: "value", value: result.value }; }
     account(result.functionName?.length ?? 0); return { kind: "unavailable", reason: result.reason, ...(result.functionName ? { functionName: result.functionName } : {}) };
   }
-  const remainingUnits = (): number => { checkLimit(units, limits.maxCodeUnits); return limits.maxCodeUnits - units; };
-  const remainingSteps = (): number => { checkLimit(steps + 1, limits.maxSteps); return limits.maxSteps - steps; };
+  const remainingUnits = (): number => limits.maxCodeUnits - used.units;
+  const remainingSteps = (): number => { checkLimit(used.steps + 1, limits.maxSteps); return limits.maxSteps - used.steps; };
   function current(coordinate: WorkbookCoordinate, owner = sheetId): WorkbookRuleValue {
-    step(); const key = JSON.stringify([owner, coordinateKey(coordinate)]), known = currentValues.get(key); if (known) return known;
+    step(); const key = owner + "\0" + coordinateKey(coordinate), known = currentValues.get(key); if (known) return known;
     checkLimit(currentValues.size + 1, limits.maxValues);
     const value = accept(evaluator.cell({ ...location(coordinate), sheetId: owner }, { ...(signal ? { signal } : {}), maxSteps: remainingSteps(), maxCodeUnits: remainingUnits() })); currentValues.set(key, value); return value;
   }
@@ -151,18 +174,15 @@ export async function readWorkbookRules(model: LegacyWorkbookModel, input: Workb
   }
   async function* stored(ranges: readonly (Range & { readonly sheetId?: string })[]): AsyncGenerator<WorkbookCoordinate & { readonly sheetId: string }> {
     const seen = new Set<string>();
-    for (const range of ranges) for (const chunk of snapshot.manifest.chunks) {
-      if (chunk.sheetId !== (range.sheetId ?? sheetId)) continue;
-      step(); const firstRow = Math.max(range.from.row, chunk.row), lastRow = Math.min(range.to.row, chunk.row + 255), firstColumn = Math.max(range.from.column, chunk.column), lastColumn = Math.min(range.to.column, chunk.column + 31);
-      if (firstRow > lastRow || firstColumn > lastColumn) continue;
-      const columns = lastColumn - firstColumn + 1, rows = Math.max(1, Math.floor(4096 / columns));
-      for (let row = firstRow; row <= lastRow; row += rows) {
-        step(); const values = model.readWindow({ sheetId: chunk.sheetId, row, column: firstColumn, rows: Math.min(rows, lastRow - row + 1), columns });
-        for (const value of values) {
-          step(); const key = JSON.stringify([chunk.sheetId, coordinateKey(value)]); if (seen.has(key)) continue;
-          checkLimit(seen.size + 1, limits.maxValues); seen.add(key); yield { sheetId: chunk.sheetId, row: value.row, column: value.column };
-        }
-        await yieldIfNeeded();
+    for (const range of ranges) {
+      const owner = range.sheetId ?? sheetId;
+      for (const { row, column } of model.storedCells({ sheetId: owner, from: range.from, to: range.to })) {
+        step();
+        const key = owner + "\0" + row + "\0" + column;
+        if (seen.has(key)) continue;
+        checkLimit(seen.size + 1, limits.maxValues); seen.add(key);
+        yield { sheetId: owner, row, column };
+        if (seen.size % 256 === 0) await yieldIfNeeded();
       }
     }
   }
@@ -230,7 +250,7 @@ export async function readWorkbookRules(model: LegacyWorkbookModel, input: Workb
     return { ...base, state: "match", scale: { fromStop, toStop, ratio } };
   }
   async function validate(rule: Validation, coordinate: WorkbookCoordinate, value: WorkbookRuleValue): Promise<WorkbookValidationEvaluation> {
-    const plan = beginWorkbookValidation(rule, coordinate, value, { evaluate, account, resolve: (expression, at) => model.resolveReference(expression, location(at)) });
+    const plan = beginWorkbookValidation(rule, coordinate, value, { evaluate, account, resolve: (expression, at) => model.references.resolve(expression, location(at)) });
     if (!("kind" in plan)) return plan;
     const base = { ruleId: plan.ruleId }, text = plan.text, reference = { areas: plan.areas };
       let unknown: WorkbookRuleIssue | undefined, count = 0;
@@ -261,6 +281,6 @@ export async function readWorkbookRules(model: LegacyWorkbookModel, input: Workb
       cells.push({ row: coordinate.row, column: coordinate.column, current: value, conditional: conditionalResults, ...(validationResult ? { validation: validationResult } : {}) });
       await yieldIfNeeded();
     }
-    step(); return freeze({ documentId, revision, sheetId, cells, steps, readCells, evaluatedCells: currentValues.size });
+    step(); model.assertCurrent(); return freeze({ documentId, revision, sheetId, cells, steps: used.steps, readCells: used.readCells, evaluatedCells: currentValues.size });
   } finally { evaluator.dispose(); currentValues.clear(); samples.clear(); }
 }

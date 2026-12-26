@@ -1,7 +1,8 @@
 import { DocumentError } from "../../errors.js";
+import type { WorkbookResolvedValues } from "../calculated-evaluator.js";
 import type { WorkbookRange } from "../../contracts/workbook.js";
 import type { WorkbookScaleStatistics } from "../rule-reader.js";
-import type { TileScanner, RangeTask } from "./range-task.js";
+import type { TileScanner, TileSlice, RangeTask } from "./range-task.js";
 import { tileOffset } from "./tile.js";
 import { CellValueType } from "./types.js";
 
@@ -31,7 +32,9 @@ export const rangeSize = (ranges: readonly WorkbookRange[]): number => ranges.re
     total + (range.to.row - range.from.row + 1) * (range.to.column - range.from.column + 1), 0);
 
 export async function rangeStatistics(sheetId: string, ranges: readonly WorkbookRange[], percentiles: readonly number[],
-    task: RangeTask, scan: TileScanner): Promise<WorkbookScaleStatistics> {
+    task: RangeTask, scan: TileScanner,
+    source: WorkbookResolvedValues | ((part: TileSlice) => Promise<WorkbookResolvedValues | undefined>)): Promise<WorkbookScaleStatistics> {
+    if (typeof source !== "function") source.view.assertCurrent();
     const size = rangeSize(ranges);
     if (size > 16_777_216 && percentiles.length)
         throw new DocumentError("ResourceLimitExceeded", "Percentile sample exceeds the numeric buffer budget.");
@@ -43,9 +46,20 @@ export async function rangeStatistics(sheetId: string, ranges: readonly Workbook
         if (!tile) continue;
         const seen = visited && (visited.get(part.id) ?? new Uint32Array(256));
         if (seen) visited!.set(part.id, seen);
+        // A live scan can evict its preceding batch. Bind a fresh reader
+        // only on slices containing formulas, after admitting their inputs.
+        const resolved = !tile.formulaAstIds ? undefined : typeof source === "function" ? await source(part) : source;
         for (let column = part.column; column < part.endColumn; column++) for (let row = part.row; row < part.endRow; row++) {
             const at = tileOffset(row, column), type = tile.types[at];
-            const value = type === CellValueType.Number ? tile.numbers[at] : type === CellValueType.Formula ? tile.cachedValues?.get(at) : undefined;
+            let value = type === CellValueType.Number ? tile.numbers[at] : undefined;
+            if (type === CellValueType.Formula) {
+                const result = resolved!.read(sheetId, row, column);
+                // A pinned capture must match the scalar sampler. A missing
+                // formula result invalidates the domain, unlike nonnumeric text.
+                if ("kind" in result) {
+                    if (typeof source !== "function") throw new DocumentError("UnsupportedFeature", result.reason);
+                } else if (result.type === "number") value = result.value;
+            }
             if (typeof value !== "number") continue;
             if (seen) {
                 const bit = 1 << (at & 31);
@@ -66,5 +80,6 @@ export async function rangeStatistics(sheetId: string, ranges: readonly Workbook
         values.set(percent, Math.max(-1, Math.min(1, a / scale * (1 - ratio) + b / scale * ratio)) * scale);
     }
     task.guard();
+    if (typeof source !== "function") source.view.assertCurrent();
     return { count, minimum, maximum, percentiles: values };
 }

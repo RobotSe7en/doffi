@@ -1,13 +1,12 @@
 import { createColumnarSortComparison } from "./sort-order.js";
 import { encode } from "../../document/package.js";
-import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookTileId } from "./types.js";
+import { CellValueType, TILE_ROWS, TILE_COLS, checkWorkbookCoordinate, checkWorkbookCell, workbookSheetMetadata, workbookTileId } from "./types.js";
 import type { ColumnarTile, WorkbookCell, WorkbookSharedData, WorkbookViewport, WorkbookViewportFrame, WorkbookSheetAxisMetrics, WorkbookAxisWindow, WorkbookAxisPosition } from "./types.js";
 import { createColumnarTile, readTileCell, tileOffset, writeTileCell, tileByteLength } from "./tile.js";
 import { StringInternPool, StyleTable } from "./string-pool.js";
-import { BitSet } from "./bitset.js";
+import { BitSet, FilterRows } from "./bitset.js";
 import { FenwickTree, excelColumnWidthPixels } from "./fenwick.js";
 import { AxisDimensions } from "../axis-dimensions.js";
-import { workbookSheetMetadata } from "./structure.js";
 export class ColumnarWorkbookStore {
     readonly tiles = new Map<string, ColumnarTile>();
     readonly strings: StringInternPool;
@@ -34,7 +33,7 @@ export class ColumnarWorkbookStore {
             this.measuredRows.set(sheet.sheetId, new Map());
             this.columnSizes.set(sheet.sheetId, new Map());
             this.hiddenRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
-            this.filteredRows.set(sheet.sheetId, new BitSet(sheet.rowCount));
+            this.filteredRows.set(sheet.sheetId, new FilterRows(sheet.rowCount));
             this.rowHeights.set(sheet.sheetId, new FenwickTree(sheet.rowCount, this.defaultRowHeight(sheet)));
             const metadata = sheet.metadata as unknown as import("../../contracts/workbook.js").WorkbookSheet | undefined, hiddenColumns = new BitSet(sheet.columnCount), measured = new FenwickTree(sheet.columnCount, sheet.defaultColumnWidth ?? (metadata ? excelColumnWidthPixels(metadata.defaultColumnWidth, maximumDigitWidthPx, metadata.defaultColumnWidthUnit) : 64));
             this.columnWidths.set(sheet.sheetId, new FenwickTree(sheet.columnCount, measured.defaultSize));

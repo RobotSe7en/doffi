@@ -168,8 +168,11 @@ it("preserves nonuniform styles and doubles through a stable signed multikey sor
       expect(reads.mock.calls.length).toBeLessThanOrEqual(3);
       expect((await cold.getCell(sheetId, 2026, 2)).value).toBe(expected[2026]!.value);
     } finally { reads.mockRestore(); await cold.dispose(); }
+    const exportReads = vi.spyOn(store, "readChunk");
     const reopened = await open((await exportChunkedPackageToXlsx(store)).bytes);
     try {
+      // One journal read, then a source and destination read per band.
+      expect(exportReads.mock.calls.length).toBeLessThanOrEqual(2 * Math.ceil(keys.length / 256) + 2);
       for (let i = 0; i < expected.length; i++) {
         const cell = await reopened.session.getCell(sheetId, i, 2);
         expect(cell.value).toBe(expected[i]!.value);

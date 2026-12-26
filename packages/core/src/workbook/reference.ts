@@ -5,7 +5,7 @@ import { parseFormula } from "./formula.js";
 import type { FormulaExpression } from "./formula.js";
 import { bindStructuredReference } from "./formula-table-binding.js";
 import type { FormulaTableDefinition } from "./formula-table-binding.js";
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import { checkFormulaOrigin } from "./formula-print.js";
 
 export interface WorkbookReferenceLocation extends WorkbookCoordinate { readonly sheetId: string }

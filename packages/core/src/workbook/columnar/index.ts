@@ -6,7 +6,7 @@ export * from "./string-pool.js";
 export * from "./bitset.js";
 export * from "./fenwick.js";
 export * from "./columnar-store.js";
-export * from "./formula-bridge.js";
+export * from "./formula-engine.js";
 export { encodeWorkbookTile, decodeWorkbookTile, encodeTileSnapshot, decodeTileSnapshot } from "./codec.js";
 export * from "./workbook-session.js";
 export * from "./storage.js";
@@ -16,7 +16,7 @@ export * from "./sort-order.js";
 
 export * from "./visual-rules.js";
 
-export { projectWorkbookPreview } from "./preview.js";
+export { projectWorkbookDisplayMetadata, type WorkbookDisplayMetadata } from "./preview.js";
 
 export * from "./styles.js";
 export * from "./fill.js";

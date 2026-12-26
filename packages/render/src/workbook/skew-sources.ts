@@ -1,4 +1,4 @@
-import type { LegacyWorkbookSnapshot } from "@doffi/core/internal";
+import type { WorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { AxisCell, AxisDimensions } from "./dimensions.js";
 import type { WorkbookPane, WorkbookViewportLayout } from "./viewport.js";
 
@@ -23,10 +23,10 @@ export function maximumWorkbookSkew(document: Document): number {
 
 /** Conservative source axes for skewed fills and shared borders. The visible
  * grid stays unchanged; only private style/edge discovery uses these columns. */
-export function workbookSkewColumns(snapshot: LegacyWorkbookSnapshot, sheetId: string, layout: WorkbookViewportLayout,
+export function workbookSkewColumns(snapshot: WorkbookDisplayMetadata, sheetId: string, layout: WorkbookViewportLayout,
   dimensions: { readonly rows: AxisDimensions; readonly columns: AxisDimensions }, coefficient: number, maxCells: number): readonly WorkbookSkewColumns[] {
   if (!coefficient) return Object.freeze([]);
-  const sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!, merges = sheet.merges;
+  const sheet = snapshot.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!, merges = sheet.merges;
   return Object.freeze(layout.panes.map(pane => {
     let height = 0; for (const row of pane.rows) height = Math.max(height, row.sizePt);
     for (const merge of merges) if (pane.rows.some(row => row.index >= merge.from.row && row.index <= merge.to.row))

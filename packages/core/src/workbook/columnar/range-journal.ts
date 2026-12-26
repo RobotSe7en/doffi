@@ -1,7 +1,10 @@
+import { containsPoint } from "./range-content.js";
 import { sourceAxis, type AxisStep } from "./axis-shift.js";
-import { workbookShiftIndex, type CatalogVersion } from "./structure.js";
+import { workbookSheetMetadata, workbookShiftIndex, type CatalogChange, type CatalogVersion } from "./structure.js";
+import type { WorkbookDefinedName, WorkbookSheet, WorkbookTable } from "../../contracts/workbook.js";
+import { nameBindings } from "./names.js";
 import type { OpEnvelope } from "../../kernel/types.js";
-import { copyFormula, rewriteFormula } from "../formula-rewrite.js";
+import { copyFormula, rewriteBoundFormula, rewriteFormula } from "../formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { covers, decodePlan, indexOf, matcher, widthOf } from "./range-plan.js";
 import type { DecodedPlan } from "./range-plan.js";
@@ -12,7 +15,73 @@ import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
     op: OpEnvelope;
+    calculated?: { chunkId: string; table: WorkbookTable; columnId: string };
     readonly replace?: ReturnType<typeof matcher>["replace"];
+}
+// Table fills travel in the catalog's operation group. Recover their
+// identities from that group on reopen as well, without reclassifying a
+// user's ordinary fill over the same cells or changing the range wire format.
+export function bindTableFills(entries: readonly Entry[], ops: readonly OpEnvelope[]): void {
+    const fills = entries.filter(({ data }) => data.kind === "fill" && data.seeds.length === 1 && data.seeds[0]!.formula);
+    if (!fills.length) return;
+    for (const { payload, opId, chunkId } of ops) {
+        if (payload.kind !== "map-set" || payload.key !== "catalog") continue;
+        const catalog = payload.value as unknown as CatalogChange;
+        if (!catalog.writeCount) continue;
+        for (const entry of fills) {
+            const { actor, seq } = entry.op.opId;
+            if (actor !== opId.actor || seq <= opId.seq || seq > opId.seq + catalog.writeCount) continue;
+            const { sheetId, from } = entry.data.range;
+            const sheet = catalog.sheets.find(s => s.sheetId === sheetId);
+            const tables = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables;
+            const table = tables?.find(t => containsPoint(t.range, from));
+            const column = table?.columns[from.column - table.range.from.column];
+            if (table && column?.calculatedFormula)
+                entry.calculated = { chunkId, table, columnId: column.columnId };
+        }
+    }
+}
+
+function columnTemplate(item: Entry, sheets: WorkbookSharedData["sheets"]) {
+    if (!item.calculated) return;
+    const { table: { tableId }, columnId } = item.calculated, { sheetId, from } = item.data.range;
+    const sheet = sheets.find(s => s.sheetId === sheetId);
+    const table = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables?.find(t => t.tableId === tableId);
+    const column = table?.columns[from.column - table.range.from.column];
+    if (!table || column?.columnId !== columnId || !column.calculatedFormula) return;
+    return { table, formula: column.calculatedFormula, last: table.range.to.row - Number(table.totals),
+        origin: { row: table.range.from.row + Number(table.header), column: from.column } };
+}
+function retainedTemplate(template: ReturnType<typeof columnTemplate>, row: number) {
+    return template && row >= template.origin.row && row <= template.last ? template : undefined;
+}
+// Released rows belong to the original fill, even after a smaller replacement.
+// Rebind its structured references by column identity against the winning table.
+function releasedSeed(item: Entry, table: WorkbookTable, sheet: string, shared: WorkbookSharedData) {
+    const { calculated, data } = item;
+    if (!calculated || data.kind !== "fill") return;
+    const original = calculated.table, names = new Map<string, string>();
+    const current = new Map(table.columns.map(column => [column.columnId, column.name]));
+    for (const column of original.columns) {
+        const name = current.get(column.columnId);
+        if (name && name !== column.name) names.set(column.name.toLowerCase(), name);
+    }
+    const renamedTable = table.name !== original.name;
+    if (!names.size && !renamedTable) return;
+    const at = { sheet, ...data.source.from };
+    let formula = data.seeds[0]!.formula!;
+    if (names.size) formula = rewriteBoundFormula(formula, at, at,
+        { kind: "renameColumns", table: original.name, names }, { table: original.name });
+    if (renamedTable) {
+        const bindings = nameBindings(shared.sheets.map(workbookSheetMetadata),
+            (shared.definedNames ?? []) as unknown as WorkbookDefinedName[]);
+        formula = rewriteBoundFormula(formula, at, at, { kind: "renameTable", from: original.name, to: table.name }, {
+            ...bindings, table: original.name,
+            isTableName: (token, owner, book) => token.toUpperCase() === original.name.toUpperCase() &&
+                bindings.resolveName!(token, owner, false, book) === undefined,
+        });
+    }
+    return formula;
 }
 const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
@@ -20,7 +89,7 @@ export const isRange = (op: OpEnvelope): boolean => op.payload.kind === "map-set
 const key = (actor: string, seq: number) => actor + ":" + seq;
 const sameRange = (a: WorkbookSheetRange, b: WorkbookSheetRange) => a.sheetId === b.sheetId && a.from.column === b.from.column &&
     a.to.column === b.to.column && a.from.row === b.from.row && a.to.row === b.to.row;
-const within = (item: Entry, row: number, column: number): boolean => {
+export const rangeWritesCell = (item: Entry, row: number, column: number): boolean => {
     const { data, order, matches } = item;
     if (!covers(data.range, row, column)) return false;
     if (order) return order[row - data.range.from.row] !== row;
@@ -67,6 +136,7 @@ function* affected(entry: Entry): Generator<string> {
     }
 }
 
+type ProjectionStore = Pick<ColumnarWorkbookStore, "strings" | "sheet" | "shared">;
 type SourceReader = (id: string, before: CatalogVersion) => Promise<ColumnarTile>;
 interface PackedColumn {
     readonly type: number;
@@ -158,7 +228,36 @@ export class WorkbookRangeJournal {
     private version = 0;
     get generation(): number { return this.version; }
     constructor(private readonly source: SourceReader) {}
-    get chunks(): readonly string[] { return [...new Set([...this.entries.values()].map(entry => entry.op.chunkId))]; }
+    get chunks(): readonly string[] {
+        const ids = new Set<string>();
+        for (const { op, calculated } of this.entries.values()) {
+            ids.add(op.chunkId);
+            if (calculated) ids.add(calculated.chunkId);
+        }
+        return [...ids];
+    }
+    // A loaded formula belonging to a compact column remains a projection.
+    // Materializing it as an individual write would mask later undo/redo.
+    calculatedFormula(id: string, tile: ColumnarTile, row: number, column: number, sheets: WorkbookSharedData["sheets"]) {
+        if (!this.index.has(id)) return;
+        const op = this.winner(id, row, column);
+        if (!op || newerPhysical(tile, tileOffset(row, column), op)) return;
+        const item = this.entries.get(key(op.opId.actor, op.opId.seq));
+        const template = item && retainedTemplate(columnTemplate(item, sheets), row);
+        return template && copyFormula(template.formula, template.origin, { row, column });
+    }
+    rebindColumns(store: ColumnarWorkbookStore, previous: WorkbookSharedData): void {
+        if (!this.index.size) return;
+        for (const [id, tile] of store.tiles) {
+            if (!tile.formulaAstIds || !this.index.get(id)?.some(item => item.calculated &&
+                columnTemplate(item, previous.sheets)?.formula !== columnTemplate(item, store.shared.sheets)?.formula)) continue;
+            for (const at of tile.cachedValues!.keys()) {
+                const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + (at >>> 8);
+                const formula = this.calculatedFormula(id, tile, row, column, store.shared.sheets);
+                if (formula) tile.formulaAstIds[at] = store.strings.intern(formula);
+            }
+        }
+    }
     private axes = new Map<string, AxisStep[]>();
     private formulas = new Map<string, Map<number, string>>();
     private removed = new WeakMap<ColumnarTile, Uint8Array>();
@@ -232,8 +331,8 @@ export class WorkbookRangeJournal {
         for (let i = 0; i < order.length; i++) destinations[order[i]! - first] = first + i;
         return destinations;
     }
-    stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
-        const journal = new WorkbookRangeJournal(this.source);
+    fork(source = this.source): WorkbookRangeJournal {
+        const journal = new WorkbookRangeJournal(source);
         for (const id of this.bases) journal.bases.add(id);
         journal.removed = this.removed;
         journal.axes = this.axes;
@@ -242,6 +341,10 @@ export class WorkbookRangeJournal {
         for (const [id, entry] of this.entries) journal.entries.set(id, entry);
         for (const [id, layers] of this.index) journal.index.set(id, layers.slice());
         for (const [id, decisions] of this.toggles) journal.toggles.set(id, decisions.slice());
+        return journal;
+    }
+    stage(entries: readonly Entry[], sources?: SortSources, localToggle = false): { journal: WorkbookRangeJournal; ids: Set<string> } {
+        const journal = this.fork();
         const ids = new Set<string>();
         for (const entry of entries) for (const id of journal.append(entry)) ids.add(id);
         if (sources && entries.length === 1 && entries[0]!.order) {
@@ -302,7 +405,7 @@ export class WorkbookRangeJournal {
         for (let at = 0; at < tile.types.length; at++) {
             if (removed && (removed[at] || tile.types[at] || tile.styleIds[at])) { yield at; continue; }
             const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + (at >>> 8);
-            if (active?.some(item => within(item, row, column))) yield at;
+            if (active?.some(item => rangeWritesCell(item, row, column))) yield at;
         }
     }
     winner(id: string, row: number, column: number): CatalogVersion | undefined {
@@ -320,11 +423,11 @@ export class WorkbookRangeJournal {
         const list = this.index.get(id);
         if (list) for (let i = list.length - 1; i >= 0; i--) {
             const entry = list[i]!;
-            if (this.active(entry) && within(entry, row, column)) return axis && compare(axis, entry.op) > 0 ? axis : entry.op;
+            if (this.active(entry) && rangeWritesCell(entry, row, column)) return axis && compare(axis, entry.op) > 0 ? axis : entry.op;
         }
         return axis;
     }
-    private async rows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number): Promise<RowBlock> {
+    private async rows(store: ProjectionStore, op: CatalogVersion, id: string, columns: number): Promise<RowBlock> {
         const cacheKey = key(op.opId.actor, op.opId.seq) + (op.ordinal === undefined ? "" : "." + op.ordinal) + "/" + id, cached = this.cache.get(cacheKey);
         if (cached) { this.cache.delete(cacheKey); this.cache.set(cacheKey, cached); return cached; }
         const pending = this.loading.get(cacheKey);
@@ -334,7 +437,7 @@ export class WorkbookRangeJournal {
         try { return await work; }
         finally { this.loading.delete(cacheKey); }
     }
-    private async loadRows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number, cacheKey: string): Promise<RowBlock> {
+    private async loadRows(store: ProjectionStore, op: CatalogVersion, id: string, columns: number, cacheKey: string): Promise<RowBlock> {
         const version = this.version, source = await this.source(id, op);
         await this.project(store, id, source, op);
         let block = packRows(source, columns);
@@ -360,7 +463,7 @@ export class WorkbookRangeJournal {
         }
         return block;
     }
-    private async projectAxis(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, all: AxisStep[], before?: CatalogVersion) {
+    private async projectAxis(store: ProjectionStore, id: string, tile: ColumnarTile, all: AxisStep[], before?: CatalogVersion) {
         let end = all.length;
         while (end && before && compare(all[end - 1]!.shift, before) >= 0) end--;
         if (!end) return;
@@ -429,7 +532,7 @@ export class WorkbookRangeJournal {
     }
     /** Project into an unpublished snapshot. No mutation of the source log,
      * per-cell clocks, or expansion of a whole-sheet edit into objects. */
-    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: CatalogVersion,
+    async project(store: ProjectionStore, id: string, tile: ColumnarTile, before?: CatalogVersion,
         visible?: { readonly row: number; readonly rows: number }): Promise<void> {
         const steps = this.axes.get(id);
         const axis = steps && await this.projectAxis(store, id, tile, steps, before);
@@ -442,6 +545,9 @@ export class WorkbookRangeJournal {
             const row1 = Math.min(range.to.row, tile.tileRow * 256 + 255, visible ? visible.row + visible.rows - 1 : Infinity);
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
             const blocks = new Map<number, RowBlock>();
+            const template = columnTemplate(item, store.shared.sheets);
+            const released = template && (row0 < template.origin.row || row1 > template.last)
+                ? releasedSeed(item, template.table, sheet.name, store.shared) : undefined;
             if (order) {
                 const sources = new Set<number>();
                 for (let row = row0; row <= row1; row++) {
@@ -453,7 +559,7 @@ export class WorkbookRangeJournal {
                     await Promise.all(list.slice(i, i + 8).map(async r => blocks.set(r, await this.rows(store, op, workbookTileId(sheet.sheetId, r, tile.tileCol), range.to.column + 1))));
             }
             for (let row = row0; row <= row1; row++) for (let column = column0; column <= column1; column++) {
-                if (!within(item, row, column)) continue;
+                if (!rangeWritesCell(item, row, column)) continue;
                 const at = tileOffset(row, column);
                 if (newerPhysical(tile, at, op)) continue;
                 if (order) {
@@ -487,7 +593,9 @@ export class WorkbookRangeJournal {
                         const base = seeds[0]!.value as number, step = seeds.length > 1 ? (seeds[1]!.value as number) - base : 1;
                         writeTileCell(tile, at, { value: base + ((options.axis === "row" ? row : column) - source.from[options.axis]) * step, styleId: style }, store.strings);
                     } else if (original.formula) {
-                        const formula = copyFormula(original.formula, { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
+                        const retained = retainedTemplate(template, row);
+                        const formula = copyFormula(retained?.formula ?? released ?? original.formula,
+                            retained?.origin ?? { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
                         writeTileCell(tile, at, { formula, value: null, styleId: style }, store.strings);
                     } else {
                         writeTileCell(tile, at, original, store.strings);

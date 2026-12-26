@@ -1,4 +1,4 @@
-import { WorkbookErrorValueSchema } from "../../contracts/workbook.js";
+import { WorkbookErrorValueSchema, type WorkbookSheet } from "../../contracts/workbook.js";
 import type { KernelValue } from "../../kernel/types.js";
 import type { ChunkPackageStore } from "../../chunk-package/store.js";
 export const TILE_ROWS = 256;
@@ -18,6 +18,11 @@ export interface WorkbookCell {
     readonly formula?: string;
     readonly error?: boolean;
     readonly styleId?: number;
+}
+export interface RangeFormulaUpdate {
+    readonly at: import("../reference.js").WorkbookReferenceLocation;
+    readonly expression?: string;
+    readonly result?: { readonly value: WorkbookCellValue; readonly error: boolean };
 }
 export interface ColumnarTile {
     readonly tileRow: number;
@@ -72,6 +77,10 @@ export interface WorkbookSheetDescriptor {
     readonly defaultColumnWidth?: number;
     readonly metadata?: KernelValue;
 }
+export function workbookSheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
+  const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
+  return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
+}
 export interface WorkbookAssetReference {
     readonly sha256: string;
     readonly byteLength: number;
@@ -105,7 +114,7 @@ export interface WorkbookSharedData {
     readonly auxiliaryContent?: string;
     readonly definedNames?: KernelValue;
     readonly numberFormats?: KernelValue;
-    readonly calculatedResults?: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
+    readonly calculatedResults?: readonly RangeFormulaUpdate[];
     readonly formulaIndex?: readonly {
         readonly sheetId: string;
         readonly row: number;

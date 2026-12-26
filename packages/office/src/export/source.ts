@@ -33,7 +33,7 @@ export function sourceText(node: SourceNode): string {
   return node.children.map(sourceText).join("");
 }
 
-type SourceKind = "document" | "presentation" | "workbook-content";
+type SourceKind = "document" | "presentation";
 
 function buildSource(limits: DocumentReadLimits, kind: SourceKind, walk: (visitor: ContentTreeVisitor) => void): SourceTree {
   const byId = new Map<string, SourceElement>(), elements: SourceElement[] = [];

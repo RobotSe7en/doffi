@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS } from "../../../packages/core/src/index.js";
-import { createWorkbookCalculator, openDocument, readWorkbookRowVisibility } from "../../../packages/core/src/internal.js";
+import { createWorkbookCalculator, readWorkbookRowVisibility } from "../../../packages/core/src/internal.js";
 import type { WorkbookValue } from '../../../packages/core/src/index.js';
 import { scalarWorkbook } from '../shared/workbook-scalar-fixture.js';
 
@@ -30,9 +30,9 @@ for (const table of [false, true]) test.each([
 ] as const)(`${table ? 'table' : 'ordinary'} list filter matches current display format: %s %j %s`, async (code, value, selected, locale, system) => {
   const s = setup(code, value, selected, table, false, locale, system), calculator = createWorkbookCalculator(s);
   try {
-    const source = s.serialize(), calculation = calculator.calculateSync(); expect(calculator.getCell({ sheetId: 'sheet-1', row: 0, column: 3 })).toMatchObject({ value: number(10) });
+    const source = s.sourceBytes(), calculation = calculator.calculateSync(); expect(calculator.getCell({ sheetId: 'sheet-1', row: 0, column: 3 })).toMatchObject({ value: number(10) });
     const rows = await readWorkbookRowVisibility(s, { ...DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS, documentId: 'scalar-kernel', revision: 0, sheetId: 'sheet-1', from: 1, to: 1 }, { calculation });
-    expect(rows.rows).toEqual([{ row: 1, hidden: false, filtered: false }]); expect(s.serialize()).toEqual(source);
+    expect(rows.rows).toEqual([{ row: 1, hidden: false, filtered: false }]); expect(s.sourceBytes()).toEqual(source);
   } finally { calculator.dispose(); }
 });
 test('retains native scalar spellings and rejects unrelated display labels', () => {
@@ -43,9 +43,9 @@ test('retains native scalar spellings and rejects unrelated display labels', () 
 test('format lookup work obeys the row-query step budget instead of building an unaccounted catalog', async () => {
   const s = setup('0.00', number(1), '1.00');
   {
-    const files = new Map(s.serialize()), metadata = JSON.parse(new TextDecoder().decode(files.get('metadata.json')!));
-    metadata.workbook.numberFormats.unshift(...Array.from({ length: 150 }, (_, index) => ({ formatId: 'unused-' + index, code: '0.000' })));
-    files.set('metadata.json', new TextEncoder().encode(JSON.stringify(metadata))); const model = openDocument(files, { kind: 'workbook' });
+    const model = s.withMetadata(metadata => {
+      metadata.workbook.numberFormats.unshift(...Array.from({ length: 150 }, (_, index) => ({ formatId: 'unused-' + index, code: '0.000' })));
+    });
     await expect(readWorkbookRowVisibility(model, { ...DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS, maxSteps: 100, documentId: 'scalar-kernel', revision: 0, sheetId: 'sheet-1', from: 1, to: 1 })).rejects.toMatchObject({ code: 'ResourceLimitExceeded' });
     const result = await readWorkbookRowVisibility(model, { ...DEFAULT_WORKBOOK_ROW_VISIBILITY_LIMITS, documentId: 'scalar-kernel', revision: 0, sheetId: 'sheet-1', from: 1, to: 1 });
     expect(result.rows[0]!.filtered).toBe(false); expect(result.steps).toBeGreaterThan(150);

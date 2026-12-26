@@ -1,20 +1,34 @@
 import { DocumentError } from "@doffi/core";
-import type { BrowserWorkbookVisualPayload } from "../../contracts.js";
+import type { WorkbookResolvedVisualRule } from "@doffi/core";
 import { WorkbookCanvasCellPainter } from "./cell-painter.js";
 import { paintWorkbookNativeVisual } from "./native-visual-rules.js";
+/** Current canonical rule projections for complete workbook output. */
+export interface WorkbookPrintOverlays {
+  readonly themeCss: string;
+  readonly sheets: readonly {
+    readonly sheetId: string;
+    readonly rules: readonly WorkbookResolvedVisualRule[];
+    readonly cells: readonly { readonly row: number; readonly column: number; readonly value: number; readonly ruleIds: readonly string[] }[];
+    readonly issues: readonly { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }[];
+  }[];
+  readonly maxPixels: number;
+  readonly maxNodes: number;
+  readonly scale: number;
+}
+
 /** Adds current native rule paint to full print pages without importing Office
  * again. Traversal includes each isolated print page's open shadow root. */
-export function paintWorkbookPrintVisuals(document: Document, payload: BrowserWorkbookVisualPayload): () => void {
+export function paintWorkbookPrintVisuals(document: Document, payload: WorkbookPrintOverlays): () => void {
   if (!Number.isSafeInteger(payload.maxPixels) || payload.maxPixels < 0 || !Number.isSafeInteger(payload.maxNodes) || payload.maxNodes < 1 || !Number.isFinite(payload.scale) || payload.scale < 1 || payload.scale > 4) throw new DocumentError("InvalidOperation", "Invalid workbook paint budget.");
   const roots: (Document | ShadowRoot)[] = [document], windows: HTMLElement[] = []; let nodes = 0;
   for (let index = 0; index < roots.length; index++) for (const element of roots[index]!.querySelectorAll<HTMLElement>("*")) { nodes++; if (element.shadowRoot) roots.push(element.shadowRoot); if (element.dataset.officeView === "workbook-window") windows.push(element); }
   const painter = new WorkbookCanvasCellPainter(document, { sheets: [], strings: [""], styles: [], dateSystem: "1900" }, payload.themeCss);
-  const plans: { cell: HTMLElement; value: number; rules: BrowserWorkbookVisualPayload["sheets"][number]["rules"]; width: number; height: number; rtl: boolean; alignment: string }[] = [];
+  const plans: { cell: HTMLElement; value: number; rules: WorkbookPrintOverlays["sheets"][number]["rules"]; width: number; height: number; rtl: boolean; alignment: string }[] = [];
   let pixels = 0;
   for (const sheet of payload.sheets) {
-    const points = new Map(sheet.cells.map(cell => [`${cell.row}.${cell.column}`, cell])), rules = new Map(sheet.rules.map(rule => [rule.ruleId, rule]));
+    const points = new Map(sheet.cells.map(cell => [cell.row * 16384 + cell.column, cell])), rules = new Map(sheet.rules.map(rule => [rule.ruleId, rule]));
     for (const window of windows) if (window.dataset.sheetId === sheet.sheetId) for (const cell of window.querySelectorAll<HTMLElement>('[data-office-view="workbook-cell"]')) {
-      const point = points.get(`${cell.dataset.row}.${cell.dataset.column}`); if (!point) continue;
+      const point = points.get(Number(cell.dataset.row) * 16384 + Number(cell.dataset.column)); if (!point) continue;
       const style = document.defaultView!.getComputedStyle(cell), width = Number.parseFloat(style.width), height = Number.parseFloat(style.height);
       if (!(width > 0 && height > 0)) continue;
       const selected = point.ruleIds.map(id => { const rule = rules.get(id); if (!rule) throw new DocumentError("InvalidDocument", "Missing resolved visual rule."); return rule; });

@@ -3,7 +3,7 @@ import { presentationDefinition, type PresentationDefinitionKind } from "./prese
 import { attachConditions, cellTarget, nodeTargets, rebaseChanges } from "./agent-scope.js";
 import type { AgentReadScope, AgentReadTarget } from "./agent-scope.js";
 import { DocumentError, decodeChunkManifest, readWordStyles, readPresentationStyles, readWorkbookStyles, workbookSemanticDefinition, readIndexedChunk, createDocumentKernel, projectWordChunk, projectSlideChunk, createWorkbookKernelSession, createWordKernelSession, createPresentationKernelSession, encodeOpLogFrame, encodeSyncFrame, checkWorkbookCoordinate, workbookTileId, validateKernelValue, parseWorkbookFormula, printWorkbookFormula, CellValueType } from "@doffi/core";
-import { WorkbookFormulaBridge } from "@doffi/core/internal";
+import { createWorkbookReferenceResolver } from "@doffi/core/internal";
 import type { ChunkPackageStore, ChunkManifest, KernelValue, OpEnvelope, VersionVector, WordNodeView, WordAnnotationView, WordFormat, WordParagraphProperties, PresentationTextFormat, SlideNodeView, SlideAnnotation, WorkbookCell, ItemId, KernelTextRun, WorkbookFormulaExpression, WordInlineRun, KernelMarkProjection } from "@doffi/core";
 import { DetachedChunkStore, assertPackageVersion, sameVector } from "./detached-store.js";
 export { readDocumentOutline } from "./outline.js";
@@ -128,12 +128,12 @@ function validatePatchOperation(change: AgentPatchOperation): void {
     if (change.op === "formatText")
         exactKeys(change.format, ["bold", "italic", "underline", "color", "fontSize", "ascii", "hAnsi", "eastAsia", "cs", "hyperlink", "revision"]);
 }
-function validateReferences(bridge: WorkbookFormulaBridge, sheetId: string, row: number, column: number, formula: string): void {
+function validateReferences(resolve: ReturnType<typeof createWorkbookReferenceResolver>, sheetId: string, row: number, column: number, formula: string): void {
     const origin = { sheetId, row, column }, ast = parseWorkbookFormula(formula, origin), pending: WorkbookFormulaExpression[] = [ast];
     while (pending.length) {
         const expression = pending.pop()!;
         if (["cell", "range", "axisRange", "structured", "name"].includes(expression.kind)) {
-            const result = bridge.model.resolveReference(printWorkbookFormula(expression, origin), origin);
+            const result = resolve(printWorkbookFormula(expression, origin), origin);
             if (result.kind !== "ranges")
                 fail("An Agent formula refers to an invalid sheet, name or coordinate.");
         }
@@ -553,7 +553,7 @@ export async function buildOpsFromAgentPatch(store: ChunkPackageStore, patch: Ag
             const cell = changes.find(change => change.op === "cell");
             await session.open(cell ? { sheetId: cell.sheetId, row: cell.row, column: cell.column, rows: 1, columns: 1 } : undefined);
         }
-        const references = manifest.kind === "workbook" ? new WorkbookFormulaBridge((session as ReturnType<typeof createWorkbookKernelSession>).store) : undefined;
+        const references = manifest.kind === "workbook" ? createWorkbookReferenceResolver((session as ReturnType<typeof createWorkbookKernelSession>).store) : undefined;
         const emitted = manifest.kind === "workbook" ? captured : detached.operations;
         const sources: AgentPatchOperation[] = [];
         for (const change of changes) {

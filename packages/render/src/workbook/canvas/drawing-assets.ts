@@ -11,8 +11,8 @@ const maxBytes = 64 * 1024 * 1024, maxPixels = 64 * 1024 * 1024, maxAssets = 256
  * media without serializing independent image requests. */
 export class WorkbookDrawingAssets {
   private readonly entries = new Map<string, ImageEntry>();
-  private descriptorSource: WorkbookAssetSource["snapshot"]["manifest"]["assets"] | undefined;
-  private descriptors = new Map<string, WorkbookAssetSource["snapshot"]["manifest"]["assets"][number]>();
+  private descriptorSource: WorkbookAssetSource["snapshot"]["assets"] | undefined;
+  private descriptors = new Map<string, WorkbookAssetSource["snapshot"]["assets"][number]>();
   private bytes = 0;
   private pixels = 0;
   private disposed = false;
@@ -21,7 +21,7 @@ export class WorkbookDrawingAssets {
     let released = false;
     const release = (): void => { if (released) return; released = true; for (const entry of pinned) entry.pins--; };
     if (paths.length > 5000) throw new DocumentError("ResourceLimitExceeded", "Drawing resources exceed their count budget.");
-    if (this.descriptorSource !== source.snapshot.manifest.assets) { this.descriptorSource = source.snapshot.manifest.assets; this.descriptors = new Map(this.descriptorSource.map(asset => [asset.path, asset])); }
+    if (this.descriptorSource !== source.snapshot.assets) { this.descriptorSource = source.snapshot.assets; this.descriptors = new Map(this.descriptorSource.map(asset => [asset.path, asset])); }
     const descriptors = this.descriptors;
     const groups = new Map<string, { path: string; paths: string[]; mimeType: string }>();
     for (const path of unique) {
@@ -45,7 +45,7 @@ export class WorkbookDrawingAssets {
             const [key, group] = pending[index++]!; check();
             let entry = this.entries.get(key);
             if (!entry) {
-              const request = { documentId: source.snapshot.manifest.documentId, revision: source.snapshot.manifest.revision, path: group.path, maxBytes: 8 * 1024 * 1024 };
+              const request = { documentId: source.snapshot.documentId, revision: source.snapshot.revision, path: group.path, maxBytes: 8 * 1024 * 1024 };
               const response = await Promise.race([source.readAsset(request, signal), cancelled]); check();
               checkWindowIdentity(response, source.snapshot);
               if (response.path !== group.path || !(response.bytes instanceof Uint8Array)) throw new DocumentError("InvalidDocument", "An image response differs from its request.");

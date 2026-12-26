@@ -112,7 +112,9 @@ describe("XLSX current structural source and native reopens", () => {
 
 it("rewrites calculated and total table formulas through axis, rename and deletion native reopens", async () => {
   const files = unzipSync(source("05-native-table")), part = Object.keys(files).find(path => /^xl\/tables\/[^/]+\.xml$/.test(path))!;
-  const tableXml = strFromU8(files[part]!).replace(/<tableColumn\b([^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/, '<tableColumn$1><calculatedColumnFormula>A2*2</calculatedColumnFormula><totalsRowFormula>SUM(A2:A4)</totalsRowFormula></tableColumn>');
+  // The first native column owns a label. Replace it with the formula
+  // source so the synthetic total has exactly one definition.
+  const tableXml = strFromU8(files[part]!).replace(/totalsRowLabel="[^"]*"/, 'totalsRowFunction="custom"').replace(/<tableColumn\b([^>]*?)(?:\/>|>[\s\S]*?<\/tableColumn>)/, '<tableColumn$1><calculatedColumnFormula>A2*2</calculatedColumnFormula><totalsRowFormula>SUM(A2:A4)</totalsRowFormula></tableColumn>');
   files[part] = strToU8(tableXml);
   const target = await opened(zipSync(files)), s = target.session, first = s.getStyles().workbook.sheets[0]!;
   await s.insertColumns(first.sheetId, 0);

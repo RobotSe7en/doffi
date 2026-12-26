@@ -87,7 +87,7 @@ it("bounds connected object sources and image reads while scrolling hundreds of 
     const result = await harness.page.evaluate<Record<string, any>>(`(async()=>{
       await window.openWorkbook();let e=window.__workbookUIEditor;const s=window.workbookSession,store=window.workbookStore;await e.dispose();
       const {tokens,themeCss}=await store.readStyles(),shared=tokens.workbook.data,native=shared.nativeMetadata,template=document.createElement('template');template.innerHTML=shared.auxiliaryContent;const content=template.content.querySelector('[data-office-kind="workbook-content"]'),original=native.objects.find(object=>object.kind==='text'),source=[...content.children].find(node=>node.dataset.nodeId===original.nodeId);
-      for(let i=0;i<300;i++){const clone=source.cloneNode(true),map=new Map();for(const node of [clone,...clone.querySelectorAll('[data-node-id]')]){const id=node.dataset.nodeId;map.set(id,id+'-offscreen-'+i);node.dataset.nodeId=map.get(id)}native.objects.push({...original,nodeId:clone.dataset.nodeId,anchor:{kind:'absolute',xPt:60,yPt:2000+i*100,widthPt:300,heightPt:90}});content.append(clone)}
+      for(let i=0;i<300;i++){const clone=source.cloneNode(true),map=new Map();for(const node of [clone,...clone.querySelectorAll('[data-node-id]')]){const id=node.dataset.nodeId;map.set(id,id+'-offscreen-'+i);node.dataset.nodeId=map.get(id)}native.objects.push({...original,nodeId:clone.dataset.nodeId,nativeId:'offscreen-'+i,anchor:{kind:'absolute',xPt:60,yPt:2000+i*100,widthPt:300,heightPt:90}});content.append(clone)}
       shared.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,themeCss+'[data-office-kind="text"] p,[data-office-kind="text"] span{font-family:"Doffi Missing Preview Face"!important;--office-font-ascii:"Doffi Missing Preview Face";--office-font-eastAsia:"Doffi Missing Preview Face"}');await s.dispose();const v=window.doffiWorkbook,session=v.createWorkbookKernelSession({actorId:'many-drawings',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();
       let observer;const watched=new Set(),count=root=>{let total=0;for(const element of root.querySelectorAll('*')){total++;if(element.shadowRoot){if(observer&&!watched.has(element.shadowRoot)){watched.add(element.shadowRoot);observer.observe(element.shadowRoot,{childList:true,subtree:true})}total+=count(element.shadowRoot)}}return total},reads=store.readRange.bind(store);let assetReads=0;store.readRange=async(...args)=>{assetReads++;return reads(...args)};
       let peak=0;observer=new MutationObserver(()=>{peak=Math.max(peak,count(document.getElementById('host')))});observer.observe(document.getElementById('host'),{childList:true,subtree:true});
@@ -188,6 +188,9 @@ it("displays cold and newly scrolled CAS pictures without hashes, overlaps image
         const clone=source.cloneNode(true);for(const node of [clone,...clone.querySelectorAll('[data-node-id]')])node.dataset.nodeId+='-cold-'+i;clone.querySelector('img').setAttribute('src',path);native.objects.push({...original,nodeId:clone.dataset.nodeId,nativeId:'cold-'+i,anchor:{kind:'absolute',xPt:20+i*80,yPt:2000,widthPt:50,heightPt:50}});content.append(clone)
       }
       shared.auxiliaryContent=template.innerHTML;await store.writeStyles(tokens,themeCss);await s.dispose();
+      const manifest=window.doffiWorkbook.decodeChunkManifest(await store.readManifest());
+      for (const {sha256,byteLength,mimeType} of Object.values(shared.assets)) manifest.assetIndex[sha256]={byteLength,mimeType};
+      await store.writeManifest(window.doffiWorkbook.encodeChunkManifest(manifest));
       let active=0,peak=0,reads=0;const read=store.readRange.bind(store);store.readRange=async(...args)=>{active++;reads++;peak=Math.max(peak,active);try{await new Promise(resolve=>setTimeout(resolve,20));return await read(...args)}finally{active--}};
       const v=window.doffiWorkbook,session=v.createWorkbookKernelSession({actorId:'cold-pictures',store,clientOptions:{createWorker:()=>new Worker('/worker.js')}});await session.open();window.__workbookUIDigestCalls=0;
       const sheets=[],editor=new v.WorkbookEditorController(document.getElementById('host'),session,{onSheetChange:sheet=>sheets.push(sheet),onError:error=>window.__workbookErrors.push(String(error))});await editor.ready;
@@ -200,6 +203,46 @@ it("displays cold and newly scrolled CAS pictures without hashes, overlaps image
     expect(result.readyImages).toBe(1); expect(result.coldDigest).toBe(0); expect(result.visibleImages).toBe(4); expect(result.decoded).toBe(true); expect(result.scrollDigest).toBe(0);
     expect(result.reads).toBe(5); expect(result.peak).toBe(4); expect(result.blankFrames).toBe(0); expect(result.blankImages).toBe(0); expect(result.afterSwitch).toBe(1); expect(result.sheets[1]).toBe(result.blank);
     expect(result.errors).toEqual([]); expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
+it("keeps edited chart content through cell formatting and a Worker flush", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate(async () => {
+      const app = window as any;
+      await app.openWorkbook();
+      const editor = app.__workbookUIEditor, session = app.workbookSession, sheetId = editor.surface.sheetId;
+      const shared = session.getStyles().workbook, nodeId = shared.nativeMetadata.charts[0].nodeId;
+      const root = editor.surface.element.querySelector("[data-doffi-workbook-drawings]").shadowRoot;
+      const matchAll = String.prototype.matchAll;
+      let scans = 0;
+      // Rebuilding the edited HTML scans its source for drawing segments,
+      // even if the resulting string is identical and the DOM stays cached.
+      String.prototype.matchAll = function (pattern: RegExp) {
+        if (String(this) === shared.auxiliaryContent) scans++;
+        return matchAll.call(this, pattern);
+      };
+      try {
+        await session.editDrawing(sheetId, { nodeId, chart: { title: "Edited title" } });
+        await editor.surface.settled();
+        const edited = scans;
+        scans = 0;
+        const unrelated = { row: 0, column: 0 }, plotted = { row: 1, column: 1 };
+        await session.formatRanges([{ sheetId, from: unrelated, to: unrelated }], { color: "#123456" });
+        await editor.surface.settled();
+        await session.flush();
+        await session.formatRanges([{ sheetId, from: plotted, to: plotted }], {}, { numberFormatCode: "0.00000" });
+        await editor.surface.settled();
+        return { edited, scans, title: root.textContent.includes("Edited title"), errors: app.__workbookErrors };
+      } finally {
+        String.prototype.matchAll = matchAll;
+        await editor.dispose(); await session.dispose();
+      }
+    });
+    expect(result.edited).toBeGreaterThan(0);
+    expect(result).toMatchObject({ scans: 0, title: true, errors: [] });
+    expect(harness.errors).toEqual([]);
   } finally { await harness.close(); }
 }, 120000);
 

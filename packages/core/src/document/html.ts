@@ -144,10 +144,8 @@ function cloneParse5Document(
   return out;
 }
 
-/** The same scriptless HTML boundary serves document bodies and bounded
- * workbook object/comment content. Cell chunks retain their compact parser. */
 export interface HtmlSourceDescriptor {
-  readonly kind: "document" | "presentation" | "workbook-content";
+  readonly kind: "document" | "presentation";
   readonly entrypoint: string;
   readonly styles: readonly string[];
   readonly assets: DeepReadonly<ContentDocumentManifest["assets"]>;
@@ -323,7 +321,7 @@ export function validateTree(
         invalid("Document node identities belong inside the body root.");
       if (
         inBody &&
-        (manifest.kind === "workbook-content" || !structuralTags.has(tag)) &&
+        !structuralTags.has(tag) &&
         nodeId === undefined
       )
         invalid("A document element is missing its node identity.");

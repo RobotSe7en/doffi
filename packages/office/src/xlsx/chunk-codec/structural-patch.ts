@@ -5,7 +5,7 @@ import { writeCellLinks, writeObjectLinks } from "./hyperlink-patch.js";
 import { builtInPrintNames,writePrintProperties,writePrintOptions } from "./print-patch.js";
 import { patchWorksheetAxisSizes } from "./axis-patch.js";
 import { DocumentError, rewriteWorkbookFormula, workbookSheetMetadata, excelColumnWidthPixels } from "@doffi/core";
-import { projectWorkbookPreview } from "@doffi/core/internal";
+import { projectWorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { DocumentReadLimits, WorkbookCoordinate, WorkbookDefinedName, WorkbookSheet, WorkbookTable, WorkbookCell, WorkbookSharedData, WorkbookSheetDescriptor, WorkbookAxisSize } from "@doffi/core";
 import { nativeXmlParser as parser } from "./native-xml.js";
 import { patchNativeDrawingAnchors } from "./drawing-patch.js";
@@ -397,12 +397,12 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
   };
   native.sheets.forEach(sheet => { if (currentParts.has(sheet.part)) assign(sheet.part, sheet); });
   const copyObjects = shared.sheets.some(s => s.drawingCopies?.length || s.drawingRemovals?.length);
-  const preview = copyObjects || (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookPreview(shared, "native-export", 0, "") : undefined;
+  const preview = copyObjects || (edits.length || shared.sheets.some(s => s.drawingChanges?.length)) && drawingParts.size ? projectWorkbookDisplayMetadata(shared, "native-export", 0, "") : undefined;
   for (const [part, owner] of owners) {
     const source = files.get(part); if (!source) continue;
     const patched = patchCoordinates(decodeUtf8(source), owner, edits, renames, limits);
     const sheetId = shared.sheets.find(sheet => sheet.nativePart === owner.part)?.sheetId ?? owner.sheetId;
-    files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.metadata.workbook, preview.annotations, limits) : patched));
+    files.set(part, encodeUtf8(preview && drawingParts.has(part) ? patchNativeDrawingAnchors(patched, sheetId, preview.workbook, preview.annotations, limits) : patched));
   }
   const copyContext = copyObjects ? { files, source: new Map(files), opc, types, collect, limits,
     workbook: shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata,
@@ -466,10 +466,10 @@ export function patchWorkbookStructure(files: Map<string, Uint8Array>, value: Wo
           if (target) return target;
           const item = relations.get(id);
           return item && !item.external && item.type === R + "/chart" ? item.target : undefined;
-        }, sheet, preview.metadata.workbook, limits);
+        }, sheet, preview.workbook, limits);
       }
       if (drawing && sheet.objectHyperlinks) {
-        const objects = (preview?.metadata.workbook.objects ?? (shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.objects ?? [])
+        const objects = (preview?.workbook.objects ?? (shared.nativeMetadata as unknown as import("@doffi/core").WorkbookMetadata)?.objects ?? [])
           .filter(o => o.sheetId === sheet.sheetId);
         writeObjectLinks(files, drawing, objects, sheet.objectHyperlinks, limits);
       }

@@ -41,14 +41,25 @@ export function appendWorkbookAccountingUnderlines(element: HTMLElement, text: H
     if (previous && rect.top < previous.bottom - Math.min(.1, (rect.bottom - rect.top) / 4, (previous.bottom - previous.top) / 4)) previous.bottom = Math.max(previous.bottom, rect.bottom);
     else lines.push({ top: rect.top, bottom: rect.bottom });
   }
-  const strokes = new Map<string, { bottom: number; size: number; color: string; kind: string }>();
+  type Stroke = { bottom: number; size: number; color: string; kind: string };
+  const strokes: Stroke[] = [];
+  const byLine = new Map<number, Map<string, Map<string, Stroke>>>();
   for (const rect of rectangles) if (rect.kind) {
     let low = 0, high = lines.length;
     while (low < high) { const mid = (low + high) >>> 1; if (lines[mid]!.bottom <= rect.top) low = mid + 1; else high = mid; }
     const line = lines[low]; if (!line) throw new DocumentError("InvalidOperation", "An accounting underline has no measured text line.");
-    const key = JSON.stringify([low, rect.color, rect.kind]); inspect(key.length);
-    const previous = strokes.get(key);
-    if (!previous || rect.size > previous.size) strokes.set(key, { bottom: line.bottom, size: rect.size, color: rect.color, kind: rect.kind });
+    inspect(rect.color.length + rect.kind.length);
+    let colors = byLine.get(low);
+    if (!colors) byLine.set(low, colors = new Map());
+    let kinds = colors.get(rect.color);
+    if (!kinds) colors.set(rect.color, kinds = new Map());
+    const previous = kinds.get(rect.kind);
+    if (previous) previous.size = Math.max(previous.size, rect.size);
+    else {
+      const stroke = { bottom: line.bottom, size: rect.size, color: rect.color, kind: rect.kind };
+      strokes.push(stroke);
+      kinds.set(rect.kind, stroke);
+    }
   }
   const cosine = Math.cos(angle), sine = Math.sin(angle);
   const corners = [[0, 0], [width, 0], [0, height], [width, height]].map(([px, py]) => (px! - x) * cosine + (py! - y) * sine);

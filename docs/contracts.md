@@ -27,6 +27,14 @@ export function acceptManifest(value: unknown, authorizedId: string): ChunkManif
 
 Core 的 `schemas/*.json` 按导出表逐个提供，包含资产、文档清单、元数据、锚点、批注和错误等结构。`DocumentManifest` 与分块清单 `ChunkManifest` 的用途不同，不能互相断言。
 
+`WorkbookManifestSchema` 仍可校验清单结构。内部文档模型和默认文档 ZIP 写入接口拒绝结构有效的 v1 HTML 工作簿，返回 `UnsupportedFormat`。结构损坏的清单返回 `InvalidDocument`。现有 XLSX 使用[原生导入](office-codecs.md)，列式工作簿使用 `WorkbookPackageStore`。
+
+## 托管打印契约
+
+`@doffi/render` 与 `@doffi/render/contracts` 均导出 `BrowserRenderBridge` 和 `BrowserWorkbookPackage` 类型。桥接实现必须提供 `mountWorkbook(input: BrowserWorkbookPackage, options?: RenderOptions): Promise<BrowserRenderResult>`。输入包含清单、样式、主题、分块快照与操作日志，以及授权的显示资源。每个分块的快照和日志字段均可选。
+
+旧 `mount`、`paintWorkbookVisuals` 及 `@doffi/render/internal` 已删除。应用通过 [Node 输出接口](rendering.md)提交存储与打印选项。内部读取视图和展示元数据不进入公开声明。
+
 ## 变更检查
 
 新增公开能力时同步更新显式出口、声明与[打包消费测试](../tests/fidelity/core-contracts/package-consumption.test.ts)。内部路径和内部实现类型都要经过[两层门禁](../scripts/check-declarations.mjs)。更新已有消费者见[迁移表](api-migration.md)。

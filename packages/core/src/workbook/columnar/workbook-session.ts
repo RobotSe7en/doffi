@@ -1,3 +1,5 @@
+import { samePlainValue } from "../../internal/plain.js";
+import { WorkbookReadConflict } from "./read-view.js";
 import { transferDrawings, drawingSources, type DrawingTransfer } from "./drawing-transfer.js";
 import { applyChartEdit, editWorkbookDrawing, drawingEditSchema, rewriteDrawingSeries, type WorkbookDrawingEdit } from "./drawings.js";
 import { planTable, tableEditSchema, tableReferences, type WorkbookTableEdit } from "./tables.js";
@@ -7,9 +9,10 @@ import type { WorkbookClearOptions, WorkbookGridPaste, WorkbookPasteOptions, Wor
 import { ownWorkbookRecord, areaKey } from "./owned-record.js";
 import { editName, type WorkbookNameEdit } from "./names.js";
 import { changeRule, containsValidation, workbookRuleVersion } from "./rules.js";
+import { admitWorkbookData } from "./admission.js";
 import { changePrint } from "./print.js";
 import { cloneWorkbookComments, editWorkbookComments, commentEditSchema, type WorkbookCommentEdit } from "./comments.js";
-import { structureCommand, structureProposal, rebaseSuggestion } from "./structure-proposals.js";
+import { structureCommand, structureProposal, rebaseSuggestion, workbookAxisTransition } from "./structure-proposals.js";
 import type { WorkbookStructureCommand, WorkbookStructureProposalOptions, WorkbookSuggestionAnchor, WorkbookProposalOrigin } from "./structure-proposals.js";
 import { BitSet } from "./bitset.js";
 import type { WorkbookScaleStatistics } from "../rule-reader.js";
@@ -19,17 +22,16 @@ import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./
 import type { SortColumn, TileScanner } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
 import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuery } from "./range-plan.js";
-import { WorkbookRangeJournal, SortSources, isRange } from "./range-journal.js";
+import { WorkbookRangeJournal, SortSources, bindTableFills, isRange, rangeWritesCell } from "./range-journal.js";
 import type { Entry as RangeEntry } from "./range-journal.js";
 import type { ColumnarTile } from "./types.js";
 import { readTileCell, writeTileCell } from "./tile.js";
 import { semanticSelection } from "../../kernel/semantic-slice.js";
 import type { SemanticDefinitionKind, SemanticSliceQuery, SemanticSliceResult } from "../../kernel/types.js";
-import { WorkbookAutoFilterSchema } from "../../contracts/workbook-tables.js";
 import type { WorkbookAutoFilter, WorkbookTable, WorkbookDefinedName, WorkbookSheet } from "../../contracts/workbook.js";
 import { SourceStyleResolver } from "../../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../../document/validation.js";
-import { workbookStyleKey } from "./string-pool.js";
+import { StringInternPool, workbookStyleKey } from "./string-pool.js";
 import { unpackWorkbookCellOperation, packWorkbookCellOperations } from "./cell-operations.js";
 import { prepareWorkbookFill } from "./fill.js";
 import type { WorkbookFillOptions } from "./fill.js";
@@ -49,11 +51,11 @@ import { WorkbookSheetSchema } from "../../contracts/workbook.js";
 import { checkWorkbookCoordinate } from "./types.js";
 import { WorkbookVisualRuleEngine } from "./visual-rules.js";
 import type { WorkbookVisualRuleReadResponse } from "./visual-rules.js";
-import { DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules } from "../rule-reader.js";
+import { createRuleBudget, DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules, type RuleBudget } from "../rule-reader.js";
 import type { WorkbookRuleReadResponse } from "../rule-reader.js";
-import { workbookExpressionDependencies } from "../expression-dependencies.js";
+import { filterInputs, workbookExpressionDependencies } from "../expression-dependencies.js";
 import { copyFormula } from "../formula-rewrite.js";
-import { encodeFilterRows, WorkbookFilterEngine, createWorkbookFilterState, validateWorkbookFilterState } from "./filter-state.js";
+import { admitAutoFilter, encodeFilterRows, WorkbookFilterEngine, createWorkbookFilterState, validateWorkbookFilterState } from "./filter-state.js";
 import type { WorkbookFilterState, WorkbookFilterRecord } from "./filter-state.js";
 import { parseFormula } from "../formula.js";
 import { rewriteFormula } from "../formula-rewrite.js";
@@ -61,8 +63,9 @@ import { resolveWorkbookSortLayout } from "../sort-layout.js";
 import type { WorkbookAxisSize, WorkbookFilter, WorkbookSheetRange } from "./types.js";
 import { createWorkbookWorkerSession } from "./worker.js";
 import type { WorkbookWorkerClientOptions } from "./worker.js";
-import { ColumnarWorkbookStore } from "./columnar-store.js";
-import { WorkbookFormulaBridge } from "./formula-bridge.js";
+import type { ColumnarWorkbookStore } from "./columnar-store.js";
+import { SessionColumnarStore } from "./session-store.js";
+import { WorkbookFormulaEngine } from "./formula-engine.js";
 import { prepareWorkbookTileReplay, winsCell } from "./tile-replay.js";
 import type { WorkbookCellOperationValue } from "./cell-operations.js";
 import { encodeWorkbookTile } from "./codec.js";
@@ -78,12 +81,26 @@ import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
 import { createWorkbookChartSource } from "../chart-source.js";
 import type { WorkbookChartReadRequest, WorkbookChartReadResponse } from "../chart-source.js";
-import { projectWorkbookPreview, shiftWorkbookDrawingAnchor, workbookDrawingAxis } from "./preview.js";
+import { type WorkbookDisplayMetadata, projectWorkbookDisplayMetadata, shiftWorkbookDrawingAnchor, workbookDisplayAppearance, workbookDrawingAxis } from "./preview.js";
 import type { WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
-import type { LegacyWorkbookSnapshot } from "../../runtime.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
+function axisShiftsChanged(a: readonly WorkbookAxisEdit[], b: readonly WorkbookAxisEdit[]): boolean {
+    return a.length !== b.length || a.some(({ shift }, i) =>
+        shift?.clock !== b[i]?.shift?.clock || shift?.opId.actor !== b[i]?.shift?.opId.actor || shift?.opId.seq !== b[i]?.shift?.opId.seq);
+}
+function changedHeader(sheet: WorkbookSharedData["sheets"][number], edit: WorkbookCellOperationValue): WorkbookTable | undefined {
+    const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+    if (!tables) return;
+    const { row, column, cell } = edit;
+    for (const table of tables) {
+        const { from, to } = table.range;
+        if (table.header && row === from.row && column >= from.column && column <= to.column &&
+            (cell.formula || cell.error || cell.value !== table.columns[column - from.column]!.name)) return table;
+    }
+    return undefined;
+}
 function waitForPreviewRead<T>(work: Promise<T>, signal?: KernelAbortSignal): Promise<T> {
     if (!signal) return work;
     return new Promise((resolve, reject) => {
@@ -105,6 +122,7 @@ interface StructuralStep {
 }
 interface RangeFormulaRead {
     readonly revision: number;
+    readonly visibility: number;
     readonly dependencies: readonly WorkbookSheetRange[];
     // Keep foreground changes only until the rewritten references are known.
     pendingWrites?: WorkbookSheetRange[];
@@ -114,8 +132,12 @@ interface RangePublication {
     readonly journal: WorkbookRangeJournal;
     readonly ids: Set<string>;
     readonly replacements: Map<string, ColumnarTile>;
-    readonly formulas: readonly import("./formula-bridge.js").RangeFormulaUpdate[];
+    readonly formulas: readonly import("./types.js").RangeFormulaUpdate[];
     readonly sourceClock: number;
+}
+interface HeaderClaim {
+    sheetId: string; row: number; column: number; name: string; id: string;
+    winner?: CatalogVersion; cell?: WorkbookCell;
 }
 interface Edit {
     readonly rangePlan?: { readonly range: WorkbookSheetRange; readonly target: number };
@@ -159,18 +181,27 @@ export interface WorkbookKernelSessionOptions {
     /** Limit for clean, reloadable tiles. An explicit request can be larger. */
     readonly maxResidentTiles?: number;
 }
+// An output job owns its calculation context. Loading saved tiles, replaying
+// the journal and projecting a viewport must never publish an incidental batch.
+const deferCalculation = Symbol();
+export function createWorkbookReadSession(store: WorkbookKernelSessionOptions["store"]): WorkbookKernelSession {
+    const options = { store, actorId: "workbook-reader", clientOptions: { inlineFallback: true }, [deferCalculation]: true };
+    return new WorkbookKernelSession(options);
+}
+
 /** Tile bases never become CRDT maps: only edited coordinates carry OpEnvelope/LWW stamps. */
 export class WorkbookKernelSession {
     private viewRevision = 0;
-    private chartPreview: { revision: number; snapshot: LegacyWorkbookSnapshot } | undefined;
-    private chartTiles: { chunks: ChunkManifest["chunkIndex"]; index: WorkbookDependencyIndex } | undefined;
+    private visibilityRevision = 0;
+    private chartPreview: WorkbookDisplayMetadata["workbook"] | undefined;
+    private chartTiles: { chunks: ChunkManifest["chunkIndex"]; journal: WorkbookRangeJournal; generation: number; pending: number; index: WorkbookDependencyIndex } | undefined;
     get previewRevision(): number { return this.viewRevision; }
     private manifest!: ChunkManifest;
     private tokens!: ChunkStyleTokens;
     private themeCss = "";
     private sharedStyles!: WorkbookSharedData;
-    private engine!: ColumnarWorkbookStore;
-    private formulas!: WorkbookFormulaBridge;
+    private engine!: SessionColumnarStore;
+    private formulas!: WorkbookFormulaEngine;
     private filterState!: WorkbookFilterEngine;
     private visualRules!: WorkbookVisualRuleEngine;
     private sequence = 0;
@@ -185,8 +216,13 @@ export class WorkbookKernelSession {
     private readonly clean = new Set<string>();
     private writing = false;
     private projectingAxes = false;
+    private readonly deferred: boolean;
     private readonly loads = new Map<string, Promise<void>>();
     private readonly pending = new Map<string, OpEnvelope[]>();
+    // A range can evict a new physical cell before its first snapshot. Index
+    // only main-branch cell writes, never a range owner or suggestion alone.
+    private readonly pendingCellTiles = new Set<string>();
+    private pendingTileGeneration = 0;
     private readonly history = new BoundedSyncHistory(op => op.actorKind === "system");
     private readonly undoSteps: Edit[][] = [];
     private readonly redoSteps: Edit[][] = [];
@@ -235,6 +271,7 @@ export class WorkbookKernelSession {
     private readonly disconnectors: (() => void)[] = [];
     private syncQueue: Promise<void> = Promise.resolve();
     constructor(readonly options: WorkbookKernelSessionOptions) {
+        this.deferred = deferCalculation in options;
         if (!options.actorId)
             throw new Error("Actor identity required.");
         if (options.maxResidentTiles !== undefined && (!Number.isSafeInteger(options.maxResidentTiles) || options.maxResidentTiles < 1))
@@ -248,6 +285,16 @@ export class WorkbookKernelSession {
     get suggestionVersion(): number { return this.overlayVersion; }
     getStyles() { return { tokens: this.tokens, themeCss: this.themeCss, workbook: this.sharedStyles }; }
     getManifest(): ChunkManifest { return this.manifest; }
+    private createStore(shared: WorkbookSharedData, previous?: ColumnarWorkbookStore): SessionColumnarStore {
+        const session = this;
+        return new SessionColumnarStore(shared, {
+            get formulas() { return session.formulas; },
+            get chunks() { return session.manifest.chunkIndex; },
+            get journal() { return session.journal; },
+            pendingCellTiles: this.pendingCellTiles,
+            get pendingTileGeneration() { return session.pendingTileGeneration; },
+        }, previous);
+    }
     async open(firstViewport?: WorkbookViewport): Promise<void> {
         this.manifest = decodeChunkManifest(await this.options.store.readManifest());
         if (this.manifest.kind !== "workbook")
@@ -256,25 +303,33 @@ export class WorkbookKernelSession {
         this.tokens = styles.tokens;
         this.themeCss = styles.themeCss;
         const shared = readWorkbookStyles(this.tokens);
+        const admittedSheets = admitWorkbookData(shared, this.manifest, this.themeCss);
         if (shared.retiredAgentStyles) this.retiredAgentStyles = new Set(shared.retiredAgentStyles);
         this.sharedStyles = shared; this.chartPreview = undefined; this.chartTiles = undefined;
-        this.engine = new ColumnarWorkbookStore(shared);
+        this.engine?.retire();
+        this.engine = this.createStore(shared);
         for (const size of shared.axisSizes ?? []) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
-        this.formulas = new WorkbookFormulaBridge(this.engine, this.options.hostLocale);
+        this.formulas = new WorkbookFormulaEngine(this.engine, this.options.hostLocale);
         this.formulas.restoreResults(shared.calculatedResults ?? []);
-        this.filterState = new WorkbookFilterEngine(this.engine, this.formulas);
-        this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
+        this.filterState = new WorkbookFilterEngine(this.engine, this.formulas, areas => this.loadAreas(areas));
+        this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         this.history.seed(this.manifest.versionVector);
         this.journal.bind(shared, Object.keys(this.manifest.versionVector).length <= 1);
+        const fills: RangeEntry[] = [], catalogs: OpEnvelope[] = [];
         for (const id of shared.rangeChunks ?? []) {
             if (!this.manifest.chunkIndex[id]) throw new Error("Missing range journal.");
             const { opLog } = await this.options.store.readChunk(id);
-            for (const op of opLog ? decodeOpLogFrame(opLog) : []) if (isRange(op)) {
+            for (const op of opLog ? decodeOpLogFrame(opLog) : []) {
+                if (op.payload.kind === "map-set" && op.payload.key === "catalog") catalogs.push(op);
+                if (!isRange(op)) continue;
                 if (op.chunkId !== id) throw new Error("Invalid range journal owner.");
-                this.journal.append(this.journal.prepare(this.engine, op, true));
+                const entry = this.journal.prepare(this.engine, op, true);
+                this.journal.append(entry);
+                if (entry.data.kind === "fill") fills.push(entry);
                 this.history.observe(op);
             }
         }
+        bindTableFills(fills, catalogs);
         this.publishedSequence = this.sequence = this.manifest.allocationHighWater?.actors[this.options.actorId] ?? this.manifest.versionVector[this.options.actorId] ?? 0;
         this.clock = this.manifest.allocationHighWater?.clock ?? 0;
         if (shared.pendingStructure) {
@@ -292,6 +347,33 @@ export class WorkbookKernelSession {
                         if (op.payload.kind === "map-set" && op.payload.key === "structure") structureProposal(op);
                         this.apply(op);
                     }
+                }
+            }
+        }
+        // Admit only the header tiles, after journal replay. Group shared
+        // tiles and bound both concurrent host reads and transient residency.
+        const headers = new Map<string, { sheetId: string; table: WorkbookTable; start: number; end: number }[]>();
+        for (const { sheetId, tables } of admittedSheets) for (const table of tables ?? []) if (table.header) {
+            const { from, to } = table.range;
+            for (let start = from.column; start <= to.column;) {
+                const id = workbookTileId(sheetId, from.row >>> 8, start >>> 5);
+                if (!this.hasTileSource(id)) throw new DocumentError("InvalidDocument", "Missing table header tile.");
+                const spans = headers.get(id) ?? [], end = Math.min(to.column + 1, (start >>> 5) * 32 + 32);
+                spans.push({ sheetId, table, start, end });
+                headers.set(id, spans);
+                start = end;
+            }
+        }
+        const ids = [...headers.keys()];
+        for (let i = 0; i < ids.length; i += 16) {
+            const batch = ids.slice(i, i + 16);
+            await this.ensureChunksLoaded(batch);
+            for (const id of batch) for (const { sheetId, table, start, end } of headers.get(id)!) {
+                const { row, column } = table.range.from;
+                for (let c = start; c < end; c++) {
+                    const cell = this.engine.getCell(sheetId, row, c);
+                    if (cell.formula || cell.error || cell.value !== table.columns[c - column]!.name)
+                        throw new DocumentError("InvalidDocument", "A table column name must match its constant text header cell.");
                 }
             }
         }
@@ -336,11 +418,17 @@ export class WorkbookKernelSession {
             this.engine.evictionVersion++;
         }
     }
+    private needsProjection(id: string): boolean {
+        return this.journal.has(id) || this.pendingCellTiles.has(id);
+    }
+    private hasTileSource(id: string): boolean {
+        return !!this.manifest.chunkIndex[id] || this.needsProjection(id);
+    }
     async ensureChunksLoaded(ids: readonly string[]): Promise<void> {
         this.check();
         for (let start = 0; start < ids.length; start += 16) {
             const batch = ids.slice(start, start + 16);
-            const projected = batch.filter(id => this.journal.has(id) && !this.engine.tiles.has(id) && !this.loads.has(id));
+            const projected = batch.filter(id => this.needsProjection(id) && !this.engine.tiles.has(id) && !this.loads.has(id));
             if (projected.length) {
                 const load = this.loadProjections(projected);
                 for (const id of projected) this.loads.set(id, load);
@@ -367,23 +455,29 @@ export class WorkbookKernelSession {
     }
     /** Reconstruct a sort source at its logical time, without replaying
      * application events, histories or overlay side effects. */
-    private async readRangeBase(id: string, before?: CatalogVersion, extra: readonly OpEnvelope[] = []): Promise<ColumnarTile> {
+    private async readRangeBase(id: string, before?: CatalogVersion, extra: readonly OpEnvelope[] = [], strings = this.engine.strings): Promise<ColumnarTile> {
         const owner = /[.]t([0-9]+)[.]([0-9]+)$/.exec(id);
         if (!owner) throw new Error("Invalid range tile identity.");
         const indexed = !!this.manifest.chunkIndex[id], source = indexed ? await this.options.store.readChunk(id) : undefined;
         this.check();
         if (indexed && !source?.snapshot) throw new Error("Missing range tile snapshot.");
-        const ops = source?.opLog ? [...decodeOpLogFrame(source.opLog)] : [];
-        ops.push(...this.pending.get(id) ?? [], ...extra.filter(op => op.chunkId === id));
-        const pools = { strings: this.engine.strings.size, styles: this.engine.styles.size, hasCatalog: !!this.sharedStyles.catalogStamp };
-        const { tile, cells } = prepareWorkbookTileReplay(source?.snapshot ?? encodeWorkbookTile(createColumnarTile(Number(owner[1]), Number(owner[2]))), id, ops, pools);
+        const pools = { strings: strings.size, styles: this.engine.styles.size, hasCatalog: !!this.sharedStyles.catalogStamp };
+        const pending = this.pending.get(id) ?? [];
+        const replay = source?.snapshot && prepareWorkbookTileReplay(source.snapshot, id,
+            source.opLog ? [...decodeOpLogFrame(source.opLog), ...pending] : pending, pools);
+        const tile = replay?.tile ?? createColumnarTile(Number(owner[1]), Number(owner[2]));
+        const cells = replay?.cells ?? new Map<OpEnvelope, readonly WorkbookCellOperationValue[]>();
+        // Pending writes and the current frame have already passed preflight
+        // against their own style catalogs, which can extend the stored pool.
+        if (!replay) for (const op of pending) cells.set(op, unpackWorkbookCellOperation(op));
+        for (const op of extra) if (op.chunkId === id) cells.set(op, unpackWorkbookCellOperation(op));
         if (tile.tileRow !== Number(owner[1]) || tile.tileCol !== Number(owner[2])) throw new Error("Range source identity mismatch.");
         for (const [op, writes] of cells) {
             if (op.branchId !== "main" || before && !winsCell(before, { ...op.opId, clock: op.clock })) continue;
             for (const { row, column, cell, source } of writes) {
                 const at = tileOffset(row, column), old = tile.clocks.get(at);
                 if (old && !winsCell(op, old)) continue;
-                writeTileCell(tile, at, cell, this.engine.strings);
+                writeTileCell(tile, at, cell, strings);
                 tile.clocks.set(at, { ...op.opId, clock: op.clock, ...(source !== undefined ? { source } : {}) });
             }
         }
@@ -410,19 +504,19 @@ export class WorkbookKernelSession {
             for (const at of tile.cachedValues?.keys() ?? [])
                 locations.push({ sheetId, row: tile.tileRow * 256 + at % 256, column: tile.tileCol * 32 + (at >>> 8) });
         }
-        if (locations.length && !this.projectingAxes) {
+        if (!this.deferred && locations.length && !this.projectingAxes) {
             await this.loadAreas(this.formulas.requiredAreas(locations));
             this.formulas.recalculate(locations);
         }
     }
     /** Raw snapshot bytes go straight to the tile decoder exactly once. */
     private async loadChunk(id: string): Promise<void> {
-        if (this.journal.has(id)) return this.loadProjections([id]);
+        if (this.needsProjection(id)) return this.loadProjections([id]);
         if (!Object.prototype.hasOwnProperty.call(this.manifest.chunkIndex, id))
             throw new Error("Unindexed tile.");
         const source = await this.options.store.readChunk(id);
         this.check();
-        if (this.journal.has(id)) return this.loadProjections([id]);
+        if (this.needsProjection(id)) return this.loadProjections([id]);
         if (!source.snapshot)
             throw new Error("Missing tile snapshot.");
         const styleCount = this.engine.styles.size, operations = source.opLog ? decodeOpLogFrame(source.opLog) : [];
@@ -450,7 +544,9 @@ export class WorkbookKernelSession {
         }
         this.engine.tiles.set(id, tile);
         if (!tile.clocks.size && !operations.length) this.clean.add(id);
-        this.formulas.registerTile(sheet.sheetId, id);
+        // A saved batch describes the final expressions, after the delta log.
+        // Registering the historical base first would invalidate that evidence.
+        if (!this.deferred) this.formulas.registerTile(sheet.sheetId, id);
         const changed = new Map<string, {
             sheetId: string;
             row: number;
@@ -483,8 +579,9 @@ export class WorkbookKernelSession {
             }
             this.history.observe(op);
         }
+        if (this.deferred) this.formulas.registerTile(sheet.sheetId, id);
         this.filterState.updateTile(sheet.sheetId, tile.tileRow);
-        if (changed.size) {
+        if (!this.deferred && changed.size) {
             await this.loadAreas(this.formulas.candidateAreas([...changed.values()]));
             this.formulas.recalculate([...changed.values()].map(value => ({ sheetId: value.sheetId, row: value.row, column: value.column })));
         }
@@ -494,7 +591,7 @@ export class WorkbookKernelSession {
         for (let r = query.row >>> 8; r <= (query.row + Math.max(0, query.rows - 1)) >>> 8; r++)
             for (let c = query.column >>> 5; c <= (query.column + Math.max(0, query.columns - 1)) >>> 5; c++) {
                 const id = workbookTileId(query.sheetId, r, c);
-                if (this.manifest.chunkIndex[id] || this.journal.has(id))
+                if (this.hasTileSource(id))
                     ids.push(id);
             }
         return ids;
@@ -526,27 +623,32 @@ export class WorkbookKernelSession {
             if (revision !== this.viewRevision || engine !== this.engine) throw new DocumentError("RevisionConflict", "Chart source changed during its read.");
         };
         guard();
-        if (!this.chartPreview || this.chartPreview.revision !== revision) this.chartPreview = { revision, snapshot: projectWorkbookPreview({ ...this.sharedStyles, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot() }, this.manifest.documentId, revision, this.themeCss) };
-        const snapshot = this.chartPreview.snapshot, base = this.formulas.model;
-        // Scalar ranges need the descriptors of tiles loaded during prepare.
-        const model = { ...base, snapshot: () => ({ ...snapshot, manifest: { ...snapshot.manifest, chunks: base.snapshot().manifest.chunks } }) };
-        const source = createWorkbookChartSource(model, undefined, undefined, async sheetId => ({ has: (row: number) => { const state = engine.filteredRows.get(sheetId); return !!state && row < state.length && state.get(row); } }), async (areas, budget) => {
+        // Cell values come from the current read view. Only catalog, axis and
+        // filter writes change the projected definitions used by chart reads.
+        const workbook = this.chartPreview ??= projectWorkbookDisplayMetadata({
+            ...this.sharedStyles, axisSizes: [...this.axisSizes.values()], filterOverrides: this.filterState.snapshot(),
+        }, this.manifest.documentId, revision, this.themeCss).workbook;
+        const capture = () => Object.freeze({ ...this.formulas.capture(), workbook, documentId: this.manifest.documentId, revision });
+        const source = createWorkbookChartSource(capture(), undefined, undefined, async sheetId => ({ has: (row: number) => { const state = engine.filteredRows.get(sheetId); return !!state && row < state.length && state.get(row); } }), async (areas, budget) => {
             const points = this.formulas.formulaLocations(areas);
             const required = [...areas, ...this.formulas.requiredAreas(points, "upstream")], tiles = new Set<string>();
             // A sparse whole-column dependency costs its indexed tiles, not a
             // million implicit blanks. Scalar evaluation separately counts reads.
-            if (this.chartTiles?.chunks !== this.manifest.chunkIndex) {
-                const entries = Object.keys(this.manifest.chunkIndex).flatMap(id => {
+            if (this.chartTiles?.chunks !== this.manifest.chunkIndex || this.chartTiles.journal !== this.journal ||
+                this.chartTiles.generation !== this.journal.generation || this.chartTiles.pending !== this.pendingTileGeneration) {
+                const ids = new Set([...Object.keys(this.manifest.chunkIndex), ...this.journal.tileIds(), ...this.pendingCellTiles]);
+                const entries = [...ids].flatMap(id => {
                     const match = /^(.*)\.t(\d+)\.(\d+)$/.exec(id); if (!match) return [];
                     const row = Number(match[2]) * 256, column = Number(match[3]) * 32;
                     return [{ owner: id, area: { sheetId: match[1]!, from: { row, column }, to: { row: row + 255, column: column + 31 } } }];
                 });
-                this.chartTiles = { chunks: this.manifest.chunkIndex, index: new WorkbookDependencyIndex(entries, guard) };
+                this.chartTiles = { chunks: this.manifest.chunkIndex, journal: this.journal, generation: this.journal.generation, pending: this.pendingTileGeneration, index: new WorkbookDependencyIndex(entries, guard) };
             }
             for (const area of required) for (const id of this.chartTiles.index.query(area, guard)) { tiles.add(id); if (tiles.size > budget.maxDependencyTiles!) throw new DocumentError("ResourceLimitExceeded", "Chart dependencies exceed their tile budget."); }
             guard();
             await waitForPreviewRead(this.ensureChunksLoaded([...tiles]), signal);
             guard();
+            return capture();
         });
         const result = await source.read(request, signal ?? { aborted: false }); guard(); return result;
     }
@@ -585,7 +687,7 @@ export class WorkbookKernelSession {
             missing.push({ sheetId: query.sheetId, row, column });
             return undefined;
         });
-        if (!missing.length) return frame;
+        if (this.deferred || !missing.length) return frame;
         const engine = this.engine, version = this.viewRevision;
         const task = new RangeTask([], signal, () => {
             this.check();
@@ -665,7 +767,7 @@ export class WorkbookKernelSession {
     }
     async getCell(sheetId: string, row: number, column: number): Promise<WorkbookCell> {
         const id = this.engine.tileId(sheetId, row, column);
-        if (this.manifest.chunkIndex[id] || this.journal.has(id))
+        if (this.hasTileSource(id))
             await this.ensureChunksLoaded([id]);
         return this.engine.getCell(sheetId, row, column);
     }
@@ -678,7 +780,7 @@ export class WorkbookKernelSession {
         const coordinates = (index: number): { row: number; column: number } => ({ row: dr ? index : row, column: dc ? index : column });
         const tileAt = async (index: number): Promise<import("./types.js").ColumnarTile | undefined> => {
             const at = coordinates(index), id = this.engine.tileId(sheetId, at.row, at.column);
-            if (this.manifest.chunkIndex[id] || this.journal.has(id)) await this.ensureChunksLoaded([id]);
+            if (this.hasTileSource(id)) await this.ensureChunksLoaded([id]);
             return this.engine.tiles.get(id);
         };
         const blank = (tile: import("./types.js").ColumnarTile | undefined, index: number): boolean => { const at = coordinates(index); return !tile || tile.types[tileOffset(at.row, at.column)] === 0; };
@@ -739,7 +841,31 @@ export class WorkbookKernelSession {
             unique.set(cellKey(edit.sheetId, edit.row, edit.column), edit);
         }
         const prepared = [];
-        for (const edit of unique.values()) prepared.push({ ...edit, before: await this.getCell(edit.sheetId, edit.row, edit.column) });
+        let rename: { sheetId: string; table: WorkbookTable; columns: { index: number; name: string }[] } | undefined;
+        let owner: WorkbookSharedData["sheets"][number] | undefined;
+        for (const edit of unique.values()) {
+            if (!owner || owner.sheetId !== edit.sheetId) owner = this.engine.sheet(edit.sheetId);
+            const table = changedHeader(owner, edit);
+            if (table) {
+                const { value, formula, error } = edit.cell;
+                if (branchId !== "main" || this.options.actorKind === "agent" || formula || error ||
+                    typeof value !== "string" || !value.trim() || rename && rename.table !== table)
+                    throw new DocumentError("InvalidOperation", "Table headers require constant text and a single table edit.");
+                rename ??= { sheetId: edit.sheetId, table, columns: [] };
+                rename.columns.push({ index: edit.column - table.range.from.column, name: value });
+            }
+            prepared.push({ ...edit, before: await this.getCell(edit.sheetId, edit.row, edit.column) });
+        }
+        if (rename) {
+            const { sheetId, table, columns } = rename;
+            // A table plan keys supplied writes within a sheet and generates
+            // its own totals. Reject competing writes before creating any ops.
+            for (const edit of prepared) if (edit.sheetId !== sheetId || table.totals && edit.row === table.range.to.row &&
+                edit.column >= table.range.from.column && edit.column <= table.range.to.column)
+                throw new DocumentError("InvalidOperation", "Edit table headers separately from other sheets or totals.");
+            await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, columns }, [...unique.values()]);
+            return [...new Set(prepared.map(edit => this.engine.tileId(sheetId, edit.row, edit.column)))];
+        }
         if (branchId === "main" && this.options.actorKind !== "agent" && prepared.length === 1) {
             const { before, ...entry } = prepared[0]!;
             const { sheetId, row, column, cell } = entry;
@@ -747,13 +873,11 @@ export class WorkbookKernelSession {
             if (cell.value !== null || cell.formula) for (const table of source?.tables ?? []) {
                 const { from, to } = table.range;
                 const extendRows = !table.totals && row === to.row + 1 && column >= from.column && column <= to.column;
-                const extendColumns = table.header && row === from.row && column === to.column + 1 && typeof cell.value === "string";
-                const rename = table.header && row === from.row && column >= from.column && column <= to.column && typeof cell.value === "string";
-                if (!extendRows && !extendColumns && !rename) continue;
+                const extendColumns = table.header && row === from.row && column === to.column + 1 && typeof cell.value === "string" && !cell.formula && !cell.error;
+                if (!extendRows && !extendColumns) continue;
                 const range = { from, to: { row: Math.max(to.row, row), column: Math.max(to.column, column) } };
                 if (source?.tables?.some(other => other !== table && overlap(range, other.range)) || source?.merges.some(merge => overlap(range, merge))) continue;
-                await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, range,
-                    ...(rename ? { columns: [{ index: column - from.column, name: String(cell.value) }] } : {}) }, [entry]);
+                await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, range }, [entry]);
                 return [this.engine.tileId(sheetId, row, column)];
             }
         }
@@ -952,6 +1076,23 @@ export class WorkbookKernelSession {
         const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: this.sequence + 1 }, clock: this.clock + 1, chunkId: sheet.tileIds[0] ?? workbookTileId(sheet.sheetId, 0, 0), branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: "workbook-catalog", key: "catalog", value: packCatalog(change) as unknown as KernelValue } };
         this.validateCatalogOperation(op, change); this.sequence++; this.clock++; return op;
     }
+    private catalogChangesVisibility(catalog: WorkbookCatalog): boolean {
+        let rows = 0;
+        for (const size of catalog.axisSizes) if (size.axis === "row") {
+            rows++;
+            const prior = this.axisSizes.get(this.axisKey(size.sheetId, "row", size.index));
+            if (!prior || prior.hidden !== size.hidden || prior.pixels !== size.pixels) return true;
+        }
+        for (const size of this.axisSizes.values()) if (size.axis === "row") rows--;
+        if (rows) return true; // Undo removed a row override.
+        return catalog.sheets.some(({ sheetId, metadata }, i) => {
+            const current = this.formulas.workbook.sheets[i]!;
+            const sheet = metadata as unknown as WorkbookSheet | undefined;
+            const override = catalog.filterOverrides[sheetId];
+            return !samePlainValue(current.autoFilter, override ? override.state.autoFilter ?? undefined : sheet?.autoFilter) ||
+                !samePlainValue(current.tables?.map(table => table.autoFilter), sheet?.tables?.map(table => table.autoFilter));
+        });
+    }
     private rebuildCatalog(change: CatalogChange, stamp: NonNullable<WorkbookSharedData["catalogStamp"]>): void {
         const base = partStamp(this.sharedStyles.catalogStamp, "structure")?.opId;
         const axisOnly = change.axisBase !== undefined && change.axisBase?.actor === base?.actor && change.axisBase?.seq === base?.seq;
@@ -982,12 +1123,9 @@ export class WorkbookKernelSession {
             this.axisSizes.clear(); for (const [key, size] of next) this.axisSizes.set(key, size);
             return;
         }
-        const engine = new ColumnarWorkbookStore(shared, old.maximumDigitWidthPx, old.minimumRowHeightPx, old.useNormalRowHeight), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
-        const a = previous.axisEdits, b = catalog.axisEdits;
-        const moved = a.length !== b.length || a.some(({ shift }, i) =>
-            shift?.clock !== b[i]?.shift?.clock || shift?.opId.actor !== b[i]?.shift?.opId.actor || shift?.opId.seq !== b[i]?.shift?.opId.seq);
+        const engine = this.createStore(shared, old), ids = new Set(catalog.sheets.map(sheet => sheet.sheetId));
         const drop = new Set<string>();
-        if (moved) {
+        if (axisShiftsChanged(previous.axisEdits, catalog.axisEdits)) {
             const journal = this.journal.stage([]).journal;
             for (const id of journal.shiftTiles()) drop.add(id);
             journal.bind(shared, Object.keys(this.history.vector()).every(actor => actor === stamp.opId.actor));
@@ -997,11 +1135,15 @@ export class WorkbookKernelSession {
             for (const id of drop) this.clean.delete(id);
         }
         for (const [id, tile] of old.tiles) if (!drop.has(id) && [...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
-        const formulas = new WorkbookFormulaBridge(engine, this.options.hostLocale);
-        formulas.restoreResults(this.formulas.results());
+        this.journal.rebindColumns(engine, old.shared);
+        const formulas = new WorkbookFormulaEngine(engine, this.options.hostLocale);
+        formulas.restoreResults(this.formulas.savedResults());
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
-        const filterState = new WorkbookFilterEngine(engine, formulas);
-        const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates) => this.readConditionalRules(sheetId, coordinates));
+        const filterState = new WorkbookFilterEngine(engine, formulas, areas => this.loadAreas(areas));
+        const visualRules = new WorkbookVisualRuleEngine(engine, formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
+        // Retained planes now belong to the new catalog. No previous read
+        // lease may observe edits made through their new owner.
+        old.retire();
         this.formulas.dispose(); this.engine = engine; this.sharedStyles = shared;
         this.tokens = { ...this.tokens, workbook: { format: "doffi-workbook-chunks", version: 1, data: shared as unknown as KernelValue } };
         this.axisSizes.clear(); for (const size of catalog.axisSizes) this.axisSizes.set(this.axisKey(size.sheetId, size.axis, size.index), size);
@@ -1039,6 +1181,7 @@ export class WorkbookKernelSession {
         }
         }
         let afterCells = new Map(cells), changedCatalog = before;
+        let explicitFormulas: Set<WorkbookCellOperationValue> | undefined;
         for (const { transform, change, extraCells } of steps) {
             if (transform) {
                 const nextCells = new Map<string, WorkbookCellOperationValue>();
@@ -1059,6 +1202,7 @@ export class WorkbookKernelSession {
             for (const at of extraCells?.() ?? []) {
                 if (!cells.has(key(at)) && before.sheets.some(sheet => sheet.sheetId === at.sheetId))
                     cells.set(key(at), { ...at, cell: this.engine.getCell(at.sheetId, at.row, at.column) });
+                if (at.cell.formula) (explicitFormulas ??= new Set()).add(at);
                 afterCells.set(key(at), at);
             }
         }
@@ -1074,7 +1218,12 @@ export class WorkbookKernelSession {
         for (const id of new Set([...cells.keys(), ...afterCells.keys()])) {
             const prior = cells.get(id), next = afterCells.get(id), at = next ?? prior!;
             if (sameWorkbookCell(prior?.cell ?? { value: null }, next?.cell ?? { value: null })) continue;
-            const previousStamp = this.engine.tiles.get(workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5))?.clocks.get(tileOffset(at.row, at.column));
+            const tileId = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), tile = this.engine.tiles.get(tileId);
+            // A small replacement needs its own writes after a later shrink.
+            // Only reference rewrites are derived from the retained template.
+            if (tile && prior?.cell.formula && next?.cell.formula && !explicitFormulas?.has(next) && prior.cell.styleId === next.cell.styleId &&
+                next.cell.formula === this.journal.calculatedFormula(tileId, tile, at.row, at.column, after.sheets)) continue;
+            const previousStamp = tile?.clocks.get(tileOffset(at.row, at.column));
             if (!ids.has(at.sheetId)) { edits.push({ ...at, before: prior?.cell ?? { value: null }, after: { value: null }, ...(previousStamp ? { beforeStamp: { actor: previousStamp.actor, seq: previousStamp.seq } } : {}) }); continue; }
             const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${at.row}.${at.column}`, key: "cell", value: { sheetId: at.sheetId, row: at.row, column: at.column, cell: next?.cell ?? { value: null } } as unknown as KernelValue } };
             ops.push(op); edits.push({ ...at, before: prior?.cell ?? { value: null }, after: next?.cell ?? { value: null }, stamp: op, ...(previousStamp ? { beforeStamp: { actor: previousStamp.actor, seq: previousStamp.seq } } : {}) });
@@ -1233,10 +1382,10 @@ export class WorkbookKernelSession {
     }
     private drawingAxisEdit(edit: WorkbookAxisEdit, catalog: WorkbookCatalog): WorkbookAxisEdit {
         const beforeShared = { ...this.sharedStyles, axisSizes: [...this.axisSizes.values()] };
-        const snapshot = projectWorkbookPreview(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
-        const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.metadata.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
+        const snapshot = projectWorkbookDisplayMetadata(beforeShared, this.manifest.documentId, this.viewRevision, this.themeCss);
+        const anchors: { key: string; anchor: WorkbookDrawingAnchor }[] = (snapshot.workbook.objects ?? []).filter(object => object.sheetId === edit.sheetId).map(object => ({ key: "object:" + object.nodeId, anchor: object.anchor }));
         const ids = new Set(snapshot.annotations.filter(annotation => annotation.anchor.kind === "cells" && annotation.anchor.sheetId === edit.sheetId).map(annotation => annotation.annotationId));
-        for (const comment of snapshot.metadata.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
+        for (const comment of snapshot.workbook.comments ?? []) if (comment.format === "classic" && ids.has(comment.annotationId)) {
             if (comment.box) anchors.push({ key: "comment:" + comment.annotationId, anchor: comment.box.anchor });
             if (comment.commentPrBox) anchors.push({ key: "commentPr:" + comment.annotationId, anchor: comment.commentPrBox.anchor });
         }
@@ -1450,7 +1599,7 @@ export class WorkbookKernelSession {
         });
     }
     private ensureMetadataTile(id: string): void {
-        if (!this.engine.tiles.has(id) && !this.manifest.chunkIndex[id] && !this.journal.has(id) && this.engine.shared.sheets.some(sheet => workbookTileId(sheet.sheetId, 0, 0) === id)) this.engine.tiles.set(id, createColumnarTile(0, 0));
+        if (!this.engine.tiles.has(id) && !this.hasTileSource(id) && this.engine.shared.sheets.some(sheet => workbookTileId(sheet.sheetId, 0, 0) === id)) this.engine.tiles.set(id, createColumnarTile(0, 0));
     }
 
     private apply(op: OpEnvelope, writes?: readonly WorkbookCellOperationValue[], replayStyleCount?: number, change?: CatalogChange): void {
@@ -1493,7 +1642,10 @@ export class WorkbookKernelSession {
             const stamp = advanceCatalog(this.sharedStyles.catalogStamp, op, catalog.part);
             if (!stamp) return;
             this.rebuildCatalog(catalog, stamp);
-            if (catalog.part !== "appearance") {
+            if (catalog.part === "appearance") {
+                if (this.chartPreview) this.chartPreview = { ...this.chartPreview, ...workbookDisplayAppearance(this.sharedStyles) };
+            } else {
+                this.chartPreview = undefined;
                 this.currentOrigin = undefined;
                 for (const entries of this.overlays.values())
                     for (const proposal of entries.values()) this.suggestionChanged(this.projectProposal(proposal).operation);
@@ -1506,6 +1658,7 @@ export class WorkbookKernelSession {
             if (previous && (previous.clock > op.clock || previous.clock === op.clock && (previous.opId.actor > op.opId.actor || previous.opId.actor === op.opId.actor && previous.opId.seq >= op.opId.seq))) return;
             if (value.pixels === null) this.engine.resetAxisSize(value.sheetId, value.axis, value.index); else this.engine.setAxisSize(value.sheetId, value.axis, value.index, value.pixels); if (value.hidden !== undefined) this.engine.setAxisHidden(value.sheetId, value.axis, value.index, value.hidden);
             this.axisSizes.set(key, { ...value, opId: op.opId, clock: op.clock });
+            this.chartPreview = undefined;
             if (!this.engine.tiles.has(op.chunkId) && !this.manifest.chunkIndex[op.chunkId]) this.engine.tiles.set(op.chunkId, createColumnarTile(0, 0));
             return;
         }
@@ -1515,6 +1668,7 @@ export class WorkbookKernelSession {
                 state: WorkbookFilterState;
             };
             this.filterState.apply(value.sheetId, value.state, op);
+            this.chartPreview = undefined;
             this.ensureMetadataTile(op.chunkId);
             return;
         }
@@ -1532,7 +1686,7 @@ export class WorkbookKernelSession {
         const cell = replayStyleCount !== undefined && (value.cell.styleId ?? 0) >= replayStyleCount ? { ...value.cell, styleId: 0 } : value.cell;
         this.engine.setCell(value.sheetId, value.row, value.column, cell);
         this.engine.tiles.get(op.chunkId)?.clocks.set(at, { actor: op.opId.actor, seq: op.opId.seq, clock: op.clock });
-        this.formulas.register({ sheetId: value.sheetId, row: value.row, column: value.column }, value.cell.formula);
+        if (!this.deferred) this.formulas.register({ sheetId: value.sheetId, row: value.row, column: value.column }, value.cell.formula);
     }
     async applyRemoteOps(ops: readonly OpEnvelope[]): Promise<void> { validateKernelValue(ops); const owned = ops.map(op => ownOperation(op)); await this.mutate(() => this.acceptOperations(owned, false)); }
     /** Preflight each catalog together with its following writes before exposing
@@ -1590,6 +1744,90 @@ export class WorkbookKernelSession {
         }
         verify();
     }
+    // A table may claim existing text without emitting a cell operation.
+    // Compare each structural transition in its own coordinate system.
+    private headerClaims(previous: WorkbookSharedData | WorkbookCatalog, catalog: WorkbookCatalog) {
+        const claims = new Map<string, HeaderClaim>();
+        for (const sheet of catalog.sheets) {
+            const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+            if (!tables?.length) continue;
+            const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
+            const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
+            for (const table of tables) {
+                if (!table.header) continue;
+                const before = old.get(table.tableId), { row, column } = table.range.from;
+                for (const [i, next] of table.columns.entries()) {
+                    if (before?.header && before.range.from.row === row && before.range.from.column === column &&
+                        before.columns[i]?.name === next.name) continue;
+                    const id = workbookTileId(sheet.sheetId, row >>> 8, (column + i) >>> 5);
+                    claims.set(cellKey(sheet.sheetId, row, column + i), { sheetId: sheet.sheetId, row, column: column + i, name: next.name, id });
+                }
+            }
+        }
+        return claims;
+    }
+    // A new axis layer moves earlier writes. Removing one can expose a
+    // physical write underneath. Replay either case without interning draft
+    // text in the live session, even if a later header rejects the frame.
+    private async projectHeaders(catalog: WorkbookCatalog, claims: ReadonlyMap<string, HeaderClaim>, batch: readonly OpEnvelope[]) {
+        const strings = new StringInternPool(this.engine.strings.snapshot());
+        const shared = { ...this.engine.shared, ...catalog };
+        const store = { shared, strings, sheet: (id: string) => catalog.sheets.find(sheet => sheet.sheetId === id)! };
+        const read = (id: string, before?: CatalogVersion) => this.readRangeBase(id, before, batch, strings);
+        const journal = this.journal.fork(read);
+        journal.bind(shared, false);
+        const tiles = new Map<string, ColumnarTile>();
+        for (const claim of claims.values()) {
+            const { id, row, column } = claim;
+            let tile = tiles.get(id);
+            if (!tile) {
+                tile = await read(id);
+                await journal.project(store, id, tile);
+                tiles.set(id, tile);
+            }
+            const offset = tileOffset(row, column), stamp = tile.clocks.get(offset);
+            claim.cell = readTileCell(tile, offset, strings);
+            if (stamp) claim.winner = { opId: stamp, clock: stamp.clock };
+        }
+    }
+    private async checkHeaderChanges(ops: readonly OpEnvelope[], changes: ReadonlyMap<number, CatalogChange>,
+        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): Promise<void> {
+        const transitions = [...changes].filter(([, next]) => next.part !== "appearance");
+        let previous: WorkbookSharedData | WorkbookCatalog = this.engine.shared;
+        for (const [i, [, next]] of transitions.entries()) {
+            const claims = this.headerClaims(previous, next);
+            previous = next;
+            if (!claims.size) continue;
+            const end = transitions[i + 1]?.[0] ?? ops.length;
+            if (axisShiftsChanged(this.engine.shared.axisEdits ?? [], next.axisEdits)) {
+                await this.projectHeaders(next, claims, ops.slice(0, end).filter(op => writes.has(op) && op.branchId === "main"));
+            } else {
+                const ids = new Set(Array.from(claims.values(), claim => claim.id));
+                await this.ensureChunksLoaded([...ids].filter(id => !this.engine.tiles.has(id) && this.hasTileSource(id)));
+                for (let j = 0; j < end; j++) {
+                    const op = ops[j]!;
+                    if (op.branchId !== "main" || !ids.has(op.chunkId)) continue;
+                    for (const { sheetId, row, column, cell } of writes.get(op) ?? []) {
+                        const claim = claims.get(cellKey(sheetId, row, column));
+                        if (!claim) continue;
+                        const prior = claim.winner ? { clock: claim.winner.clock, ...claim.winner.opId }
+                            : this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(row, column));
+                        if (prior && !winsCell(op, prior)) continue;
+                        const range = this.journal.winner(op.chunkId, row, column);
+                        if (range && winsCell(range, { clock: op.clock, ...op.opId })) continue;
+                        claim.winner = op;
+                        claim.cell = cell;
+                    }
+                }
+            }
+            for (const { id, row, column, name, cell } of claims.values()) {
+                const tile = this.engine.tiles.get(id);
+                const effective = cell ?? (tile && readTileCell(tile, tileOffset(row, column), this.engine.strings));
+                if (!effective || effective.formula || effective.error || effective.value !== name)
+                    throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
+            }
+        }
+    }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
         if (send) validateKernelValue(ops);
@@ -1642,6 +1880,8 @@ export class WorkbookKernelSession {
         const writes = new Map<OpEnvelope, readonly WorkbookCellOperationValue[]>();
         const candidateCells: WorkbookCellOperationValue[] = [];
         const rangeEntries: RangeEntry[] = [];
+        const filters = new Map<string, WorkbookFilterRecord>();
+        let visibilityChanged = false;
         for (const [index, op] of ops.entries()) {
             if (op.payload.kind === "suggestion-status" || this.history.contains(op)) continue;
             if (op.actorKind === "agent" && op.branchId === "main" && (!this.options.allowDirectCommit || !op.agentRunId))
@@ -1662,8 +1902,17 @@ export class WorkbookKernelSession {
             }
             if (isRange(op)) {
                 const entry = prepared?.entries[index] ?? this.journal.prepare(this.engine, op);
+                const { range } = entry.data;
+                const sheet = (catalog?.sheets ?? this.engine.shared.sheets).find(s => s.sheetId === range.sheetId);
+                const metadata = sheet?.metadata as unknown as WorkbookSheet | undefined;
+                for (const table of metadata?.tables ?? []) {
+                    const { row, column } = table.range.from;
+                    if (!table.header || row < range.from.row || row > range.to.row) continue;
+                    for (let c = Math.max(column, range.from.column); c <= Math.min(table.range.to.column, range.to.column); c++)
+                        if (rangeWritesCell(entry, row, c))
+                            throw new DocumentError("InvalidOperation", "A range operation cannot replace a table header.");
+                }
                 if (!send && (!stamp || op.clock > stamp.clock)) {
-                    const sheet = (catalog?.sheets ?? this.engine.shared.sheets).find(s => s.sheetId === entry.data.range.sheetId);
                     if (!sheet) throw new Error("Unknown range owner.");
                     if (entry.data.kind === "fill" && entry.data.seeds.some(cell => (cell.styleId ?? 0) >= styleCount))
                         throw new Error("Unknown style ID.");
@@ -1671,8 +1920,19 @@ export class WorkbookKernelSession {
                 rangeEntries.push(entry);
                 continue;
             }
-            if (op.payload.key === "axis") { this.validateAxisOperation(op); continue; }
-            if (op.payload.key === "filter") { this.validateFilterOperation(op); continue; }
+            if (op.payload.key === "axis") {
+                const size = this.validateAxisOperation(op);
+                if (op.branchId === "main" && size.axis === "row" &&
+                    (size.pixels === null || (size.hidden ?? size.pixels === 0) !== this.engine.hiddenRows.get(size.sheetId)!.get(size.index)))
+                    visibilityChanged = true;
+                continue;
+            }
+            if (op.payload.key === "filter") {
+                const { sheetId, state } = this.validateFilterOperation(op, !!filterBitmap);
+                if (op.branchId === "main" && this.filterState.wins(sheetId, op, filters.get(sheetId)))
+                    filters.set(sheetId, { state, clock: op.clock, opId: op.opId });
+                continue;
+            }
             if (op.payload.key !== "cell" && op.payload.key !== "cells") throw new Error("Unsupported workbook operation.");
             const values = unpackWorkbookCellOperation(op);
             writes.set(op, values);
@@ -1690,13 +1950,17 @@ export class WorkbookKernelSession {
                 }
                 if (value.cell.formula) parseFormula(value.cell.formula, value);
                 checkWorkbookCoordinate(value.row, value.column);
-                if (!(catalog?.sheets ?? this.engine.shared.sheets).some(sheet => sheet.sheetId === value.sheetId) ||
-                    workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId) throw new Error("Cell operation chunk mismatch.");
+                const owner = (catalog?.sheets ?? this.engine.shared.sheets).find(sheet => sheet.sheetId === value.sheetId);
+                if (!owner || workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId)
+                    throw new Error("Cell operation chunk mismatch.");
+                if (op.branchId === "main" && (!send || hasCatalog) && changedHeader(owner, value))
+                    throw new DocumentError("InvalidOperation", "A table header change requires matching column metadata.");
                 if (op.branchId === "main") candidateCells.push(value);
             }
         }
-        const ids = [...new Set(ops.filter(op => !isRange(op) && (this.manifest.chunkIndex[op.chunkId] || this.journal.has(op.chunkId)) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
+        const ids = [...new Set(ops.filter(op => !isRange(op) && this.hasTileSource(op.chunkId) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
+        if (catalog && !send) await this.checkHeaderChanges(ops, changes, writes);
         if (minimum !== Infinity) {
             if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
             this.checkStyleRetirements(ops, changes, writes, minimum, send, closed);
@@ -1710,23 +1974,46 @@ export class WorkbookKernelSession {
             return [];
         }) : [];
         if (catalog && affected?.size && (rebound.length || candidateCells.length)) {
-            const candidate = new WorkbookFormulaBridge(this.engine, this.options.hostLocale, catalog.definedNames, catalog.sheets);
+            const candidate = new WorkbookFormulaEngine(this.engine, this.options.hostLocale, catalog.definedNames, catalog.sheets);
             try {
                 for (const { sheetId, row, column, expression } of catalog.formulaIndex) candidate.register({ sheetId, row, column }, expression);
                 await this.loadAreas([...candidate.requiredAreas(rebound), ...candidate.candidateAreas(candidateCells)]);
             } finally { candidate.dispose(); }
         } else if (candidateCells.length && (!catalog || sameCoordinates)) await this.loadAreas(this.formulas.candidateAreas(candidateCells));
-        for (const op of ops)
-            if (op.branchId === "main" && op.payload.kind === "map-set" && op.payload.key === "filter") {
-                const value = op.payload.value as unknown as {
-                    sheetId: string;
-                };
-                if (!filterBitmap && ops.length === 1)
-                    filterBitmap = await this.filterState.prepare(value.sheetId, (op.payload.value as unknown as { state: WorkbookFilterState }).state,
-                        this.scan, task ?? new RangeTask([], undefined, () => this.check()));
-                if (!filterBitmap) await this.ensureChunksLoaded(this.engine.sheet(value.sheetId).tileIds);
+        for (const [sheetId, { state }] of filters) {
+            if (!filterBitmap && ops.length === 1)
+                filterBitmap = await this.filterState.prepare(sheetId, state, this.scan, task ?? new RangeTask([], undefined, () => this.check()));
+        }
+        visibilityChanged ||= filters.size > 0 || !!(catalog && sameCoordinates && this.catalogChangesVisibility(catalog));
+        if (visibilityChanged) {
+            const targets = this.formulas.visibilityTargets();
+            if (targets.length || filters.size && !filterBitmap) {
+                // New criteria can add dependencies to a subtotal. Mixed
+                // remote batches also need them to derive the post-edit bitmap.
+                const inputs: WorkbookSheetRange[] = [];
+                const add = (area: WorkbookSheetRange) => inputs.push(area);
+                for (const [id, { state }] of filters) {
+                    if (state.autoFilter) filterInputs(id, state.autoFilter, add);
+                    if (!catalog && !filterBitmap) {
+                        const sheet = this.engine.sheet(id).metadata as unknown as WorkbookSheet | undefined;
+                        for (const table of sheet?.tables ?? []) if (table.autoFilter) filterInputs(id, table.autoFilter, add);
+                    }
+                }
+                if (catalog) for (const { sheetId, metadata } of catalog.sheets) {
+                    const sheet = metadata as unknown as WorkbookSheet | undefined;
+                    const override = catalog.filterOverrides[sheetId];
+                    const filter = override ? override.state.autoFilter : sheet?.autoFilter;
+                    if (filter) filterInputs(sheetId, filter, add);
+                    for (const table of sheet?.tables ?? []) if (table.autoFilter) filterInputs(sheetId, table.autoFilter, add);
+                }
+                const closure = this.formulas.requiredAreas(targets);
+                const required = inputs.length ? closure.concat(inputs, this.formulas.requiredAreas(this.formulas.formulaLocations(inputs), "upstream")) : closure;
+                await this.loadAreas(required);
+                this.formulas.assertLoaded(required);
             }
+        }
         this.check();
+        if (hasCatalog && rangeEntries.length) bindTableFills(rangeEntries, ops);
         const publication = prepared?.publication ?? (rangeEntries.length ? await this.preparePublication(rangeEntries, ops, task) : undefined);
         task?.guard();
         // Check the wire budget before publishing any write in this transaction.
@@ -1808,6 +2095,10 @@ export class WorkbookKernelSession {
             const pending = this.pending.get(op.chunkId) ?? [];
             pending.push(op);
             this.pending.set(op.chunkId, pending);
+            if (op.branchId === "main" && !this.manifest.chunkIndex[op.chunkId] && writes.get(op)?.length && !this.pendingCellTiles.has(op.chunkId)) {
+                this.pendingCellTiles.add(op.chunkId);
+                this.pendingTileGeneration++;
+            }
             changed.push(op.chunkId);
         }
         // An out-of-order source can feed a different resident band. Replay
@@ -1847,27 +2138,28 @@ export class WorkbookKernelSession {
             restored.add(op.chunkId);
         if (restored.size) await this.loadProjections([...restored]);
         for (const at of locations) this.invalidateCell(at);
-        for (const at of this.formulas.recalculate(rebound.length ? locations.concat(rebound) : locations)) {
+        for (const at of this.formulas.recalculate(rebound.length ? locations.concat(rebound) : locations, { includeCleared: true })) {
             this.invalidateCell(at);
             changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
             this.filterState.updateRows(at.sheetId, [at.row]);
         }
         for (const at of locations)
             this.filterState.updateRows(at.sheetId, [at.row]);
-        const filteredSheets = new Set<string>();
-        for (const op of ops)
-            if (op.branchId === "main" && op.payload.kind === "map-set" && op.payload.key === "filter")
-                filteredSheets.add((op.payload.value as unknown as {
-                    sheetId: string;
-                }).sheetId);
-        for (const sheetId of filteredSheets) {
-            if (filterBitmap && ops.length === 1 && this.filterState.record(sheetId)?.opId?.actor === ops[0]!.opId.actor &&
-                this.filterState.record(sheetId)?.opId?.seq === ops[0]!.opId.seq) this.filterState.publish(sheetId, filterBitmap);
-            else this.filterState.updateAll(sheetId);
+        for (const sheetId of filters.keys()) {
+            if (!filterBitmap) this.filterState.updateAll(sheetId);
+            else {
+                const winner = this.filterState.record(sheetId)?.opId;
+                if (winner?.actor === ops[0]!.opId.actor && winner.seq === ops[0]!.opId.seq) this.filterState.publish(sheetId, filterBitmap);
+            }
         }
-        if (filteredSheets.size)
-            for (const at of this.formulas.recalculateFilterChanges())
+        if (visibilityChanged) {
+            this.visibilityRevision++;
+            for (const at of this.formulas.recalculateFilterChanges()) {
+                this.invalidateCell(at);
                 changed.push(this.engine.tileId(at.sheetId, at.row, at.column));
+                this.filterState.updateRows(at.sheetId, [at.row]);
+            }
+        }
         if (send && ops.length) this.options.onLocalOperations?.(ops);
         for (const frame of frames) this.options.transport!.sendSyncFrame(frame);
         if (changed.length) {
@@ -1881,7 +2173,7 @@ export class WorkbookKernelSession {
             for (let r = area.from.row >>> 8; r <= area.to.row >>> 8; r++)
                 for (let c = area.from.column >>> 5; c <= area.to.column >>> 5; c++) {
                     const id = workbookTileId(area.sheetId, r, c);
-                    if (this.manifest.chunkIndex[id] || this.journal.has(id))
+                    if (this.hasTileSource(id))
                         required.add(id);
                 }
         await this.ensureChunksLoaded([...required]);
@@ -1922,7 +2214,7 @@ export class WorkbookKernelSession {
         }
     }
     private readonly scan: TileScanner = (area, task, start) => scanTiles(this.engine, area, task,
-        id => !!this.manifest.chunkIndex[id] || this.journal.has(id), ids => this.ensureChunksLoaded(ids), start);
+        id => this.hasTileSource(id), ids => this.ensureChunksLoaded(ids), start);
     private async background<T>(areas: readonly WorkbookSheetRange[], signal: KernelAbortSignal | undefined, run: (task: RangeTask) => Promise<T>): Promise<T> {
         await this.writeQueue;
         const task = new RangeTask(areas, signal, () => this.check());
@@ -1951,7 +2243,7 @@ export class WorkbookKernelSession {
         const guard = task ?? new RangeTask(areas, undefined, () => this.check());
         await guard.checkpoint();
         const { targets, dependencies } = this.formulas.rangeInputs(areas);
-        const read: RangeFormulaRead = { revision: this.formulas.topologyRevision, dependencies, changed: false, pendingWrites: [] };
+        const read: RangeFormulaRead = { visibility: this.visibilityRevision, revision: this.formulas.topologyRevision, dependencies, changed: false, pendingWrites: [] };
         if (task) this.formulaReads.set(task, read);
         await guard.checkpoint();
         const replacements = new Map<string, ColumnarTile>();
@@ -2004,7 +2296,7 @@ export class WorkbookKernelSession {
                         required.add(workbookTileId(area.sheetId, r, c));
             }
             await project(required);
-            const outside = [...required].filter(id => !ids.has(id) && (this.manifest.chunkIndex[id] || this.journal.has(id)));
+            const outside = [...required].filter(id => !ids.has(id) && this.hasTileSource(id));
             if (outside.length) await this.ensureChunksLoaded(outside);
         });
         guard.guard();
@@ -2026,14 +2318,26 @@ export class WorkbookKernelSession {
             const source = this.journal, tentative = plans.map((item, index) => this.rangeOperation(item, index));
             const entries = tentative.map(op => source.prepare(this.engine, op));
             await task.checkpoint();
-            const publication = await this.preparePublication(entries, tentative, task, sources);
+            let publication: RangePublication;
+            try {
+                publication = await this.preparePublication(entries, tentative, task, sources);
+            } catch (error) {
+                if (!(error instanceof WorkbookReadConflict)) throw error;
+                // A foreground read or a disjoint write can revoke our lease
+                // between evaluation checkpoints. Never resume its partial batch.
+                task.guard();
+                const read = this.formulaReads.get(task);
+                if (!read || read.changed && read.revision === this.formulas.topologyRevision) throw error;
+                this.formulaReads.delete(task);
+                continue;
+            }
             const committed = await this.mutate(async () => {
                 task.guard();
                 // Another disjoint range committed during staging. Rebuild
                 // the projection on top of it without occupying the queue.
                 const read = this.formulaReads.get(task)!;
                 this.formulaReads.delete(task);
-                if (source !== this.journal) return false;
+                if (source !== this.journal || read.visibility !== this.visibilityRevision) return false;
                 if (read.revision !== this.formulas.topologyRevision) {
                     // Newly introduced dependencies were not in the original
                     // watch set. Compare only the affected closure, even when
@@ -2113,8 +2417,7 @@ export class WorkbookKernelSession {
         return this.runFilter(sheetId, createWorkbookFilterState(this.engine, sheetId, column, { ...filter }, before.autoFilter), signal);
     }
     async applyFilter(sheetId: string, filter: WorkbookAutoFilter | null, tableId?: string, signal?: KernelAbortSignal): Promise<Uint32Array> {
-        const autoFilter = filter === null ? null : WorkbookAutoFilterSchema.parse(filter);
-        validateWorkbookFilterState({ autoFilter });
+        const autoFilter = filter === null ? null : admitAutoFilter(filter);
         await this.writeQueue;
         const sheet = this.engine.sheet(sheetId);
         if (autoFilter) checkRange(this.engine, { sheetId, ...autoFilter.range });
@@ -2160,10 +2463,13 @@ export class WorkbookKernelSession {
         });
     }
     private async streamedScale(sheetId: string, id: string, ranges: readonly import("../../contracts/workbook.js").WorkbookRange[],
-        percentiles: readonly number[], task: RangeTask): Promise<WorkbookScaleStatistics> {
+        percentiles: readonly number[], task: RangeTask, budget: RuleBudget): Promise<WorkbookScaleStatistics> {
         const key = sheetId + "\0" + id, previous = this.ruleStats.get(key);
         if (previous && previous.revision === this.viewRevision) return previous.stats;
-        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan);
+        // The task watches these ranges, including writes propagated through
+        // formula dependencies. A disjoint foreground edit can finish mid-scan.
+        const stats = await rangeStatistics(sheetId, ranges, percentiles, task, this.scan,
+            this.formulas.scanValues(sheetId, task, areas => this.loadAreas(areas), budget.hooks));
         this.ruleStats.set(key, { revision: this.viewRevision, stats });
         return stats;
     }
@@ -2175,13 +2481,12 @@ export class WorkbookKernelSession {
             rule.ranges.some(range => points.some(at => at.row >= range.from.row && at.row <= range.to.row && at.column >= range.from.column && at.column <= range.to.column)));
         const areas = rules.flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
         return this.background(areas, signal, async task => {
-            const samples = new Map<string, WorkbookScaleStatistics>();
+            const samples = new Map<string, WorkbookScaleStatistics>(), budget = createRuleBudget(undefined, signal);
             for (const rule of rules) if (rangeSize(rule.ranges) > 32768)
                 samples.set(rule.ruleId, await this.streamedScale(sheetId, "visual:" + rule.ruleId, rule.ranges,
-                    rule.thresholds.flatMap(source => source.type === "percentile" ? [source.value] : []), task));
-            if (samples.size) await this.loadAreas(points.map(at => ({ sheetId, from: at, to: at })));
+                    rule.thresholds.flatMap(source => source.type === "percentile" ? [source.value] : []), task, budget));
             task.guard();
-            const result = await this.visualRules.readVisualRules(sheetId, points, task, samples);
+            const result = await this.visualRules.readVisualRules(sheetId, points, task, samples, budget);
             task.guard();
             return result;
         });
@@ -2203,48 +2508,48 @@ export class WorkbookKernelSession {
         const rule=containsValidation(this.engine.sheet(sheetId),row,column);
         if (!rule || rule.kind==="none") return;
         const version=workbookRuleVersion(this.engine.sheet(sheetId),rule.ruleId);
-        const response=await this.projectRules(sheetId,[{row,column}],undefined,{...value});
+        const response=await this.projectRules(sheetId, [{ row, column }], { candidate: { ...value } });
         const validation=response.cells[0]?.validation;
         if (!validation) return;
         return {...validation,validated:{id:rule.ruleId,version,cell:this.validationCellStamp(sheetId,row,column)}};
     }
     readConditionalRules(sheetId:string,coordinates:readonly {readonly row:number;readonly column:number}[],signal?:KernelAbortSignal):Promise<WorkbookRuleReadResponse> {
-        return this.projectRules(sheetId,coordinates,signal);
+        return this.projectRules(sheetId, coordinates, { signal });
     }
-    private async projectRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[], signal?: KernelAbortSignal,candidate?:WorkbookCell): Promise<WorkbookRuleReadResponse> {
+    private async projectRules(sheetId: string, coordinates: readonly { readonly row: number; readonly column: number }[],
+        { signal, candidate, visualTask, budget = createRuleBudget(undefined, signal) }: {
+            signal?: KernelAbortSignal | undefined; candidate?: WorkbookCell; visualTask?: RangeTask | undefined; budget?: RuleBudget;
+        }): Promise<WorkbookRuleReadResponse> {
         this.check(); this.engine.sheet(sheetId);
         if (!Array.isArray(coordinates) || coordinates.length > DEFAULT_WORKBOOK_RULE_LIMITS.maxCells) throw new Error("Rule viewport exceeds its cell budget.");
         for (const coordinate of coordinates) this.engine.tileId(sheetId, coordinate.row, coordinate.column);
-        const model = candidate ? this.formulas.withCandidate(sheetId,coordinates[0]!.row,coordinates[0]!.column,candidate) : this.formulas.model;
-        const snapshot = model.snapshot(), sheet = snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
+        const sheet = this.formulas.workbook.sheets.find(sheet => sheet.sheetId === sheetId)!;
         const sampled = new Map<string, WorkbookScaleStatistics>();
-        const relevant = [...sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []].filter(rule=>rule.ranges.some(r=>
+        const relevant = [...candidate ? [] : sheet.conditionalRules ?? [], ...sheet.dataValidations ?? []].filter(rule=>rule.ranges.some(r=>
             coordinates.some(c=>c.row>=r.from.row && c.row<=r.to.row && c.column>=r.from.column && c.column<=r.to.column)));
         const watch = relevant.flatMap(rule => rule.ranges.map(range => ({ sheetId, ...range })));
         return this.background(watch, signal, async task => {
         const areas: import("../reference.js").WorkbookReferenceArea[] = coordinates.map(coordinate => ({ sheetId, from: coordinate, to: coordinate }));
         const intersects = (rule: { readonly ranges: readonly import("../../runtime.js").DeepReadonly<import("../../contracts/workbook.js").WorkbookRange>[] }, coordinate: { readonly row: number; readonly column: number }): boolean => rule.ranges.some(range => coordinate.row >= range.from.row && coordinate.row <= range.to.row && coordinate.column >= range.from.column && coordinate.column <= range.to.column);
-        let steps = 0;
-        if (candidate?.formula) {
-            const at={sheetId,...coordinates[0]!};
-            workbookExpressionDependencies(model,parseFormula(candidate.formula,at),at,()=>{if(++steps>DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps)throw new Error("Rule dependency budget exceeded.");},area=>areas.push(area));
-        }
         for (const rule of relevant) {
             const matched = coordinates.filter(coordinate => intersects(rule, coordinate));
             if (!matched.length) continue;
             if (rule.kind === "colorScale") {
                 if (rangeSize(rule.ranges) > 32768)
                     sampled.set(rule.ruleId, await this.streamedScale(sheetId, "color:" + rule.ruleId, rule.ranges,
-                        rule.stops.flatMap(stop => stop.kind === "percentile" ? [stop.value] : []), task));
+                        rule.stops.flatMap(stop => stop.kind === "percentile" ? [stop.value] : []), task, budget));
                 else for (const range of rule.ranges) areas.push({ sheetId, from: range.from, to: range.to });
             }
             const expressions = "expression" in rule ? [rule.expression] : "formulas" in rule ? rule.formulas : rule.kind === "colorScale" ? rule.stops.flatMap(stop => stop.kind === "formula" ? [stop.expression] : []) : [];
-            for (const coordinate of matched) for (const expression of expressions) {
+            for (const coordinate of rule.kind === "colorScale" ? [rule.origin] : matched) for (const expression of expressions) {
                 const relocated = copyFormula(expression, rule.origin, coordinate);
-                workbookExpressionDependencies(model, parseFormula(relocated, coordinate), { sheetId, ...coordinate }, () => { if (++steps > DEFAULT_WORKBOOK_RULE_LIMITS.maxSteps) throw new Error("Rule dependency budget exceeded."); }, area => areas.push(area));
+                workbookExpressionDependencies(this.formulas, parseFormula(relocated, coordinate), { sheetId, ...coordinate }, budget.hooks.step, area => areas.push(area));
             }
         }
-        areas.push(...this.formulas.requiredAreas(coordinates.map(coordinate => ({ sheetId, ...coordinate }))));
+        // Rules and candidate expressions can refer to formulas outside the
+        // requested cells. Admit their complete upstream closure, not dependents.
+        const plan = this.formulas.planRuleRead(areas, budget.hooks.step, candidate && { at: { sheetId, ...coordinates[0]! }, cell: candidate });
+        for (const area of plan.inputs) areas.push(area);
         const unique = new Map<string, typeof areas[number]>();
         for (const area of areas) unique.set(areaKey(area), area);
         let cells = 0;
@@ -2252,12 +2557,15 @@ export class WorkbookKernelSession {
             cells += (area.to.row - area.from.row + 1) * (area.to.column - area.from.column + 1);
             if (cells > DEFAULT_WORKBOOK_RULE_LIMITS.maxValues) throw new Error("Rule dependency range exceeds its value budget.");
         }
-        task.watch([...unique.values()]);
-        await this.loadAreas([...unique.values()]);
-        const current = model.snapshot();
+        const required = [...unique.values()];
+        task.watch(required);
+        // stopIfTrue decisions must survive the subsequent visual tile loads.
+        visualTask?.watch(watch.concat(required));
+        await this.loadAreas(required);
+        const source = plan.values(), model = source.view;
         task.guard();
-        const result = await readWorkbookRules(model, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: current.manifest.documentId, revision: current.manifest.revision, sheetId, coordinates, includeCurrent: true },
-            { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) });
+        const result = await readWorkbookRules(source, { ...DEFAULT_WORKBOOK_RULE_LIMITS, documentId: model.documentId, revision: model.revision, sheetId, coordinates, includeCurrent: true },
+            { yield: () => task.checkpoint(), scaleStatistics: sampled, ...(signal ? { signal } : {}) }, budget);
         task.guard();
         return result;
         });
@@ -2328,8 +2636,8 @@ export class WorkbookKernelSession {
         const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0] ?? workbookTileId(sheetId, 0, 0);
         return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: sheetId, key: "filter", value: { sheetId, state: state as unknown as KernelValue } } };
     }
-    private async setFilterState(sheetId: string, state: WorkbookFilterState, bitmap?: BitSet, task?: RangeTask): Promise<void> { validateWorkbookFilterState(state); const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op], true, undefined, task, bitmap); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
-    private validateFilterOperation(op: OpEnvelope): void {
+    private async setFilterState(sheetId: string, state: WorkbookFilterState, bitmap?: BitSet, task?: RangeTask): Promise<void> { const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op], true, undefined, task, bitmap); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
+    private validateFilterOperation(op: OpEnvelope, prepared = false) {
         if (op.payload.kind !== "map-set")
             throw new Error("Invalid filter operation.");
         const value = op.payload.value as unknown as {
@@ -2338,7 +2646,8 @@ export class WorkbookKernelSession {
         };
         if (!value || Object.keys(value).sort().join() !== "sheetId,state" || typeof value.sheetId !== "string" || op.chunkId !== (this.engine.sheet(value.sheetId).tileIds[0] ?? workbookTileId(value.sheetId, 0, 0)))
             throw new Error("Invalid filter scope.");
-        validateWorkbookFilterState(value.state);
+        if (!prepared) validateWorkbookFilterState(value.state);
+        return value;
     }
     async sortRange(range: WorkbookSheetRange, column: number | readonly SortColumn[], descending = false, signal?: KernelAbortSignal): Promise<void> {
         const area = checkRange(this.engine, range, true), sheet = this.engine.sheet(area.sheetId);
@@ -2497,8 +2806,9 @@ export class WorkbookKernelSession {
         const edits = this.undoSteps.pop();
         if (!edits)
             return;
-        try { await this.compensateBatch([...edits].reverse(), false); } catch (error) { this.undoSteps.push(edits); throw error; }
-        this.redoSteps.push(edits);
+        const inverse = [...edits].reverse();
+        try { await this.compensateBatch(inverse, false); } catch (error) { this.undoSteps.push(edits); throw error; }
+        this.redoSteps.push(inverse.reverse());
     }
     async redo(): Promise<void> { return this.mutate(() => this.redoNow()); }
     private async redoNow(): Promise<void> {
@@ -2508,7 +2818,7 @@ export class WorkbookKernelSession {
         try { await this.compensateBatch(edits, true); } catch (error) { this.redoSteps.push(edits); throw error; }
         this.undoSteps.push(edits);
     }
-    private async compensateBatch(edits: readonly Edit[], redo: boolean): Promise<void> {
+    private async compensateBatch(edits: Edit[], redo: boolean): Promise<void> {
         const decision = edits[0];
         if (decision?.rangePlan && edits.every(edit => edit.rangePlan)) {
             await this.acceptOperations(edits.map((edit, index) => this.rangeOperation({
@@ -2553,8 +2863,39 @@ export class WorkbookKernelSession {
         }
         const prepared = ordered.map(edit => ({ edit, op: this.compensation(edit, redo ? edit.after : edit.before) })).filter((entry): entry is { edit: Edit; op: OpEnvelope } => entry.op !== undefined);
         if (!prepared.length) return;
+        // Undo can reclaim a former header edited by a peer. Restore its
+        // constant title in this same batch and retain the peer value for redo.
+        const reclaimed = new Map<string, Edit>();
+        if (targetCatalog && catalog?.catalogChange?.part !== "appearance") {
+            const claims = this.headerClaims(this.engine.shared, targetCatalog);
+            for (const { edit, op } of prepared) if (op.payload.kind === "map-set" && op.payload.key === "cell")
+                claims.delete(cellKey(edit.sheetId, edit.row, edit.column));
+            if (claims.size && workbookAxisTransition(this.engine.shared.axisEdits ?? [], targetCatalog.axisEdits).length)
+                await this.projectHeaders(targetCatalog, claims, []);
+            for (const [key, claim] of claims) {
+                const { sheetId, row, column, name, id } = claim;
+                const cell = claim.cell ?? await this.getCell(sheetId, row, column);
+                if (!cell.formula && !cell.error && cell.value === name) continue;
+                const stamp = this.engine.tiles.get(id)?.clocks.get(tileOffset(row, column));
+                const peer = claim.winner ?? (stamp && { opId: stamp, clock: stamp.clock });
+                const title = { value: name, ...(cell.styleId ? { styleId: cell.styleId } : {}) };
+                const edit: Edit = { sheetId, row, column, before: redo ? cell : title, after: redo ? title : cell,
+                    ...(peer ? redo ? { beforeStamp: peer.opId } : { originalStamp: peer } : {}) };
+                prepared.push({ edit, op: this.compensation(edit, title)! });
+                reclaimed.set(key, edit);
+            }
+        }
         const packed = packWorkbookCellOperations(prepared.map(entry => entry.op)); for (const entry of prepared) entry.op = packed.replacement.get(entry.op) ?? entry.op;
         await this.acceptOperations(packed.operations, true, catalog ? packed.operations[0] : undefined);
+        // A second peer write replaces the previous preimage at this address.
+        if (reclaimed.size) {
+            for (const [i, edit] of edits.entries()) {
+                if (edit.catalogChange || edit.rangePlan || edit.axisChange || edit.filterChange) continue;
+                const key = cellKey(edit.sheetId, edit.row, edit.column), replacement = reclaimed.get(key);
+                if (replacement) { edits[i] = replacement; reclaimed.delete(key); }
+            }
+            edits.push(...reclaimed.values());
+        }
         for (const entry of prepared) { const restored = redo ? entry.edit.originalStamp?.opId : entry.edit.beforeStamp; if (entry.edit.catalogChange || entry.edit.axisChange || entry.edit.filterChange || entry.edit.rangePlan) this.restoredIdentities.set(this.stampKey(entry.op.opId), restored); else this.restoredCellIdentities.set(this.stampKey(entry.op.opId) + "\0" + cellKey(entry.edit.sheetId, entry.edit.row, entry.edit.column), restored); entry.edit.stamp = entry.op; }
     }
     private compensation(edit: Edit, cell: WorkbookCell): OpEnvelope | undefined {
@@ -2608,8 +2949,8 @@ export class WorkbookKernelSession {
         const data = this.engine.shared;
         const native = data.nativeMetadata as unknown as import("../../contracts/workbook.js").WorkbookMetadata;
         if (typeof command.source !== "string" && !native?.objects?.length) return catalog;
-        const projected = projectWorkbookPreview(data, this.manifest.documentId, this.viewRevision, this.themeCss);
-        return transferDrawings(catalog, this.engine, projected.metadata.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
+        const projected = projectWorkbookDisplayMetadata(data, this.manifest.documentId, this.viewRevision, this.themeCss);
+        return transferDrawings(catalog, this.engine, projected.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
             sourceId, command, () => this.appearanceId("drawing"));
     }
     transferDrawing(sheetId: string, nodeId: string, target: WorkbookPasteTarget, cut = false): Promise<void> {
@@ -2628,8 +2969,8 @@ export class WorkbookKernelSession {
     }
     private editDrawingNow(sheetId: string, edit: WorkbookDrawingEdit): Promise<void> {
         return this.structuralEdit(catalog => {
-            const snapshot = projectWorkbookPreview(this.sharedStyles, this.manifest.documentId, this.viewRevision, this.themeCss);
-            return editWorkbookDrawing(catalog, this.engine, snapshot.metadata.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
+            const snapshot = projectWorkbookDisplayMetadata(this.sharedStyles, this.manifest.documentId, this.viewRevision, this.themeCss);
+            return editWorkbookDrawing(catalog, this.engine, snapshot.workbook as import("../../contracts/workbook.js").WorkbookMetadata,
                 sheetId, edit, this.appearanceId("drawing"));
         });
     }
@@ -2710,6 +3051,8 @@ export class WorkbookKernelSession {
         await this.commitStructure(steps, selected);
     }
     private checkProposalStamp(op: OpEnvelope, value: WorkbookCellOperationValue): void {
+        if (changedHeader(this.engine.sheet(value.sheetId), value))
+            throw new DocumentError("RevisionConflict", "The suggested cell is now a table header.");
         const expected = op.condition?.previous;
         if (expected === undefined) return;
         const winner = WorkbookKernelSession.loadedCellVersion(this, op.chunkId, value.row, value.column);
@@ -2820,6 +3163,7 @@ export class WorkbookKernelSession {
             else
                 await this.options.store.writeChunkDelta(id, encodeOpLogFrame(ops));
             this.pending.delete(id);
+            if (this.pendingCellTiles.delete(id)) this.pendingTileGeneration++;
         }
         // A shift can evict an unflushed source or introduce a destination
         // without a snapshot. Neither membership depends on viewport residency.
@@ -2827,7 +3171,7 @@ export class WorkbookKernelSession {
         const ids = new Map(this.engine.shared.sheets.map(sheet => [sheet.sheetId, new Set<string>()]));
         for (const id of Object.keys(this.manifest.chunkIndex)) ids.get(id.slice(0, id.lastIndexOf(".t")))?.add(id);
         for (const id of this.journal.tileIds()) ids.get(id.slice(0, id.lastIndexOf(".t")))?.add(id);
-        const workbook = { ...this.engine.shared, calculatedResults: this.formulas.results(),
+        const workbook = { ...this.engine.shared, calculatedResults: this.formulas.savedResults(),
             ...(rangeChunks.length ? { rangeChunks } : {}), axisSizes: [...this.axisSizes.values()],
             sheets: this.engine.shared.sheets.map(sheet => ({ ...this.filterState.snapshotSheet(sheet), tileIds: [...ids.get(sheet.sheetId)!] })),
             strings: this.engine.strings.snapshot(), styles: this.engine.styles.snapshot(), formulaIndex: this.formulas.formulaIndex(),
@@ -2862,6 +3206,7 @@ export class WorkbookKernelSession {
         this.listeners.clear();
         this.presenceListeners.clear();
         this.formulas?.dispose();
+        this.engine?.retire();
         this.engine?.tiles.clear();
         this.clean.clear();
         this.journal.dispose();

@@ -124,6 +124,24 @@ it("fails unresolved chart references and unsupported formula values instead of 
         await expect(exportChunkedPackageToXlsx(store)).rejects.toMatchObject({ code: "UnsupportedFeature" });
     }
 });
+it("refreshes native chart values without loading an unrelated dependent's cold input", async () => {
+    const { refreshNativeChartCaches } = await import("../../../packages/office/src/xlsx/chunk-codec/chart-cache.js");
+    const { xlsxLimits } = await import("../../../packages/office/src/xlsx/options.js");
+    const { zipSync } = await import("fflate");
+    const files = new Map(readDocumentZip(await source("07-three-charts"))), sheet = "xl/worksheets/sheet1.xml";
+    files.set(sheet, new TextEncoder().encode(decodeUtf8(files.get(sheet)!)
+        .replace('<c r="B2"><v>2</v></c>', '<c r="B2"><f>B3*2</f><v>2</v></c>')
+        .replace('<c r="C2"><v>3</v></c>', '<c r="C2"><v>3</v></c><c r="D2"><f>B2+D300</f><v>8</v></c>')
+        .replace('</sheetData>', '<row r="300"><c r="D300"><v>6</v></c></row></sheetData>')));
+    const session = await reopenWorkbook(zipSync(Object.fromEntries(files)), "chart-cold");
+    const shared = session.getStyles().workbook, { sheetId, tileIds } = shared.sheets[0]!;
+    expect(tileIds).toContain(sheetId + ".t1.0");
+    const refresh = await refreshNativeChartCaches(files, shared, session, new Map(), xlsxLimits({}));
+    expect(refresh.calculatedCells).toEqual([{ sheetId, row: 1, column: 1 }]);
+    expect(session.loadedChunkIds).not.toContain(sheetId + ".t1.0");
+    expect(decodeUtf8(files.get("xl/charts/chart1.xml")!)).toContain('<c:pt idx="0"><c:v>10</c:v>');
+});
+
 it("bounds chart reference expansion before iterating an oversized current range", async () => {
     const { refreshWorkbookChartCaches } = await import("../../../packages/office/src/xlsx/chunk-codec/chart-cache.js"), { xlsxLimits } = await import("../../../packages/office/src/xlsx/options.js"), original = await source("07-three-charts"), store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "chart-budget", kind: "workbook", outline: [], chunkIndex: {}, assetIndex: {}, versionVector: {} });
     await importXlsxToChunkedPackage(original, store, { documentId: "chart-budget" });

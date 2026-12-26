@@ -1,6 +1,6 @@
 import type { WordPageBoundary } from "./word/page-projection.js";
 import { DocumentError } from "@doffi/core";
-import type { WorkbookResolvedVisualRule, ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
+import type { ChunkStyleTokens, DeepReadonly, DocumentErrorCode, DocumentErrorData, PageSetup, Rectangle, WorkbookRange, WorkbookScalarContext } from "@doffi/core";
 
 /** Font names stay in the source. This report describes only the current preview. */
 export interface FontResolution {
@@ -172,6 +172,10 @@ export interface RenderOptions {
   readonly limits?: Partial<RenderLimits>;
   readonly webFonts?: readonly BridgeWebFont[];
   readonly workbook?: WorkbookPrintSettings;
+  readonly format?: "pdf" | "png";
+  readonly pageIndex?: number;
+  readonly scale?: number;
+  readonly maxPixels?: number;
 }
 export type BrowserRenderResult =
   | { readonly ok: true; readonly report: PortableRenderReport }
@@ -186,28 +190,12 @@ export interface BrowserWordPackage {
 }
 /** Authorized read-only package transfer for the managed Presentation print bridge. */
 export type BrowserPresentationPackage = BrowserWordPackage;
+export type BrowserWorkbookPackage = BrowserWordPackage;
 
-/** Current canonical rule projections for complete workbook output. */
-export interface BrowserWorkbookVisualPayload {
-  readonly themeCss: string;
-  readonly sheets: readonly {
-    readonly sheetId: string;
-    readonly rules: readonly WorkbookResolvedVisualRule[];
-    readonly cells: readonly { readonly row: number; readonly column: number; readonly value: number; readonly ruleIds: readonly string[] }[];
-    readonly issues: readonly { readonly ruleId: string; readonly reason: string; readonly row?: number; readonly column?: number }[];
-  }[];
-  readonly maxPixels: number;
-  readonly maxNodes: number;
-  readonly scale: number;
-}
 export interface BrowserRenderBridge {
-  paintWorkbookVisuals(payload: BrowserWorkbookVisualPayload): BrowserRenderResult;
+  mountWorkbook(input: BrowserWorkbookPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mountWord(input: BrowserWordPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
   mountPresentation(input: BrowserPresentationPackage, options?: RenderOptions): Promise<BrowserRenderResult>;
-  mount(
-    files: readonly (readonly [string, string])[],
-    options?: RenderOptions,
-  ): Promise<BrowserRenderResult>;
   preparePrint(): Promise<BrowserRenderResult>;
   pageClip(index: number): {
     readonly x: number;

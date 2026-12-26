@@ -2,31 +2,23 @@ export { captureContentModel, openDocument } from "./document-model.js";
 export { createWorkbookTableFormatResolver } from "./workbook/display-format.js";
 export { resolveWorkbookCellFormat } from "./workbook/cell-format.js";
 export { createWorkbookScalarEvaluator } from "./workbook/scalar.js";
-export { captureWorkbookModel } from "./workbook/source.js";
+export type { WorkbookReadView, WorkbookDisplayCell } from "./workbook/read-view.js";
+export { prepareWorkbookChartCalculation } from "./workbook/columnar/formula-engine.js";
+export { createWorkbookReadView, createWorkbookReferenceResolver } from "./workbook/columnar/read-view.js";
 export { iterateWorkbookRows } from "./workbook/rows.js";
-export { readWorkbookChangeImpact } from "./workbook/change-impact.js";
 export { createWorkbookCalculator } from "./workbook/calculation.js";
-export { createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./workbook/calculated-evaluator.js";
+export { createWorkbookReadSession } from "./workbook/columnar/workbook-session.js";
+export { createWorkbookPrintVisualReader } from "./workbook/columnar/visual-rules.js";
+export { createWorkbookResolvedValues, type WorkbookResolvedValues, createWorkbookCachedEvaluator, createWorkbookCalculatedEvaluator } from "./workbook/calculated-evaluator.js";
 export { collectWorkbookFilteredRows, readWorkbookRowVisibility } from "./workbook/row-visibility.js";
 export { readWorkbookRules } from "./workbook/rule-reader.js";
 export type {
-  DocumentModel,
-  DocumentSnapshot,
   ContentDocumentModel,
   ContentDocumentSnapshot,
-  LegacyWorkbookModel,
-  LegacyWorkbookSnapshot,
-  LegacyWorkbookCell,
-  LegacyWorkbookWindow,
 } from "./runtime.js";
 export { createWordChunkStream, createWordChunkPlan, assembleWordPackage } from "./word/index.js";
 export type { WordChunkPlan } from "./word/index.js";
-export {
-  projectWorkbookPreview,
-  WorkbookFormulaBridge,
-  WorkbookFilterEngine,
-  WorkbookVisualRuleEngine,
-} from "./workbook/columnar/index.js";
+export { projectWorkbookDisplayMetadata, workbookDisplayAppearance, workbookDrawingClasses, type WorkbookDisplayMetadata } from "./workbook/columnar/preview.js";
 export { createPresentationChunkPlan, assemblePresentationPackage } from "./presentation/index.js";
 export type { PresentationChunkPlan } from "./presentation/index.js";
 export { createWorkbookChartSource } from "./workbook/chart-source.js";

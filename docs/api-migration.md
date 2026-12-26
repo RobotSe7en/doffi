@@ -1,6 +1,6 @@
-# 发包前 API 迁移对照
+# API 迁移对照
 
-适用于从 `2e188f89` 更新的工作区消费者。当前工作区版本为 `0.1.0`（各包仍保持 `private: true`），没有旧名兼容层。先替换导入，再核对同名类型与生命周期，最后重新构建 Worker 和宿主。
+适用于从 `2e188f89` 更新的工作区消费者。从 `0.1.0` 的 `b8e6eea5` 升级时，重点核对工作簿的 ZIP 选项和托管打印桥接。当前工作区版本为 `0.1.0`（各包仍保持 `private: true`），没有旧名兼容层。先替换导入，再核对同名类型与生命周期，最后重新构建 Worker 和宿主。
 
 ## 需要改调用的地方
 
@@ -14,7 +14,11 @@
 | 编辑器模块直接构造内部组件、调用 DOM 辅助 | [挂载控制器](workbench.md) | 编辑器根入口仅导出三种控制器及三个挂载函数的运行时值。类型用 `import type`，React 组件仍从 `@doffi/editor/react` 导入 |
 | 旧页面参数、私有事件与 CSS | `?word=1`、`?workbook=1`、`?presentation=1` | 宿主通过公开命令、回调和状态接入。不要依赖画布内部选择器 |
 
-`@doffi/core/workbook-worker` 子路径不变。存量显式清单的文档 ID、快照、剪贴板、模板和样式键均无需迁移；仅 `InMemoryWorkbookChunkStore()` 无参构造的默认内存测试 ID 由 `"workbook-v3"` 改为 `"workbook"`，实际宿主应始终显式传入自己的 `documentId`。两个 `/internal` 入口仅供[包依赖白名单](architecture.md)使用。下表中“内部”表示取消外部导入，名称只供仓库维护者追踪。
+`@doffi/core/workbook-worker` 子路径不变。存量显式清单的文档 ID、快照、剪贴板、模板和样式键均无需迁移；仅 `InMemoryWorkbookChunkStore()` 无参构造的默认内存测试 ID 由 `"workbook-v3"` 改为 `"workbook"`，实际宿主应始终显式传入自己的 `documentId`。`@doffi/render/internal` 已删除，`@doffi/core/internal` 仅供[包依赖白名单](architecture.md)使用。下表中“内部”表示取消外部导入，名称只供仓库维护者追踪。
+
+内部 `openDocument` 仅支持 Word 和 PPT。旧版 v1 工作簿清单通过结构校验后返回 `UnsupportedFormat`，清单损坏仍返回 `InvalidDocument`。工作簿请通过 XLSX 导入或列式会话打开。同步和异步的 `writeDocumentZip`、`writeDocumentZipAsync` 默认执行相同的文档校验。读取 ZIP 仅负责解包和检查容器限制。
+
+`OpenDocumentOptions.kind` 和继承该字段的 `DocumentZipOptions.kind` 仅接受 `"document"` 或 `"presentation"`。删除这些选项中的 `workbookLimits`。原生 XLSX 导入仍支持 `workbookLimits`，原生 ZIP 写入仍可指定 `container: "opc"`。DWT2、DWV2 和协作日志格式保持不变。
 
 ## 逐项变更
 
@@ -29,8 +33,8 @@
 | `ContentTreeInput` | 类型 | 内部使用 |
 | `ContentTreeNode` | 类型 | 内部使用 |
 | `ContentTreeVisitor` | 类型 | 内部使用 |
-| `DocumentModel` | 类型 | 内部使用 |
-| `DocumentSnapshot` | 类型 | 内部使用 |
+| `DocumentModel` | 类型 | 已删除 |
+| `DocumentSnapshot` | 类型 | 已删除 |
 | `PresentationChunkPlan` | 类型 | 内部使用 |
 | `PresentationV3ObjectInput` | 类型 | `PresentationObjectInput`（仅类型） |
 | `WORD_V3_OBJECT` | 值 | `WORD_OBJECT`（运行时值） |
@@ -43,9 +47,9 @@
 | `WorkbookCell` | 类型 | 原 HTML 单元格收回。新同名类型只表示列式单元格 |
 | `WorkbookChartSource` | 类型 | 内部使用 |
 | `WorkbookFilterState` | 值 | 旧构造器收回为内部 WorkbookFilterEngine。新同名类型只描述状态 |
-| `WorkbookFormulaBridge` | 值 | 内部使用 |
-| `WorkbookModel` | 类型 | 内部 LegacyWorkbookModel。宿主使用 WorkbookPackageStore |
-| `WorkbookSnapshot` | 类型 | 内部 LegacyWorkbookSnapshot。通过工作簿会话读取数据 |
+| `WorkbookFormulaBridge` | 值 | 已删除 |
+| `WorkbookModel` | 类型 | 旧模型已删除。宿主使用 WorkbookPackageStore |
+| `WorkbookSnapshot` | 类型 | 旧快照已删除。通过工作簿会话读取数据 |
 | `WorkbookV3Asset` | 类型 | `WorkbookAssetReference`（仅类型） |
 | `WorkbookV3AxisSize` | 类型 | `WorkbookAxisSize`（仅类型） |
 | `WorkbookV3Cell` | 类型 | `WorkbookCell`（仅类型） |
@@ -73,13 +77,13 @@
 | `WorkbookV3VisualRuleReader` | 类型 | `WorkbookVisualRuleReader`（仅类型） |
 | `WorkbookV3VisualRules` | 值 | 内部 WorkbookVisualRuleEngine |
 | `WorkbookV3VisualThreshold` | 类型 | `WorkbookVisualThreshold`（仅类型） |
-| `WorkbookWindow` | 类型 | 内部 LegacyWorkbookWindow。通过工作簿会话读取窗口 |
+| `WorkbookWindow` | 类型 | 旧窗口已删除。通过工作簿会话读取窗口 |
 | `assemblePresentationPackage` | 值 | 内部使用 |
 | `assembleWordPackage` | 值 | 内部使用 |
 | `bodyTags` | 值 | 内部使用 |
 | `byteSize` | 值 | 内部使用 |
 | `captureContentModel` | 值 | 内部使用 |
-| `captureWorkbookModel` | 值 | 内部使用 |
+| `captureWorkbookModel` | 值 | 已删除 |
 | `collectWorkbookFilteredRows` | 值 | 内部使用 |
 | `createPresentationChunkPlan` | 值 | 内部使用 |
 | `createTreeAssetDescriptor` | 值 | 内部使用 |
@@ -99,9 +103,9 @@
 | `openContentModelFromTree` | 值 | 内部使用 |
 | `openDocument` | 值 | 内部使用 |
 | `prepareWorkbookV3Fill` | 值 | `prepareWorkbookFill`（运行时值） |
-| `projectWorkbookV3Preview` | 值 | 内部 projectWorkbookPreview |
+| `projectWorkbookV3Preview` | 值 | 已删除 |
 | `readLimits` | 值 | 内部使用 |
-| `readWorkbookChangeImpact` | 值 | 内部使用 |
+| `readWorkbookChangeImpact` | 值 | 已删除 |
 | `readWorkbookRowVisibility` | 值 | 内部使用 |
 | `readWorkbookRules` | 值 | 内部使用 |
 | `readWorkbookV3Styles` | 值 | `readWorkbookStyles`（运行时值） |
@@ -123,19 +127,21 @@
 
 ### @doffi/render 与 @doffi/render/contracts
 
+托管 Chromium 工作簿打印改用 `BrowserRenderBridge.mountWorkbook(input, options)`。两个入口都导出 `BrowserWorkbookPackage`，结构与 `BrowserWordPackage` 相同。仅传输工作簿显示资源，打印设置和 `format`、`pageIndex`、`scale`、`maxPixels` 一次传入。桥接实现必须提供 `mountWorkbook`。旧 `mount`、`paintWorkbookVisuals` 和 `BrowserWorkbookVisualPayload` 已删除。应用仍调用 Node 的 `renderToPdfPng`。默认按当前值打印。传入 `{ workbook: { formulaValues: "cached" } }` 时，加载分块不会触发隐式重算。检查报告的 `formulaCells` 区分有效、导入、过期和缺失的缓存。
+
 以下前三个 `Browser*` 类型同时在 `@doffi/render` 和 `@doffi/render/contracts` 导出；此外 `WordRenderReport`、`BrowserRenderBridge` 与输出报告页 ID 也有如下成员改名：
 
 | 公开成员或报告字段 | 旧名称 / 格式 | 迁移目标 |
 | --- | --- | --- |
 | `WordRenderReport` 字段 | `v3PageBoundaries` | `pageBoundaries` |
-| `BrowserRenderBridge` 方法 | `mountWordV3`、`mountPresentationV3`、`paintWorkbookV3Visuals` | `mountWord`、`mountPresentation`、`paintWorkbookVisuals` |
+| `BrowserRenderBridge` 方法 | `mountWordV3`、`mountPresentationV3`、`paintWorkbookV3Visuals` | `mountWord`、`mountPresentation`。工作簿改用 `mountWorkbook` |
 | 输出报告页面 ID | `word-v3-${index}`、`presentation-v3-${index}` | `doffi-word-${index}`、`doffi-presentation-${index}` |
 
 | 原名称 | 原导出 | 迁移目标 |
 | --- | --- | --- |
 | `BrowserPresentationV3Package` | 类型 | `BrowserPresentationPackage`（仅类型） |
 | `BrowserWordV3Package` | 类型 | `BrowserWordPackage`（仅类型） |
-| `BrowserWorkbookV3VisualPayload` | 类型 | `BrowserWorkbookVisualPayload`（仅类型） |
+| `BrowserWorkbookV3VisualPayload` | 类型 | 已删除 |
 | `PresentationV3ChartThumbnailPlan` | 类型 | `PresentationChartThumbnailPlan`（仅类型） |
 | `PresentationV3PrintDocument` | 类型 | `PresentationPrintDocument`（仅类型） |
 | `PresentationV3PrintOptions` | 类型 | `PresentationPrintOptions`（仅类型） |

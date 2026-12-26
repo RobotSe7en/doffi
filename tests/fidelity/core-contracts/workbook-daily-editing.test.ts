@@ -10,7 +10,7 @@ async function fixture(extra: Partial<WorkbookSharedData> = {}) {
   const shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: 1000, columnCount: 20, tileIds: ["s.t0.0", "s.t1.0"] }, { sheetId: "t", name: "Sheet2", rowCount: 1000, columnCount: 20, tileIds: [] }], styles: [null], strings: [""], dateSystem: "1900", numberFormats: [{ formatId: "num-0", builtinId: 0 }], ...extra }, engine = new ColumnarWorkbookStore(shared);
   engine.setCell("s", 0, 0, { value: 2 }); engine.setCell("s", 1, 0, { value: 4 }); engine.setCell("s", 2, 0, { value: 6 }); engine.setCell("s", 300, 0, { value: "cold" }); engine.setCell("s", 0, 1, { value: null, formula: "=A1*2" });
   const store = new InMemoryWorkbookChunkStore({ formatVersion: 2, documentId: "daily", kind: "workbook", outline: [], chunkIndex: Object.fromEntries([...engine.tiles].map(([id]) => [id, { snapshotPath: `chunks/${id}.snap.bin` }])), assetIndex: {}, versionVector: {} });
-  await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, strings: engine.strings.snapshot(), formulaIndex: [{ sheetId: "s", row: 0, column: 1, expression: "=A1*2" }] } as never } }, '.xlsx-theme{--office-theme-accent1:#4472c4}');
+  await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: { format: "doffi-workbook-chunks", version: 1, data: { ...shared, strings: engine.strings.snapshot(), formulaIndex: [{ sheetId: "s", row: 0, column: 1, expression: "=A1*2" }] } as never } }, '.xlsx-theme{--office-theme-accent1:#4472c4}.named{}.row-bound{}.column-bound{}');
   for (const [id, tile] of engine.tiles) await store.commitChunkSnapshot(id, encodeWorkbookTile(tile), 0);
   const session = createWorkbookKernelSession({ store, actorId: "human", clientOptions: { inlineFallback: true } }); await session.open(); return { store, session };
 }
@@ -247,8 +247,8 @@ it("updates appearance and numeric projections in place while preserving formula
   const { session: s } = await fixture(), engine = s.store, bridge = (s as any).formulas, rows = engine.rowHeights.get("s"), columns = engine.columnWidths.get("s");
   await s.formatRanges([range(0, 0)], { color: "#123456" }, { numberFormatCode: "0.00%" });
   expect(s.store).toBe(engine); expect((s as any).formulas).toBe(bridge); expect(engine.rowHeights.get("s")).toBe(rows); expect(engine.columnWidths.get("s")).toBe(columns);
-  const format = bridge.model.snapshot().metadata.workbook.numberFormats.find((format: any) => format.code === "0.00%"); expect(format).toBeDefined(); expect(bridge.model.getCell("s", 0, 0).formatId).toBe(format.formatId);
-  await s.adjustDecimals([range(0, 0)], 1); expect(s.store).toBe(engine); expect(bridge.model.snapshot().metadata.workbook.numberFormats.some((format: any) => format.code === "0.000%")).toBe(true);
+  const format = bridge.workbook.numberFormats.find((format: any) => format.code === "0.00%"); expect(format).toBeDefined(); expect(bridge.capture().getCell("s", 0, 0).formatId).toBe(format.formatId);
+  await s.adjustDecimals([range(0, 0)], 1); expect(s.store).toBe(engine); expect(bridge.workbook.numberFormats.some((format: any) => format.code === "0.000%")).toBe(true);
   await s.setAxisSizes("s", "row", [2], 33); await s.setAxisHidden("s", "row", [2], true); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(0); await s.undo(); expect(s.store).toBe(engine); expect(rows!.get(2)).toBe(33); await s.redo(); expect(rows!.get(2)).toBe(0); await s.undo(); await s.undo(); expect(rows!.get(2)).toBe(20);
   await s.dispose();
 });

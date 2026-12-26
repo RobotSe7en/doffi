@@ -1,6 +1,6 @@
 import { checkTiming } from "../../performance/shared/timing-budget.js";
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaBridge, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook/columnar/index.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, InMemoryWorkbookChunkStore, encodeWorkbookTile, WorkbookFormulaEngine, WorkbookVisualRuleEngine, StyleTable } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookNativeVisualRule, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import * as digest from "../../../packages/core/src/document/assets.js";
 import * as codec from "../../../packages/core/src/workbook/columnar/codec.js";
@@ -19,7 +19,7 @@ async function fixture() {
 it("cold load decodes once with no encode or digest; new Tile edits survive reopen", async () => { const store = await fixture(), sha = vi.spyOn(digest, "assetDigest"), encode = vi.spyOn(codec, "encodeWorkbookTile"), decode = vi.spyOn(codec, "decodeWorkbookTile"), session = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await session.open(); decode.mockClear(); await session.ensureChunksLoaded(["s.t1.0"]); expect(decode).toHaveBeenCalledTimes(1); expect(encode).not.toHaveBeenCalled(); expect(sha).not.toHaveBeenCalled(); await session.setCell("s", 1, 40, { value: "new tile" }); expect(sha).not.toHaveBeenCalled(); await session.flush(); expect(sha).toHaveBeenCalledTimes(1); await session.dispose(); const next = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await next.open(); expect((await next.getCell("s", 1, 40)).value).toBe("new tile"); expect(next.getStyles().workbook.sheets[0]!.tileIds).toContain("s.t0.1"); await next.dispose(); vi.restoreAllMocks(); });
 it("replays persisted formulas with fresh dependent caches", async () => { const store = await fixture(), first = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await first.open(); await first.setCell("s", 0, 1, { value: null, formula: "=A301*3" }); await first.setCell("s", 300, 0, { value: 5 }); await first.flush(); await first.dispose(); const second = createWorkbookKernelSession({ clientOptions: { inlineFallback: true }, actorId: "h", store }); await second.open(); expect((await second.getCell("s", 0, 1)).value).toBe(15); await second.dispose(); });
 it("uses topological results through a chain deeper than the scalar recursion limit", () => {
-    const count = 200, shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: count + 1, columnCount: 1, tileIds: ["s.t0.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared), bridge = new WorkbookFormulaBridge(store);
+    const count = 200, shared: WorkbookSharedData = { sheets: [{ sheetId: "s", name: "Sheet1", rowCount: count + 1, columnCount: 1, tileIds: ["s.t0.0"] }], strings: [""], styles: [null], dateSystem: "1900" }, store = new ColumnarWorkbookStore(shared), bridge = new WorkbookFormulaEngine(store);
     store.setCell("s", 0, 0, { value: 1 });
     for (let row = 1; row <= count; row++) {
         const formula = `=A${row}+1`;
@@ -163,7 +163,7 @@ it("resolves visual rules with single prepare, cached revision hit and stopIfTru
     const store = new ColumnarWorkbookStore(shared);
     store.setCell("s", 0, 0, { value: 10 });
     store.setCell("s", 1, 0, { value: 30 });
-    const bridge = new WorkbookFormulaBridge(store), loadAreas = vi.fn(async () => { }), scalarRules = vi.fn(async () => ({ documentId: "regression", revision: 0, sheetId: "s", cells: [], steps: 0, readCells: 0, evaluatedCells: 0 }));
+    const bridge = new WorkbookFormulaEngine(store), loadAreas = vi.fn(async () => { }), scalarRules = vi.fn(async () => ({ documentId: "regression", revision: 0, sheetId: "s", cells: [], steps: 0, readCells: 0, evaluatedCells: 0 }));
     return { store, bridge, loadAreas, scalarRules, rules: new WorkbookVisualRuleEngine(store, bridge, loadAreas, scalarRules) };
   };
   const noPreceding = makeEngine([{ ruleId: "cf-after", priority: 5, stopIfTrue: true, ranges: [{ from: { row: 0, column: 0 }, to: { row: 1, column: 0 } }], kind: "expression", formula: "=A1>0", style: {} }]);

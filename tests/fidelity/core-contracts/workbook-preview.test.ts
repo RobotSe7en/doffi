@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookPreview } from "../../../packages/core/src/workbook/columnar/index.js";
+import * as drawings from "../../../packages/core/src/workbook/columnar/drawings.js";
+import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookDisplayMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import { DEFAULT_CHART_READ_LIMITS } from "../../../packages/core/src/workbook/chart-source.js";
 import type { WorkbookChartReadResponse } from "../../../packages/core/src/workbook/chart-source.js";
@@ -40,6 +41,105 @@ const firstValue = async (session: WorkbookKernelSession) => {
   const data = values(await read(session)); if (data.kind !== "cells") throw new Error("Missing chart cells.");
   return data.areas[0]!.cells[0]!;
 };
+
+it("projects a large manual hide beyond the last native dimension", () => {
+  const count = 150_000;
+  const shared: WorkbookSharedData = {
+    strings: [""], styles: [null], dateSystem: "1900",
+    sheets: [{ sheetId: "s1", name: "Data", rowCount: count + 1, columnCount: 4, tileIds: [] }],
+    axisSizes: Array.from({ length: count }, (_, index) => ({
+      sheetId: "s1", axis: "row", index, pixels: null, hidden: true, clock: 1, opId: { actor: "hide", seq: 1 },
+    })),
+  };
+  const rows = projectWorkbookDisplayMetadata(shared, "preview", 1, "").workbook.sheets[0]!.rowDimensions;
+  expect(rows[0]).toMatchObject({ from: 0, hidden: true });
+  expect(rows.at(-1)).toMatchObject({ to: count - 1, hidden: true });
+});
+
+it("refreshes chart value formats without projecting drawing content on appearance changes", async () => {
+  const { session } = await fixture();
+  const project = vi.spyOn(drawings, "projectDrawingContent");
+  try {
+    await session.editDrawing("s2", { nodeId: "chart-node", chart: { title: "Edited" } });
+    const before = await firstValue(session);
+    project.mockClear();
+    const cell = { row: 300, column: 1 };
+    await session.formatRanges([{ sheetId: "s1", from: cell, to: cell }], {}, { numberFormatCode: "0.00000" });
+    const formatted = await firstValue(session);
+    expect(formatted.value).toEqual(before.value);
+    expect(session.getStyles().workbook.numberFormats).toContainEqual({ formatId: formatted.numberFormatId, code: "0.00000" });
+    await session.undo();
+    expect(await firstValue(session)).toEqual(before);
+    expect(project).not.toHaveBeenCalled();
+  } finally { project.mockRestore(); await session.dispose(); }
+});
+
+it("keeps pixel sizing and print defaults out of the shared drawing projection", () => {
+  const shared: WorkbookSharedData = {
+    sheets: [{ sheetId: "s1", name: "Data", rowCount: 8, columnCount: 4, tileIds: [], metadata: {
+      defaultColumnWidth: 8.43,
+      rowDimensions: [{ from: 0, to: 2, autoHeight: true, cssClass: "native" }],
+      columnDimensions: [{ from: 0, to: 2, width: 12, unit: "characters", cssClass: "native" }],
+    } }],
+    strings: [""], styles: [null], dateSystem: "1900", locale: "zh-CN", nativeMetadata: { activeSheetId: "deleted" },
+    axisSizes: [
+      { sheetId: "s1", axis: "row", index: 0, pixels: 42, clock: 1, opId: { actor: "size", seq: 1 } },
+      { sheetId: "s1", axis: "row", index: 1, pixels: null, clock: 2, opId: { actor: "size", seq: 2 } },
+      { sheetId: "s1", axis: "column", index: 1, pixels: 96, clock: 3, opId: { actor: "size", seq: 3 } },
+      { sheetId: "s1", axis: "column", index: 0, pixels: 0, clock: 4, opId: { actor: "size", seq: 4 } },
+      { sheetId: "s1", axis: "column", index: 2, pixels: null, clock: 5, opId: { actor: "size", seq: 5 } },
+    ],
+  };
+  const { measurementColumnWidths } = new ColumnarWorkbookStore(shared);
+  const css = ".xlsx-theme { color: black }";
+  const display = projectWorkbookDisplayMetadata(shared, "preview", 5, css);
+  const printed = projectWorkbookDisplayMetadata(shared, "preview", 5, css, { measurementColumnWidths });
+  expect(display).toMatchObject({ documentId: "preview", revision: 5, locale: "zh-CN", themeCss: css });
+  expect(display).not.toHaveProperty("manifest");
+  expect(display).not.toHaveProperty("chunks");
+  expect(display.workbook.themeCssClass).toBeUndefined();
+  const screen = display.workbook.sheets[0]!;
+  expect(screen.rowDimensions[0]).toMatchObject({ autoHeight: true, cssClass: "native" });
+  expect(screen.rowDimensions[0]).not.toHaveProperty("heightPt");
+  expect(screen.columnDimensions.map(run => run.width)).toEqual([12, 12, 12]);
+  expect(printed.workbook).toMatchObject({ themeCssClass: "xlsx-theme", activeSheetId: "s1" });
+  const sheet = printed.workbook.sheets[0]!;
+  expect(sheet.rowDimensions).toMatchObject([
+    { from: 0, to: 0, heightPt: 31.5, autoHeight: false, cssClass: "native" },
+    { from: 1, to: 2, autoHeight: true, cssClass: "native" },
+  ]);
+  expect(sheet.columnDimensions).toMatchObject([
+    { from: 0, to: 0, width: 12, hidden: true, cssClass: "native" },
+    { from: 1, to: 1, width: Math.round(96 / 7 * 256) / 256, hidden: false, cssClass: "native" },
+    { from: 2, to: 2, width: 12, cssClass: "native" },
+  ]);
+  expect(projectWorkbookDisplayMetadata(shared, "preview", 5, "", { measurementColumnWidths }).themeCss).toContain(".cell-default");
+});
+
+it("keeps filtered rows out of manual dimensions for both display and print", async () => {
+  const { session } = await fixture(false, true, {
+    metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 3, to: 3, autoHeight: true }],
+      autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
+    formulaIndex: [
+      { sheetId: "s1", row: 300, column: 1, expression: "=SUBTOTAL(9,A2:A5)" },
+      { sheetId: "s1", row: 300, column: 2, expression: "=SUBTOTAL(109,A2:A5)" },
+    ],
+    populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
+  });
+  try {
+    await session.setAxisHidden("s1", "row", [3], true);
+    await session.filterRows("s1", 0, { operator: "gt", value: 20 });
+    expect((await firstValue(session)).value).toEqual({ type: "number", value: 70 });
+    expect((await session.getCell("s1", 300, 2)).value).toBe(40);
+    await session.flush();
+    const shared = session.getStyles().workbook;
+    for (const print of [undefined, { measurementColumnWidths: session.store.measurementColumnWidths }]) {
+      const sheet = projectWorkbookDisplayMetadata(shared, "preview", session.previewRevision, "", print).workbook.sheets[0]!;
+      expect(sheet.autoFilter?.columns).toHaveLength(1);
+      expect(sheet.rowDimensions).toEqual([{ from: 3, to: 3, autoHeight: true, hidden: true }]);
+    }
+  } finally { await session.dispose(); }
+});
 
 it.each([["SUM", 12, 14], ["AVERAGE", 6, 7]] as const)("evaluates %s over newly loaded dependency tiles and follows edit/Undo", async (fn, initial, edited) => {
   const { session, store } = await fixture(false, true, {
@@ -85,9 +185,9 @@ it.each(["row", "column"] as const)("preserves independent move/size flags and n
   const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "fixed-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(2), to: marker(5), moveWithCells, sizeWithCells } }));
   const annotation: Annotation = { annotationId: "note", documentId: "preview", baseRevision: 0, status: "open", instruction: "note", anchor: { kind: "cells", sheetId: "s1", ranges: [{ from: { row: 2, column: 2 }, to: { row: 2, column: 2 } }] } };
   const box = { anchor: objects[0]!.anchor, visible: true, printable: true, locked: false, lockText: false, defaultSize: false, disabled: false, autoFill: false, autoLine: false, autoScale: false, justifyLastLine: false };
-  const { session, store } = await fixture(false, true, { native: { objects, comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
-  const project = (s: WorkbookKernelSession) => projectWorkbookPreview(s.getStyles().workbook, "preview", s.previewRevision, "");
-  const rects = async (s: WorkbookKernelSession) => Promise.all(project(s).metadata.workbook.objects!.map(async object => {
+  const { session, store } = await fixture(false, true, { native: { objects, charts: [], comments: [{ annotationId: "note", format: "classic", box }], annotations: [annotation] }, metadata: { defaultColumnWidth: 8.43, rowDimensions: [{ from: 0, to: 0, heightPt: 30 }, { from: 3, to: 3, heightPt: 45 }], columnDimensions: [{ from: 0, to: 0, width: 20, unit: "characters" }, { from: 3, to: 3, width: 30, unit: "characters" }] } });
+  const project = (s: WorkbookKernelSession) => projectWorkbookDisplayMetadata(s.getStyles().workbook, "preview", s.previewRevision, "");
+  const rects = async (s: WorkbookKernelSession) => Promise.all(project(s).workbook.objects!.map(async object => {
     if (object.anchor.kind !== "two-cell") throw new Error("Missing two-cell anchor");
     const [from, to] = await s.queryDrawingPositions("s1", [object.anchor.from, object.anchor.to]);
     const dimension = axis === "row" ? "top" : "left", offset = axis === "row" ? "offsetYPt" : "offsetXPt";
@@ -100,7 +200,7 @@ it.each(["row", "column"] as const)("preserves independent move/size flags and n
     await insert("s1", 4); const resized = await rects(session);
     flags.forEach(([, size], i) => { if (!size) expect(resized[i]!.size).toBeCloseTo(before[i]!.size); else expect(resized[i]!.size).toBeGreaterThan(moved[i]!.size); });
     const projected = project(session); expect(projected.annotations[0]!.anchor).toMatchObject({ ranges: [{ from: { [axis]: 3 } }] });
-    expect(projected.metadata.workbook.comments![0]!).toMatchObject({ box: { anchor: { from: { [axis]: 3 }, to: { [axis]: 7 } } } });
+    expect(projected.workbook.comments![0]!).toMatchObject({ box: { anchor: { from: { [axis]: 3 }, to: { [axis]: 7 } } } });
     await session.undo(); await session.undo(); expect(await rects(session)).toEqual(before);
     await session.redo(); await session.redo(); expect(await rects(session)).toEqual(resized); expect(JSON.stringify(session.getStyles().workbook.nativeMetadata)).toBe(source);
     await session.flush(); const reopened = createWorkbookKernelSession({ store, actorId: "anchors-reopen", clientOptions: { inlineFallback: true } }); await reopened.open();
@@ -113,11 +213,11 @@ it.each(["insert", "delete"] as const)("keeps drawing source anchors unchanged a
   const flags = [[true, true], [true, false], [false, false], [false, true]] as const;
   const objects: WorkbookObject[] = flags.map(([moveWithCells, sizeWithCells], index) => ({ nodeId: "filtered-" + index, sheetId: "s1", kind: "text", locked: false, printable: true, anchor: { kind: "two-cell", from: marker(3), to: marker(5), moveWithCells, sizeWithCells } }));
   const { session, store } = await fixture(false, true, {
-    native: { objects },
+    native: { objects, charts: [] },
     metadata: { defaultColumnWidth: 8.43, autoFilter: { range: { from: { row: 0, column: 0 }, to: { row: 4, column: 0 } }, columns: [] } },
     populate: engine => [10, 20, 30, 40].forEach((value, i) => engine.setCell("s1", i + 1, 0, { value })),
   });
-  const anchors = (s: WorkbookKernelSession) => projectWorkbookPreview(s.getStyles().workbook, "preview", s.previewRevision, "").metadata.workbook.objects!.map(object => object.anchor);
+  const anchors = (s: WorkbookKernelSession) => projectWorkbookDisplayMetadata(s.getStyles().workbook, "preview", s.previewRevision, "").workbook.objects!.map(object => object.anchor);
   try {
     const before = anchors(session);
     await session.filterRows("s1", 0, { operator: "gt", value: 20 });
@@ -195,7 +295,7 @@ it.each(["visible", "hidden", "default-hidden"] as const)("uses live row/column 
     await session.redo(); await session.redo(); await check(session, !hidden, !hidden);
     expect(JSON.stringify(session.getStyles().workbook.sheets[0]!.metadata)).toBe(native);
     await session.flush();
-    const projected = projectWorkbookPreview(session.getStyles().workbook, "preview", session.previewRevision, "").metadata.workbook.sheets[0]!;
+    const projected = projectWorkbookDisplayMetadata(session.getStyles().workbook, "preview", session.previewRevision, "").workbook.sheets[0]!;
     expect(WorkbookSheetSchema.safeParse(projected).success).toBe(true);
     if (hidden) { expect(projected.rowDimensions.map(run => [run.from, run.to])).toEqual([[299, 299], [300, 300], [301, 301]]); expect(projected.columnDimensions.map(run => [run.from, run.to])).toEqual([[0, 0], [1, 1], [2, 2]]); }
     const reopened = createWorkbookKernelSession({ store, actorId: "visibility-reopen", clientOptions: { inlineFallback: true } }); await reopened.open();

@@ -28,8 +28,8 @@ export type {
   RenderOptions,
   BrowserRenderResult,
   BrowserWordPackage,
+  BrowserWorkbookPackage,
   BrowserPresentationPackage,
-  BrowserWorkbookVisualPayload,
   BrowserRenderBridge,
 } from "./contracts.js";
 export {

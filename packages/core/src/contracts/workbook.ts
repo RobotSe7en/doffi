@@ -93,7 +93,8 @@ export const WorkbookColumnDimensionSchema = z.strictObject({
 });
 export const WorkbookSheetSchema = z.strictObject({
   sheetId: IdentifierSchema,
-  name: z.string().min(1).max(31).regex(/^[^\\/\[\]:?*\u0000-\u001f]+(?![\s\S])/),
+  name: z.string().min(1).max(31).regex(/^[^\\/\[\]:?*\u0000-\u001f]+(?![\s\S])/)
+    .refine(name => !name.startsWith("'") && !name.endsWith("'"), "Worksheet names cannot start or end with an apostrophe."),
   visibility: z.enum(["visible", "hidden", "veryHidden"]),
   defaultRowHeightPt: z.number().positive().max(409),
   defaultRowHeightCustom: z.boolean().optional(),

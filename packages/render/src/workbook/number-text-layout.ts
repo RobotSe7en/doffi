@@ -123,7 +123,9 @@ export function layoutWorkbookNumbers(scope: HTMLElement, inputs: readonly Workb
       if (outputUnits > maxTextUnits) throw new DocumentError("ResourceLimitExceeded", "Numeric display exceeds its cumulative text budget.");
       text.element.remove();
       const unchanged = parts.length === 1 && parts[0]!.kind === "text" && item.parts.length === 1 && item.parts[0]!.kind === "text"
-        && parts[0]!.text === item.parts[0]!.text && JSON.stringify(display.color) === JSON.stringify(item.color);
+        && parts[0]!.text === item.parts[0]!.text && (display.color === item.color ||
+          display.color?.kind === "named" && item.color?.kind === "named" && display.color.name === item.color.name ||
+          display.color?.kind === "indexed" && item.color?.kind === "indexed" && display.color.index === item.color.index);
       let final: WorkbookTextView;
       if (unchanged) {
         final = text; for (const { node, family } of item.fontFamilies) node.style.fontFamily = family;

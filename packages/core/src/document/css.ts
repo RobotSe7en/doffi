@@ -184,13 +184,16 @@ function validateDeclaration(node: Declaration): void {
   }
 }
 
-function validateCssAst(ast: CssNode, limits: DocumentReadLimits, budget: CssBudget): void {
+function validateCssAst(ast: CssNode, limits: DocumentReadLimits, budget: CssBudget, classes?: Set<string>): void {
   let depth = 0;
   walk(ast, {
     enter(node: CssNode) {
       checkLimit(++budget.nodes, limits.maxCssNodes, "maxCssNodes", "CSS");
       checkLimit(++depth, limits.maxDepth, "maxDepth", "CSS");
       switch (node.type) {
+        case "ClassSelector":
+          classes?.add(ident.decode(node.name));
+          break;
         case "Atrule":
         case "IdSelector":
         case "PseudoElementSelector":
@@ -256,10 +259,31 @@ export function normalizeCss(
   limits: DocumentReadLimits,
   budget: CssBudget,
 ): string {
+  return generate(parseValidatedCss(source, context, limits, budget));
+}
+
+/** Validate a stored source without generating an unused CSS string. */
+export function validateSourceCss(
+  source: string,
+  context: "stylesheet" | "declarationList",
+  limits: DocumentReadLimits,
+  budget: CssBudget,
+  classes?: Set<string>,
+): void {
+  parseValidatedCss(source, context, limits, budget, classes);
+}
+
+function parseValidatedCss(
+  source: string,
+  context: "stylesheet" | "declarationList",
+  limits: DocumentReadLimits,
+  budget: CssBudget,
+  classes?: Set<string>,
+): CssNode {
   try {
     const ast = parseBoundedCss(source, context, limits, budget);
-    validateCssAst(ast, limits, budget);
-    return generate(ast);
+    validateCssAst(ast, limits, budget, classes);
+    return ast;
   } catch (error) {
     if (error instanceof DocumentError) throw error;
     return invalid("The CSS source could not be parsed or validated.");

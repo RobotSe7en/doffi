@@ -9,7 +9,7 @@ test("calculated reading reuses a completed long chain and exact batch context w
     { row: 0, column: 1, value: number(9999), formula: "=TODAY()" }], metadata => {
     metadata.workbook.sheets[0]!.dataValidations = [{ ruleId: "today", kind: "whole", operator: "equal", formulas: ["=TODAY()"], origin: { row: 0, column: 1 }, ranges: [{ from: { row: 0, column: 1 }, to: { row: 0, column: 1 } }],
       allowBlank: false, showErrorMessage: true, showInputMessage: true, errorStyle: "stop", errorTitle: "", error: "", promptTitle: "", prompt: "" }];
-  }), before = model.serialize(), calculator = createWorkbookCalculator(model);
+  }), before = model.sourceBytes(), calculator = createWorkbookCalculator(model);
   const result = calculator.calculateSync({ context: { now: { unixMilliseconds: 0, utcOffsetMinutes: 0 } } });
   const evaluator = createWorkbookCalculatedEvaluator(model, result, { maxDepth: 8 });
   expect(evaluator.evaluate("=A1200+TODAY()", at(1199))).toMatchObject({ value: number(1200 + 25569), readCells: 1 });
@@ -17,7 +17,7 @@ test("calculated reading reuses a completed long chain and exact batch context w
     coordinates: [{ row: 1199, column: 0 }, { row: 0, column: 1 }, { row: 1, column: 1 }] }, { calculation: result });
   expect(read.cells).toMatchObject([{ current: { kind: "value", value: number(1200) }, conditional: [] },
     { current: { kind: "value", value: number(25569) }, validation: { state: "valid" } }, { current: { kind: "value", value: { type: "blank" } }, conditional: [] }]);
-  expect(model.serialize()).toEqual(before); calculator.dispose();
+  expect(model.sourceBytes()).toEqual(before); calculator.dispose();
   expect(evaluator.cell(at(1199))).toMatchObject({ value: number(1200) }); evaluator.dispose();
 });
 test("calculated reads retain unsupported/cyclic states, source presence and text budgets", async () => {

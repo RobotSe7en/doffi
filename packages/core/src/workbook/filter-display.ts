@@ -1,4 +1,4 @@
-import type { LegacyWorkbookModel } from '../runtime.js';
+import type { WorkbookReadView } from "./read-view.js";
 import type { WorkbookValue } from '../contracts/workbook.js';
 import type { DeepReadonly } from '../runtime.js';
 import type { WorkbookReferenceLocation } from './reference.js';
@@ -8,13 +8,13 @@ import { createWorkbookNumberFormatter } from './number-formatter.js';
 
 /** Intrinsic format text for value-list filters; no screen width, fonts or
  * conditional rules enter calculation. Native scalar spellings remain valid. */
-export function createWorkbookFilterDisplay(model: LegacyWorkbookModel, context: WorkbookScalarContext, account: (units: number) => void, step: () => void): {
+export function createWorkbookFilterDisplay(model: WorkbookReadView, context: WorkbookScalarContext, account: (units: number) => void, step: () => void): {
   text(at: WorkbookReferenceLocation, value: DeepReadonly<WorkbookValue>): string | undefined;
   dispose(): void;
 } {
-  const snapshot = model.snapshot(), workbook = snapshot.metadata.workbook;
+  const workbook = model.workbook;
   const formats = new Map<string, (typeof workbook.numberFormats)[number] | undefined>();
-  const formatter = createWorkbookNumberFormatter({ dateSystem: workbook.dateSystem, ...(context.locale ? { hostLocale: context.locale } : {}), ...(snapshot.metadata.locale ? { documentLocale: snapshot.metadata.locale } : {}) });
+  const formatter = createWorkbookNumberFormatter({ dateSystem: workbook.dateSystem, ...(context.locale ? { hostLocale: context.locale } : {}), ...(model.locale ? { documentLocale: model.locale } : {}) });
   return {
     text(at, value) {
       if (value.type !== 'number' && value.type !== 'text') return undefined;

@@ -1,5 +1,6 @@
+import { storedHeader } from "../shared/workbook-header.js";
 import { it, expect } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
+import { createWorkbookKernelSession, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookAutoFilter, WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const range = { from: { row: 0, column: 0 }, to: { row: 512, column: 35 } };
@@ -7,17 +8,17 @@ const values = (column: number, ...items: string[]): WorkbookAutoFilter["columns
     column, hiddenButton: false, showButton: true, criterion: { kind: "values", blank: false, values: items, dates: [] },
 });
 async function fixture() {
-    const store = new InMemoryWorkbookChunkStore();
     const table = {
         tableId: "table-1", name: "Costs", header: true, totals: false, totalsPreviouslyShown: false,
         range: { from: { row: 0, column: 34 }, to: { row: 512, column: 35 } },
         columns: ["Key", "Count"].map((name, i) => ({ columnId: "col-" + i, name, totalFunction: "none" })),
         rowStripes: true, columnStripes: false, showFirstColumn: false, showLastColumn: false,
     } satisfies WorkbookTable;
+    const { store, strings, tileIds } = await storedHeader("s", table);
     await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: {
         format: "doffi-workbook-chunks", version: 1, data: {
-            sheets: [{ sheetId: "s", name: "Sheet", rowCount: 513, columnCount: 36, tileIds: [], metadata: { defaultColumnWidth: 8.43, tables: [table] } }],
-            strings: [""], styles: [null, { numberFormatId: "percent" }], dateSystem: "1900", numberFormats: [{ formatId: "percent", builtinId: 9 }],
+            sheets: [{ sheetId: "s", name: "Sheet", rowCount: 513, columnCount: 36, tileIds, metadata: { defaultColumnWidth: 8.43, tables: [table] } }],
+            strings, styles: [null, { numberFormatId: "percent" }], dateSystem: "1900", numberFormats: [{ formatId: "percent", builtinId: 9 }],
         },
     } }, "");
     const open = async () => {

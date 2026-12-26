@@ -1,3 +1,4 @@
+import { invalid } from "../../document/validation.js";
 import { validateKernelValue } from "../../chunk-package/kernel-value.js";
 import type { KernelValue } from "../../kernel/types.js";
 /** Session-owned pool: IDs are stable and zero is the empty string. */
@@ -6,8 +7,8 @@ export class StringInternPool {
     private readonly values: string[] = [];
     constructor(values: readonly string[] = [""]) {
         for (const value of values) {
-            if (typeof value !== "string" || this.ids.has(value))
-                throw new Error("Invalid string pool.");
+            if (typeof value !== "string" || value.length > 32767 || this.ids.has(value))
+                invalid("Invalid string pool.");
             this.ids.set(value, this.values.length);
             this.values.push(value);
         }

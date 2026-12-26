@@ -8,13 +8,13 @@ import { WorkbookCellStylesSchema } from "../../contracts/workbook-cell-styles.j
 import { encodeThemeCss } from "../../chunk-package/codec.js";
 import { StyleTable } from "./string-pool.js";
 import { WorkbookDefinedNameSchema, WorkbookSheetSchema, WorkbookCoordinateSchema, WorkbookNumberFormatSchema } from "../../contracts/workbook.js";
-import type { WorkbookSheet, WorkbookRange } from "../../contracts/workbook.js";
+import type { WorkbookRange } from "../../contracts/workbook.js";
 import { ItemIdSchema } from "../../chunk-package/schema.js";
 import { parseFormula } from "../formula.js";
 import { validateWorkbookFilterState } from "./filter-state.js";
 import { validateWorkbookVisualRule } from "./visual-rules.js";
 import type { ItemId, KernelValue } from "../../kernel/types.js";
-import { checkWorkbookCell, checkWorkbookCoordinate } from "./types.js";
+import { checkWorkbookCell, checkWorkbookCoordinate, workbookSheetMetadata } from "./types.js";
 import type { WorkbookSharedData, WorkbookSheetDescriptor } from "./types.js";
 
 export interface WorkbookAxisEdit {
@@ -58,10 +58,53 @@ export interface CatalogChange extends WorkbookCatalog {
   /** Count of cell envelopes committed with this directory, after packing. */
   readonly writeCount?: number;
 }
-export function workbookSheetMetadata(sheet: WorkbookSheetDescriptor): WorkbookSheet {
-  const metadata: WorkbookSheet = { sheetId: sheet.sheetId, name: sheet.name, visibility: "visible", defaultRowHeightPt: (sheet.defaultRowHeight ?? 20) * .75, defaultColumnWidth: 8.43, defaultCssClass: "cell-default", rowDimensions: [], columnDimensions: [], merges: [], frozen: { rows: 0, columns: 0 }, showGridLines: true, rightToLeft: false, ...(sheet.metadata ?? {}) as Partial<WorkbookSheet> };
-  return { ...metadata, columnDimensions: metadata.columnDimensions.map(run => ({ ...run, unit: run.unit ?? "characters" })) };
+export { workbookSheetMetadata } from "./types.js";
+export function validateSheetBindings(sheet: WorkbookSheetDescriptor, axisEditCount: number, shared?: WorkbookSharedData): void {
+  for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
+  if (sheet.drawingCopies) {
+    const copies = new Set<string>();
+    for (const item of sheet.drawingCopies) {
+      const copy = drawingCopySchema.parse(item);
+      if (copies.has(copy.nodeId)) throw new Error("Duplicate drawing.");
+      copies.add(copy.nodeId);
+    }
+  }
+  if (sheet.drawingRemovals && (!Array.isArray(sheet.drawingRemovals) || sheet.drawingRemovals.some((id: unknown) => typeof id !== "string" || !id)))
+    throw new Error("Invalid removed drawing identity.");
+  if (sheet.drawingChanges || sheet.drawingOrder) {
+    const changes = new Set<string>();
+    for (const item of sheet.drawingChanges ?? []) {
+      const entry = drawingChangeSchema.parse(item);
+      if (entry.axis > axisEditCount || changes.has(entry.nodeId)) throw new Error("Invalid drawing change.");
+      changes.add(entry.nodeId);
+    }
+    if (sheet.drawingOrder && (!Array.isArray(sheet.drawingOrder) || sheet.drawingOrder.some((id: unknown) => !id || typeof id !== "string") ||
+        new Set(sheet.drawingOrder).size !== sheet.drawingOrder.length)) throw new Error("Invalid drawing order.");
+  }
+  if (sheet.commentThreads !== undefined) {
+    const existing = shared?.sheets.find(s => s.sheetId === sheet.sheetId);
+    if (sheet.commentThreads !== existing?.commentThreads) {
+      if (!Array.isArray(sheet.commentThreads)) throw new Error("Invalid comment directory.");
+      const ids=new Set<string>();
+      for (const item of sheet.commentThreads) {
+        const t=threadSchema.parse(item);
+        if (ids.has(t.id) || !t.range && t.status!=="needs_reanchor" || t.format==="classic" && t.replies.length)
+            throw new Error("Invalid comment thread.");
+        ids.add(t.id);
+      }
+    }
+  }
 }
+
+export function validateAxisSizes(sheets: readonly WorkbookSheetDescriptor[], sizes: WorkbookCatalog["axisSizes"]): void {
+  for (const size of sizes) {
+    const sheet = sheets.find(sheet => sheet.sheetId === size?.sheetId);
+    if (!size || !sheet || !["row", "column"].includes(size.axis) || !Number.isSafeInteger(size.index) || size.index < 0 || size.index >= (size.axis === "row" ? sheet.rowCount : sheet.columnCount) || size.pixels !== null && (!Number.isFinite(size.pixels) || size.pixels < 0 || size.pixels > (size.axis === "row" ? 409 / .75 : 1785)) || !Number.isSafeInteger(size.clock) || size.clock < 0) throw new Error("Invalid catalog axis size.");
+    if (size.hidden !== undefined && typeof size.hidden !== "boolean") throw new Error("Invalid axis visibility.");
+    ItemIdSchema.parse(size.opId);
+  }
+}
+
 export function validateWorkbookCatalog(value: CatalogChange, shared: WorkbookSharedData, sharedThemeCss?: string): void {
   const keys = ["axisEdits", "axisSizes", "definedNames", "filterOverrides", "formulaIndex", "richTextCells", "sheets", "visualRules"], optional = ["styles", "numberFormats", "cellStyles", "themeCss", "part", "writeCount", "axisBase"];
   if (!value || keys.some(key => !Object.prototype.hasOwnProperty.call(value, key)) || Object.keys(value).some(key => !keys.includes(key) && !optional.includes(key))) throw new Error("Invalid workbook catalog.");
@@ -81,40 +124,7 @@ export function validateWorkbookCatalog(value: CatalogChange, shared: WorkbookSh
   for (const sheet of value.sheets) {
     const metadata = WorkbookSheetSchema.parse(workbookSheetMetadata(sheet));
     for (const link of metadata.hyperlinks ?? []) validateWorkbookHyperlink(link);
-    for (const link of sheet.objectHyperlinks ?? []) validateWorkbookHyperlink(WorkbookObjectHyperlinkSchema.parse(link));
-    if (sheet.drawingCopies) {
-      const copies = new Set<string>();
-      for (const item of sheet.drawingCopies) {
-        const copy = drawingCopySchema.parse(item);
-        if (copies.has(copy.nodeId)) throw new Error("Duplicate drawing.");
-        copies.add(copy.nodeId);
-      }
-    }
-    if (sheet.drawingRemovals && (!Array.isArray(sheet.drawingRemovals) || sheet.drawingRemovals.some((id: unknown) => typeof id !== "string" || !id)))
-      throw new Error("Invalid removed drawing identity.");
-    if (sheet.drawingChanges || sheet.drawingOrder) {
-      const changes = new Set<string>();
-      for (const item of sheet.drawingChanges ?? []) {
-        const entry = drawingChangeSchema.parse(item);
-        if (entry.axis > value.axisEdits.length || changes.has(entry.nodeId)) throw new Error("Invalid drawing change.");
-        changes.add(entry.nodeId);
-      }
-      if (sheet.drawingOrder && (!Array.isArray(sheet.drawingOrder) || sheet.drawingOrder.some((id: unknown) => !id || typeof id !== "string") ||
-          new Set(sheet.drawingOrder).size !== sheet.drawingOrder.length)) throw new Error("Invalid drawing order.");
-    }
-    if (sheet.commentThreads !== undefined) {
-      const existing = shared.sheets.find(s=>s.sheetId===sheet.sheetId);
-      if (sheet.commentThreads !== existing?.commentThreads) {
-        if (!Array.isArray(sheet.commentThreads)) throw new Error("Invalid comment directory.");
-        const ids=new Set<string>();
-        for (const item of sheet.commentThreads) {
-          const t=threadSchema.parse(item);
-          if (ids.has(t.id) || !t.range && t.status!=="needs_reanchor" || t.format==="classic" && t.replies.length)
-              throw new Error("Invalid comment thread.");
-          ids.add(t.id);
-        }
-      }
-    }
+    validateSheetBindings(sheet, value.axisEdits.length, shared);
     for (const table of metadata.tables ?? []) if (table.columns.length !== table.range.to.column - table.range.from.column + 1 || new Set(table.columns.map(column => column.name.toLowerCase())).size !== table.columns.length) throw new Error("Invalid table columns after structural edit.");
     if (ids.has(sheet.sheetId) || names.has(sheet.name.toLowerCase())) throw new Error("Duplicate workbook sheet.");
     ids.add(sheet.sheetId); names.add(sheet.name.toLowerCase());
@@ -139,12 +149,7 @@ export function validateWorkbookCatalog(value: CatalogChange, shared: WorkbookSh
   for (const name of value.definedNames) { const definition = WorkbookDefinedNameSchema.parse(name); if (definition.sheetId && !ids.has(definition.sheetId)) throw new Error("Unknown name scope."); parseFormula(definition.expression, definition.origin); }
   if (!value.filterOverrides || typeof value.filterOverrides !== "object" || Array.isArray(value.filterOverrides)) throw new Error("Invalid filter catalog.");
   for (const [id, record] of Object.entries(value.filterOverrides)) { if (!ids.has(id) || !record) throw new Error("Unknown filter scope."); validateWorkbookFilterState(record.state); }
-  for (const size of value.axisSizes) {
-    const sheet = value.sheets.find(sheet => sheet.sheetId === size?.sheetId);
-    if (!size || !sheet || !["row", "column"].includes(size.axis) || !Number.isSafeInteger(size.index) || size.index < 0 || size.index >= (size.axis === "row" ? sheet.rowCount : sheet.columnCount) || size.pixels !== null && (!Number.isFinite(size.pixels) || size.pixels < 0 || size.pixels > (size.axis === "row" ? 409 / .75 : 1785)) || !Number.isSafeInteger(size.clock) || size.clock < 0) throw new Error("Invalid catalog axis size.");
-    if (size.hidden !== undefined && typeof size.hidden !== "boolean") throw new Error("Invalid axis visibility.");
-    ItemIdSchema.parse(size.opId);
-  }
+  validateAxisSizes(value.sheets, value.axisSizes);
   for (const cell of value.richTextCells) { if (!cell || !ids.has(cell.sheetId) || typeof cell.text !== "string" || !Array.isArray(cell.runs) || cell.runs.some((run: { text?: unknown }) => !run || typeof run.text !== "string")) throw new Error("Invalid rich cell catalog."); WorkbookCoordinateSchema.parse({ row: cell.row, column: cell.column }); }
   const ruleIds = new Set<string>();
   for (const rule of value.visualRules) {

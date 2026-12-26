@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { ReactElement } from "react";
 import { DocumentError } from "@doffi/core";
-import { projectWorkbookPreview } from "@doffi/core/internal";
+import { projectWorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { WorkbookDrawingEdit, WorkbookChartEdit } from "@doffi/core";
 import { OfficeDialog } from "../OfficeDialog.js";
 import type { WorkbookPanelProps } from "./WorkbookPanels.js";
@@ -15,13 +15,13 @@ function vector(value: { readonly expression?: string } | { readonly kind: "lite
 export function WorkbookDrawingDialog({ controller: c }: WorkbookPanelProps): ReactElement {
   const [snapshot] = useState(() => {
     const { workbook, themeCss } = c.session.getStyles();
-    const preview = projectWorkbookPreview(workbook, c.session.getManifest().documentId, c.session.previewRevision, themeCss);
+    const preview = projectWorkbookDisplayMetadata(workbook, c.session.getManifest().documentId, c.session.previewRevision, themeCss);
     const sheetId = c.state.activeSheetId, nodeId = c.drawingDialog!;
-    const object = preview.metadata.workbook.objects?.find(o => o.sheetId === sheetId && o.nodeId === nodeId);
+    const object = preview.workbook.objects?.find(o => o.sheetId === sheetId && o.nodeId === nodeId);
     const previous = workbook.sheets.find(s => s.sheetId === sheetId)?.drawingChanges?.find(d => d.nodeId === nodeId);
-    const chart = preview.metadata.workbook.charts?.find(item => item.nodeId === nodeId);
+    const chart = preview.workbook.charts?.find(item => item.nodeId === nodeId);
     const story = c.editor.element.ownerDocument.createElement("template");
-    story.innerHTML = preview.content?.html ?? "";
+    story.innerHTML = preview.contentHtml ?? "";
     const nodes = [...story.content.querySelectorAll<HTMLElement>("[data-node-id]")];
     const body = nodes.find(n => n.dataset.nodeId === nodeId);
     const title = nodes.find(n => n.dataset.nodeId === chart?.titleNodeId)?.textContent ?? "";

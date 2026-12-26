@@ -1,12 +1,12 @@
+import { storedHeader } from "../shared/workbook-header.js";
 import { expect, it } from "vitest";
-import { createWorkbookKernelSession, InMemoryWorkbookChunkStore, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
+import { createWorkbookKernelSession, workbookSheetMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookTable } from "../../../packages/core/src/contracts/workbook.js";
 
 const point = (row: number, column: number) => ({ row, column });
 const region = (row: number, column: number, lastRow = row, lastColumn = column) => ({ from: point(row, column), to: point(lastRow, lastColumn) });
 const a = (row: number, column: number, lastRow = row, lastColumn = column) => ({ sheetId: "a", ...region(row, column, lastRow, lastColumn) });
 async function fixture() {
-    const store = new InMemoryWorkbookChunkStore();
     const table = {
         tableId: "test-table", name: "Costs", header: true, totals: false, totalsPreviouslyShown: false,
         range: region(0, 0, 3, 1), columns: ["Price", "Count"].map((name, i) => ({ columnId: "col-" + i, name, totalFunction: "none" })),
@@ -19,11 +19,12 @@ async function fixture() {
         dataValidations: [{ kind: "custom", ruleId: "v", ranges: [region(1, 0, 2, 2)], origin: point(1, 0), expression: "=A2>0",
             allowBlank: true, showErrorMessage: true, showInputMessage: false, errorStyle: "stop", errorTitle: "", error: "", promptTitle: "", prompt: "" }],
     };
+    const { store, strings, tileIds } = await storedHeader("a", table);
     await store.writeStyles({ colors: {}, fonts: {}, styles: {}, numbering: {}, workbook: {
         format: "doffi-workbook-chunks", version: 1, data: {
-            sheets: [{ sheetId: "a", name: "Alpha", rowCount: 900, columnCount: 42, tileIds: [], metadata },
+            sheets: [{ sheetId: "a", name: "Alpha", rowCount: 900, columnCount: 42, tileIds, metadata },
                 { sheetId: "b", name: "Beta", rowCount: 900, columnCount: 42, tileIds: [] }],
-            strings: [""], styles: [null, { css: "color:#f00000" }], dateSystem: "1900",
+            strings, styles: [null, { css: "color:#f00000" }], dateSystem: "1900",
         },
     } }, "");
     const open = async () => {

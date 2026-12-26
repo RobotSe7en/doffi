@@ -7,7 +7,7 @@ ${reactWorkbenchTestHelpers}
 window.setReactControlValue = setReactControlValue; window.flushReact=flushSync;
 
 import * as core from ${JSON.stringify(workbenchRepository + "/packages/core/src/index.ts")};
-import { projectWorkbookPreview } from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")};
+import { projectWorkbookDisplayMetadata } from ${JSON.stringify(workbenchRepository + "/packages/core/src/internal.ts")};
 import { WorkbookWorkbench } from ${JSON.stringify(workbenchRepository + "/packages/editor/src/react-workbench/workbook/WorkbookWorkbench.tsx")};
 function mountWorkbookWorkbench(container, session, options = {}) { const adapter = mountReactWorkbench(container, WorkbookWorkbench, { ...options, session }); const handle = adapter.handle; return new Proxy(handle, { get(target, key) { if (key === "update") return next => adapter.update(next); if (key === "refreshReact") return () => adapter.update({}); if (key === "dispose") return () => adapter.dispose(); if (key === "setTab") return id => flushSync(() => target.setTab(id)); if (key === "setAgentRuns") return ids => flushSync(() => target.setAgentRuns(ids)); const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; } }); }
 window.workbookSDK = { core, mountWorkbookWorkbench };
@@ -639,9 +639,9 @@ window.openObjectWorkbook = async (bytes, freeze) => {
  document.getElementById("host").append(host);
  const wb=mountWorkbookWorkbench(host,session,{mode:"edit"});await wb.ready;await wb.settled();
  const editor=wb.editor;editor.surface.setZoom(freeze?1.5:1);await wb.settled();
- const snapshot=()=>projectWorkbookPreview(session.getStyles().workbook,"workbook",session.previewRevision,themeCss);
+ const snapshot=()=>projectWorkbookDisplayMetadata(session.getStyles().workbook,"workbook",session.previewRevision,themeCss);
  window.nativeBook={session,wb,editor,sheet,snapshot};
- return snapshot().metadata.workbook.objects[0].nodeId;
+ return snapshot().workbook.objects[0].nodeId;
 };`;
 
 it("moves a native picture across four frozen fragments at 150% and keeps the active input aligned", async () => {
@@ -660,7 +660,7 @@ it("moves a native picture across four frozen fragments at 150% and keeps the ac
     const moved = await h.page.evaluate(async () => {
       const { wb, snapshot, editor } = (window as any).nativeBook;
       await wb.settled();
-      const object = snapshot().metadata.workbook.objects[0];
+      const object = snapshot().workbook.objects[0];
       return { from: object.anchor.from, node: editor.selectedDrawing };
     });
     expect(moved.node).toBe(nodeId);
@@ -679,14 +679,14 @@ it("moves a native picture across four frozen fragments at 150% and keeps the ac
     const state = await h.page.evaluate(async () => {
       const { wb, snapshot, editor, session } = (window as any).nativeBook;
       await wb.settled();
-      const image = snapshot().metadata.workbook.objects[0];
-      const crop = snapshot().content.html.includes('data-office-crop-right="0.25"');
+      const image = snapshot().workbook.objects[0];
+      const crop = snapshot().contentHtml.includes('data-office-crop-right="0.25"');
       await wb.executeCommand("undo"); await wb.settled();
-      const width = snapshot().metadata.workbook.objects[0].anchor.widthPt;
+      const width = snapshot().workbook.objects[0].anchor.widthPt;
       const copied = await editor.copySelection();
       editor.select({ from: { row: 12, column: 3 }, to: { row: 12, column: 3 } });
       await editor.paste(copied); await wb.settled();
-      const pasted = snapshot().metadata.workbook.objects.at(-1).anchor.from;
+      const pasted = snapshot().workbook.objects.at(-1).anchor.from;
       await editor.beginEdit(6, 2, "draft");
       const field = editor.floatingEditor.element;
       field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -724,7 +724,7 @@ it("edits a native chart through its actual drawing frame and updates the Worker
     const result = await h.page.evaluate(async () => {
       const { wb, snapshot, session, editor } = (window as any).nativeBook;
       await wb.settled();
-      const chart = snapshot().metadata.workbook.charts[0];
+      const chart = snapshot().workbook.charts[0];
       const root = editor.element.querySelector("[data-doffi-workbook-drawings]").shadowRoot;
       const visible = root.textContent.includes("净收入");
       await wb.dispose(); await session.dispose();

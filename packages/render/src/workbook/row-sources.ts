@@ -1,6 +1,7 @@
+import type { WorkbookViewport as WorkbookWindow } from "@doffi/core";
 import { DocumentError } from "@doffi/core";
 import type { WorkbookCoordinate } from "@doffi/core";
-import type { LegacyWorkbookSnapshot, LegacyWorkbookWindow } from "@doffi/core/internal";
+import type { WorkbookReadView } from "@doffi/core/internal";
 import type { WorkbookViewportLayout } from "./viewport.js";
 
 export interface WorkbookRowSources {
@@ -12,12 +13,12 @@ export interface WorkbookRowSources {
  * whose anchor is outside a viewport and to measure automatic row heights.
  * Empty worksheet space has no chunks and is never expanded. Query slots and
  * retained actual cells have independent caps. */
-export function workbookRowSourceCoordinates(snapshot: LegacyWorkbookSnapshot, sheetId: string, layout: WorkbookViewportLayout,
+export function workbookRowSourceCoordinates(snapshot: WorkbookReadView, sheetId: string, layout: WorkbookViewportLayout,
   appearance: readonly Readonly<WorkbookCoordinate>[], maxReadCells: number, maxRequiredCells: number): WorkbookRowSources {
   if (![maxReadCells, maxRequiredCells].every(value => Number.isSafeInteger(value) && value > 0)) throw new DocumentError("InvalidOperation", "Row source discovery needs positive source budgets.");
   const rows = [...new Set(layout.panes.flatMap(pane => pane.rows.map(row => row.index)))].sort((a, b) => a - b);
   const required = new Map(appearance.map(point => [point.row * 16_384 + point.column, point]));
-  for (const merge of snapshot.metadata.workbook.sheets.find(sheet => sheet.sheetId === sheetId)?.merges ?? []) {
+  for (const merge of snapshot.workbook.sheets.find(sheet => sheet.sheetId === sheetId)?.merges ?? []) {
     let low = 0, high = rows.length;
     while (low < high) { const middle = (low + high) >>> 1; if (rows[middle]! < merge.from.row) low = middle + 1; else high = middle; }
     if (low === rows.length || rows[low]! > merge.to.row) continue;
@@ -29,11 +30,11 @@ export function workbookRowSourceCoordinates(snapshot: LegacyWorkbookSnapshot, s
   }
   const points = new Map(required);
   if (points.size > maxReadCells) throw new DocumentError("ResourceLimitExceeded", "Worksheet row discovery exceeds its query-slot budget.");
-  for (const chunk of snapshot.manifest.chunks) {
-    if (chunk.sheetId !== sheetId) continue;
+  for (const { tileRow, tileCol } of snapshot.regions(sheetId)) {
+    const top = tileRow * 256, left = tileCol * 32;
     let low = 0, high = rows.length;
-    while (low < high) { const middle = (low + high) >>> 1; if (rows[middle]! < chunk.row) low = middle + 1; else high = middle; }
-    for (let index = low; index < rows.length && rows[index]! < chunk.row + 256; index++) for (let column = chunk.column; column < chunk.column + 32; column++) {
+    while (low < high) { const middle = (low + high) >>> 1; if (rows[middle]! < top) low = middle + 1; else high = middle; }
+    for (let index = low; index < rows.length && rows[index]! < top + 256; index++) for (let column = left; column < left + 32; column++) {
       const row = rows[index]!, key = row * 16_384 + column; if (points.has(key)) continue;
       if (points.size >= maxReadCells) throw new DocumentError("ResourceLimitExceeded", "Worksheet row discovery exceeds its query-slot budget.");
       points.set(key, Object.freeze({ row, column }));
@@ -45,9 +46,9 @@ export function workbookRowSourceCoordinates(snapshot: LegacyWorkbookSnapshot, s
 /** Preserve endpoint caps even when a sparse row query spans more coordinates
  * than one authorized transport request may admit. Input windows are disjoint;
  * each resulting slot is queried exactly once. */
-export function workbookWindowBatches(windows: readonly LegacyWorkbookWindow[], maxCells: number): readonly (readonly LegacyWorkbookWindow[])[] {
+export function workbookWindowBatches(windows: readonly WorkbookWindow[], maxCells: number): readonly (readonly WorkbookWindow[])[] {
   if (!Number.isSafeInteger(maxCells) || maxCells < 1) throw new DocumentError("InvalidOperation", "Window batching needs a positive coordinate budget.");
-  const result: LegacyWorkbookWindow[][] = []; let current: LegacyWorkbookWindow[] = [], count = 0;
+  const result: WorkbookWindow[][] = []; let current: WorkbookWindow[] = [], count = 0;
   for (const window of windows) {
     const columns = Math.min(window.columns, maxCells), rows = Math.max(1, Math.floor(maxCells / columns));
     for (let row = window.row; row < window.row + window.rows; row += rows) for (let column = window.column; column < window.column + window.columns; column += columns) {

@@ -1,7 +1,10 @@
+import { WorkbookPrintFonts } from "./print-fonts.js";
+import type { WorkbookPrintSource } from "./print-source.js";
+import { paintPrintRules, type WorkbookVisualOutput } from "./print-visuals.js";
+import type { WorkbookContentSources } from "./content-source.js";
 import { copyWorkbookScalarContext, createWorkbookNumberFormatter, DocumentError, WorkbookRangeSchema } from "@doffi/core";
-import { captureWorkbookModel, collectWorkbookFilteredRows, createWorkbookCalculatedEvaluator, createWorkbookCalculator, iterateWorkbookRows } from "@doffi/core/internal";
+import { createWorkbookChartSource, createWorkbookResolvedValues, collectWorkbookFilteredRows, createWorkbookCalculator, iterateWorkbookRows } from "@doffi/core/internal";
 import type { DeepReadonly, WorkbookCalculationResult, WorkbookRange, WorkbookSheet } from "@doffi/core";
-import type { LegacyWorkbookModel } from "@doffi/core/internal";
 import { renderLimits } from "../contracts.js";
 import type { FontResolution, LayoutDiagnostic, RenderLimits, WorkbookPrintedPage, WorkbookPrintReport, WorkbookPrintSettings } from "../contracts.js";
 import { collectDocumentFontNames, loadWordWebFonts } from "../fonts.js";
@@ -10,17 +13,15 @@ import { AxisDimensions } from "./dimensions.js";
 import type { AxisOverride } from "./dimensions.js";
 import { workbookDrawingRect } from "./drawing.js";
 import { workbookColumnLabel } from "./preview-chrome.js";
-import { createWorkbookPreviewSource } from "./preview-source.js";
 import { paintWorkbookPrintBands, workbookPrintFields } from "./print-bands.js";
 import { planWorkbookPrintSheet, PRINT_HEADING_HEIGHT, PRINT_HEADING_WIDTH, workbookPaper, workbookPrintLimit, workbookPrintViewport } from "./print-layout.js";
 import type { PrintDimensions, WorkbookPrintTile } from "./print-layout.js";
 import { waitForWorkbookRead } from "./read-cancellation.js";
-import { modelChartSource } from "./chart-source.js";
-import { modelRuleSource } from "./rule-source.js";
+import { workbookRuleSource } from "./rule-source.js";
 import { createWorkbookSurface } from "./surface.js";
 import { WorkbookWindowController } from "./window-controller.js";
 import type { WorkbookRenderedWindow } from "./window-controller.js";
-import { checkWindowCancellation } from "./window-source.js";
+import { checkWindowCancellation, workbookWindowSource } from "./window-source.js";
 
 const MAX_WORKBOOK_PRINT_PAPER_PIXELS = 256 * 1024 * 1024;
 const MAX_PAGE_CELLS = 5000;
@@ -28,7 +29,6 @@ const cachedBadge = { zh: "未重算 · 使用公式缓存", en: "Not recalculat
 let nextCanvas = 0;
 
 export interface WorkbookPrintOptions extends WorkbookPrintSettings {
-  readonly calculation?: WorkbookCalculationResult;
   readonly signal?: AbortSignal;
   readonly limits?: Partial<RenderLimits>;
   readonly webFonts?: readonly WordWebFont[];
@@ -69,14 +69,14 @@ function selectSheets(sheets: readonly Sheet[], settings: WorkbookPrintSettings,
   });
 }
 
-async function usedArea(model: LegacyWorkbookModel, sheet: Sheet, dimensions: PrintDimensions, signal: AbortSignal): Promise<WorkbookRange> {
+async function usedArea(view: WorkbookPrintSource["view"], content: WorkbookContentSources, sheet: Sheet, dimensions: PrintDimensions, signal: AbortSignal): Promise<WorkbookRange> {
   const from = { row: 1_048_576, column: 16_384 }, to = { row: -1, column: -1 };
   const include = (r: number, c: number, b: number, e: number): void => {
     from.row = Math.min(from.row, r); from.column = Math.min(from.column, c);
     to.row = Math.max(to.row, b); to.column = Math.max(to.column, e);
   };
   let rows = 0;
-  for (const cells of iterateWorkbookRows(model, sheet.sheetId)) {
+  for (const cells of iterateWorkbookRows(view, sheet.sheetId)) {
     if (++rows % 128 === 0) { await nextTask(); checkWindowCancellation(signal); }
     for (const cell of cells) if (dimensions.rows.size(cell.row) && dimensions.columns.size(cell.column))
       include(cell.row, cell.column, cell.row, cell.column);
@@ -85,8 +85,8 @@ async function usedArea(model: LegacyWorkbookModel, sheet: Sheet, dimensions: Pr
     && dimensions.columns.position(b.column + 1) > dimensions.columns.position(a.column)) include(a.row, a.column, b.row, b.column);
   const index = (axis: PrintDimensions["rows"], point: number): number | undefined =>
     axis.hit(Math.min(axis.extentPt - Math.max(1e-7, axis.extentPt * Number.EPSILON), Math.max(0, point)));
-  for (const object of model.snapshot().metadata.workbook.objects ?? []) {
-    if (object.sheetId !== sheet.sheetId || object.printable === false || model.getNode(object.nodeId)?.attributes["data-office-hidden"] === "true") continue;
+  for (const object of view.workbook.objects ?? []) {
+    if (object.sheetId !== sheet.sheetId || object.printable === false || content.orientation(object.nodeId).hidden) continue;
     const { x, y, width, height } = workbookDrawingRect(object.anchor, dimensions);
     if (x >= dimensions.columns.extentPt || y >= dimensions.rows.extentPt || x + width <= 0 || y + height <= 0) continue;
     const r = index(dimensions.rows, y), c = index(dimensions.columns, x);
@@ -175,12 +175,12 @@ function paperElement(document: Document, { page, sheet, layout }: Plan, name: s
   return { paper, target, ink };
 }
 
-function renderedFormulaStates(window: WorkbookRenderedWindow, cached: boolean, seen: Set<string>, counts: Record<"valid" | "imported" | "stale" | "unavailable", number>): void {
-  const { frame } = window, current = new Map(window.rules?.cells.map(cell => [cell.row * 16_384 + cell.column, cell.current.kind]));
+function renderedFormulaStates(window: WorkbookRenderedWindow, cached: boolean, seen: Set<number>, counts: Record<"valid" | "imported" | "stale" | "unavailable", number>): void {
+  const { frame } = window, current = new Map(window.rules.cells.map(cell => [cell.row * 16_384 + cell.column, cell.current.kind]));
   for (const cell of window.cells) {
     const { row, column } = cell.projection, value = frame.getCell(row, column);
     if (!value?.formula) continue;
-    const identity = `${frame.sheetId}:${row}:${column}`;
+    const identity = row * 16384 + column;
     if (seen.has(identity)) continue;
     seen.add(identity);
     if (cached) counts[value.formula.cacheState]++;
@@ -194,26 +194,27 @@ function renderedFormulaStates(window: WorkbookRenderedWindow, cached: boolean, 
 /** Captures one revision and composes bounded printable pages with the grid's
  * normal cell, text, border, rule and drawing painters. The caller owns the
  * returned view and its image/font leases until PDF or image capture finishes. */
-export async function renderWorkbookPrint(container: HTMLElement, input: LegacyWorkbookModel, options: WorkbookPrintOptions = {}): Promise<WorkbookPrintDocument> {
-  if (!container.isConnected || !container.ownerDocument.defaultView || input.kind !== "workbook")
+export async function renderWorkbookPrint(container: HTMLElement, input: WorkbookPrintSource, options: WorkbookPrintOptions = {}, output: WorkbookVisualOutput = {}): Promise<WorkbookPrintDocument> {
+  if (!container.isConnected || !container.ownerDocument.defaultView)
     throw new DocumentError("InvalidOperation", "Workbook printing requires a connected owner and workbook.");
-  const document = container.ownerDocument, model = captureWorkbookModel(input), snapshot = model.snapshot(), workbook = snapshot.metadata.workbook;
+  const { view, snapshot, assets, session } = input;
+  const document = container.ownerDocument, { workbook } = snapshot;
   const limits = renderLimits(options.limits), maxPaperPixels = options.maxPaperPixels ?? MAX_WORKBOOK_PRINT_PAPER_PIXELS;
   const mode = options.formulaValues ?? "current";
-  if (!["current", "cached"].includes(mode) || mode === "cached" && options.calculation !== undefined || !Number.isSafeInteger(maxPaperPixels) || maxPaperPixels < 1
+  if (!["current", "cached"].includes(mode) || !Number.isSafeInteger(maxPaperPixels) || maxPaperPixels < 1
     || maxPaperPixels > MAX_WORKBOOK_PRINT_PAPER_PIXELS || [options.fileName, options.filePath].some(text => text !== undefined && (typeof text !== "string" || text.length > 4096)))
     throw new DocumentError("InvalidOperation", "Invalid workbook print settings.");
   const context = copyWorkbookScalarContext({ now: { unixMilliseconds: Date.now(), utcOffsetMinutes: 0 }, ...options.context });
   const settings = { fileName: options.fileName ?? "", filePath: options.filePath ?? "", context };
   const formatter = createWorkbookNumberFormatter({ dateSystem: workbook.dateSystem, ...(context.locale ? { hostLocale: context.locale } : {}),
-    ...(snapshot.metadata.locale ? { documentLocale: snapshot.metadata.locale } : {}) });
-  const locale = context.locale ?? snapshot.metadata.locale ?? "zh-CN";
+    ...(snapshot.locale ? { documentLocale: snapshot.locale } : {}) });
+  const locale = context.locale ?? snapshot.locale ?? "zh-CN";
   const selected = selectSheets(workbook.sheets, options, limits.maxPages);
   if (selected.length > limits.maxPages) workbookPrintLimit("Too many worksheets were selected.");
   const signal = options.signal ?? new AbortController().signal;
   const check = (): void => {
     checkWindowCancellation(signal);
-    if (captureWorkbookModel(input) !== model) throw new DocumentError("RevisionConflict", "The workbook changed during print rendering.");
+    view.assertCurrent();
   };
   check();
   const releases: (() => void)[] = [], faces: FontFace[] = [];
@@ -229,10 +230,9 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     surface?.dispose();
   };
   try {
-    let calculation = options.calculation;
-    if (calculation !== undefined) createWorkbookCalculatedEvaluator(model, calculation).dispose();
-    if (mode === "current" && !calculation) {
-      const calculator = createWorkbookCalculator(model);
+    let calculation: WorkbookCalculationResult | undefined;
+    if (mode === "current") {
+      const calculator = createWorkbookCalculator(view);
       try { calculation = await calculator.calculate({ signal, context, yield: nextTask }); }
       finally { calculator.dispose(); }
     }
@@ -240,7 +240,7 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     surface = await createWorkbookSurface(container, snapshot, { widthPt: 960, heightPt: 675, signal });
     if (options.webFonts?.length) {
       const existing = new Set(surface.document.fonts);
-      const requested = collectDocumentFontNames({ html: snapshot.content?.html ?? "", styles: snapshot.styles, metadata: snapshot.metadata });
+      const requested = collectDocumentFontNames({ html: snapshot.contentHtml ?? "", styles: [{ css: snapshot.themeCss }] });
       await waitForWorkbookRead(loadWordWebFonts(surface.document, options.webFonts, requested), signal);
       for (const face of surface.document.fonts) if (!existing.has(face)) {
         document.fonts.add(face);
@@ -252,11 +252,11 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     const rowsHiddenByFilter = (sheetId: string): Promise<ReadonlySet<number> | undefined> => {
       const saved = filtered.get(sheetId);
       if (saved) return saved;
-      const pending = collectWorkbookFilteredRows(model, sheetId, { signal, yield: nextTask,
+      const pending = collectWorkbookFilteredRows(view, sheetId, { signal, yield: nextTask,
         ...(calculation ? { calculation } : { context, cachedValues: true }) }).then(result => {
         if (result.unresolved) {
           if (mode === "current") throw new DocumentError("UnsupportedFeature", "A worksheet filter has no current formula result.");
-          const sheet = snapshot.metadata.workbook.sheets.find(item => item.sheetId === sheetId)!;
+          const sheet = snapshot.workbook.sheets.find(item => item.sheetId === sheetId)!;
           diagnostics.push({ code: "NativeFormatting", message: `Worksheet ${sheet.name}: some filtered rows have no saved result.` });
         }
         return result.rows;
@@ -266,87 +266,89 @@ export async function renderWorkbookPrint(container: HTMLElement, input: LegacyW
     };
     for (const { sheet } of selected) await rowsHiddenByFilter(sheet.sheetId);
     check();
-    const base = createWorkbookPreviewSource(model, calculation), cached = mode === "cached" ? context : undefined;
-    const providers = { ...base, ...(cached ? { rules: modelRuleSource(model, undefined, cached) } : {}),
-      charts: modelChartSource(model, calculation, cached, rowsHiddenByFilter) };
+    const cached = mode === "cached" ? context : undefined;
+    const providers = { assets, cells: workbookWindowSource(view, snapshot), rules: workbookRuleSource(view, snapshot, calculation, cached),
+      charts: createWorkbookChartSource(view, calculation, cached, rowsHiddenByFilter) };
     const cellBudget = Math.min(MAX_PAGE_CELLS, Math.floor(limits.maxPrintNodes / 2) || 1);
     controller = new WorkbookWindowController(surface, providers, formatter,
-      { maxNodes: Math.min(limits.maxNodes, limits.maxPrintNodes), readAheadRows: 0, read: { maxCells: cellBudget } }, undefined, { deferPublication: true });
-    const cancel = (): void => controller?.cancelPending();
-    signal.addEventListener("abort", cancel, { once: true });
-    try {
-      const plans: Plan[] = [], fonts = new Map<string, FontResolution>();
-      const collectFonts = (values: readonly FontResolution[]): void => { for (const item of values) fonts.set(JSON.stringify(item), item); };
-      let y = 0, number = 1, pixels = 0, generated = 0;
-      for (const { sheet, areas } of selected) {
-        check();
-        const metrics = await controller.measureSheet(sheet.sheetId, signal);
-        const dimensions = applyFilteredRows(metrics.dimensions, await rowsHiddenByFilter(sheet.sheetId));
-        const setup = workbookPaper(sheet.print), sourceAreas = areas?.length ? areas : [await usedArea(model, sheet, dimensions, signal)];
-        const { scale, tiles } = planWorkbookPrintSheet(dimensions, sourceAreas, sheet.print, setup, limits.maxPages - plans.length);
-        number = sheet.print?.firstPage ?? number;
-        pixels += tiles.length * Math.ceil(setup.width * 4 / 3) * Math.ceil(setup.height * 4 / 3);
-        if (pixels > maxPaperPixels) workbookPrintLimit("Workbook print layout exceeds its paper pixel budget.");
-        for (const [sheetIndex, tile] of tiles.entries()) {
-          const page = printedPage(setup, sheet, tile, scale, plans.length, y, number++);
-          const layout = workbookPrintViewport(dimensions, tile, cellBudget);
-          if (tile.rows.clipped || tile.columns.clipped) diagnostics.push({ code: "ContentOverflow", message: `Page ${page.index + 1} clips an oversized worksheet dimension.` });
-          generated += layout.cellCount * 2 + 4;
-          if (generated > limits.maxPrintNodes) workbookPrintLimit("Workbook print layout exceeds its node budget.");
-          plans.push({ page, sheet, sheetIndex, dimensions, layout });
-          y += setup.height;
-        }
-      }
-      const canvas = ++nextCanvas, style = document.createElement("style");
-      style.textContent = plans.map(({ page }) => `@page doffi-workbook-${canvas}-${page.index}{size:${page.setup.width}pt ${page.setup.height}pt;margin:0}`).join("\n");
-      root.append(style);
-      let nodes = 3, imageBytes = 0, imagePixels = 0;
-      const account = (count: number): void => { nodes += count; if (nodes > limits.maxPrintNodes) workbookPrintLimit("Workbook print projection exceeds its node budget."); };
-      const complete = { valid: 0, imported: 0, stale: 0, unavailable: 0 }, seen = new Set<string>();
-      for (const plan of plans) {
-        check();
-        const { page, sheet, sheetIndex, dimensions, layout } = plan;
-        let grid = document.createElement("div");
-        if (!page.blank) {
-          if (!await controller.render(sheet.sheetId, layout, { layout, dimensions, gridLines: sheet.print?.gridLines ?? false }))
-            throw new DocumentError("OperationCancelled", "Workbook print rendering was cancelled.");
-          const lease = controller.takePrintWindow();
-          releases.push(lease.dispose);
-          renderedFormulaStates(lease.state, mode === "cached", seen, complete);
-          collectFonts(lease.state.fonts);
-          for (const issue of lease.state.diagnostics) {
-            if ("chartId" in issue || !("sheetId" in issue) || issue.code === "conditional-rule-unavailable" || issue.code === "conditional-formula-error")
-              diagnostics.push({ code: "NativeFormatting", ...("nodeId" in issue ? { nodeId: issue.nodeId } : {}), message: `Worksheet ${sheet.name}, page ${page.index + 1}: ${issue.code}.` });
-          }
-          imageBytes += lease.assets.byteLength; imagePixels += lease.assets.pixels;
-          if (imageBytes > 64 * 1024 * 1024 || imagePixels > MAX_WORKBOOK_PRINT_PAPER_PIXELS) workbookPrintLimit("Workbook print projection exceeds its image budget.");
-          account(lease.state.nodes);
-          grid = document.adoptNode(lease.state.element) as HTMLDivElement;
-        } else account(1);
-        const { paper, target, ink } = paperElement(document, plan, `doffi-workbook-${canvas}-${page.index}`, grid, account);
-        if (sheet.print) {
-          const fields = workbookPrintFields(sheet, page, plans.length, settings, locale);
-          collectFonts(paintWorkbookPrintBands(ink, surface, page, sheetIndex, sheet.print, workbook.themeCssClass, fields, account));
-        }
-        if (mode === "cached") {
-          account(2);
-          const badge = document.createElement("span");
-          badge.dataset.workbookCalculation = "cached";
-          badge.style.cssText = "position:absolute;right:3pt;bottom:2pt;background:white;color:#563600;font:bold 9pt Arial,sans-serif";
-          badge.textContent = /^zh\b/i.test(locale) ? cachedBadge.zh : cachedBadge.en;
-          target.append(badge);
-        }
-        pages.push(paper);
-        root.append(paper);
-      }
+      Math.min(limits.maxNodes, limits.maxPrintNodes), cellBudget);
+    const plans: Plan[] = [], fonts = new WorkbookPrintFonts();
+    const collectFonts = (values: readonly FontResolution[]): void => { for (const item of values) fonts.add(item); };
+    let y = 0, number = 1, pixels = 0, generated = 0;
+    for (const { sheet, areas } of selected) {
       check();
-      pages.at(-1)?.style.setProperty("break-after", "auto");
-      container.append(root);
-      const report: WorkbookPrintReport = Object.freeze({ kind: "workbook", layout: "pages", documentId: snapshot.manifest.documentId, revision: snapshot.manifest.revision,
-        pages: Object.freeze(plans.map(plan => plan.page)), nodePages: Object.freeze({}), fields: Object.freeze([]),
-        diagnostics: Object.freeze(diagnostics), fonts: Object.freeze([...fonts.values()]), formulaValues: mode, formulaCells: Object.freeze(complete) });
-      return Object.freeze({ element: root, pages: Object.freeze(pages), report, dispose });
-    } finally { signal.removeEventListener("abort", cancel); }
+      const metrics = await controller.measureSheet(sheet.sheetId, signal);
+      const dimensions = applyFilteredRows(metrics.dimensions, await rowsHiddenByFilter(sheet.sheetId));
+      const setup = workbookPaper(sheet.print), sourceAreas = areas?.length ? areas : [await usedArea(view, controller.content, sheet, dimensions, signal)];
+      const { scale, tiles } = planWorkbookPrintSheet(dimensions, sourceAreas, sheet.print, setup, limits.maxPages - plans.length);
+      number = sheet.print?.firstPage ?? number;
+      pixels += tiles.length * Math.ceil(setup.width * 4 / 3) * Math.ceil(setup.height * 4 / 3);
+      if (pixels > maxPaperPixels) workbookPrintLimit("Workbook print layout exceeds its paper pixel budget.");
+      for (const [sheetIndex, tile] of tiles.entries()) {
+        const page = printedPage(setup, sheet, tile, scale, plans.length, y, number++);
+        const layout = workbookPrintViewport(dimensions, tile, cellBudget);
+        if (tile.rows.clipped || tile.columns.clipped) diagnostics.push({ code: "ContentOverflow", message: `Page ${page.index + 1} clips an oversized worksheet dimension.` });
+        generated += layout.cellCount * 2 + 4;
+        if (generated > limits.maxPrintNodes) workbookPrintLimit("Workbook print layout exceeds its node budget.");
+        plans.push({ page, sheet, sheetIndex, dimensions, layout });
+        y += setup.height;
+      }
+    }
+    const canvas = ++nextCanvas, style = document.createElement("style");
+    style.textContent = plans.map(({ page }) => `@page doffi-workbook-${canvas}-${page.index}{size:${page.setup.width}pt ${page.setup.height}pt;margin:0}`).join("\n");
+    root.append(style);
+    let nodes = 3, imageBytes = 0, imagePixels = 0;
+    const account = (count: number): void => { nodes += count; if (nodes > limits.maxPrintNodes) workbookPrintLimit("Workbook print projection exceeds its node budget."); };
+    const complete = { valid: 0, imported: 0, stale: 0, unavailable: 0 }, seen = new Set<number>();
+    let countedSheet: string | undefined;
+    for (const plan of plans) {
+      check();
+      const { page, sheet, sheetIndex, dimensions, layout } = plan;
+      let grid = document.createElement("div");
+      if (!page.blank) {
+        const lease = await controller.render(sheet.sheetId, layout, dimensions, sheet.print?.gridLines ?? false, signal);
+        releases.push(lease.dispose);
+        if (countedSheet !== sheet.sheetId) { seen.clear(); countedSheet = sheet.sheetId; }
+        renderedFormulaStates(lease.state, mode === "cached", seen, complete);
+        collectFonts(lease.state.fonts);
+        for (const issue of lease.state.diagnostics) {
+          if ("chartId" in issue || !("sheetId" in issue) || issue.code === "conditional-rule-unavailable" || issue.code === "conditional-formula-error")
+            diagnostics.push({ code: "NativeFormatting", ...("nodeId" in issue ? { nodeId: issue.nodeId } : {}), message: `Worksheet ${sheet.name}, page ${page.index + 1}: ${issue.code}.` });
+        }
+        imageBytes += lease.assets.byteLength; imagePixels += lease.assets.pixels;
+        if (imageBytes > 64 * 1024 * 1024 || imagePixels > MAX_WORKBOOK_PRINT_PAPER_PIXELS) workbookPrintLimit("Workbook print projection exceeds its image budget.");
+        account(lease.state.nodes);
+        grid = document.adoptNode(lease.state.element) as HTMLDivElement;
+      } else account(1);
+      const { paper, target, ink } = paperElement(document, plan, `doffi-workbook-${canvas}-${page.index}`, grid, account);
+      if (sheet.print) {
+        const fields = workbookPrintFields(sheet, page, plans.length, settings, locale);
+        collectFonts(paintWorkbookPrintBands(ink, surface, page, sheetIndex, sheet.print, workbook.themeCssClass, fields, account));
+      }
+      if (mode === "cached") {
+        account(2);
+        const badge = document.createElement("span");
+        badge.dataset.workbookCalculation = "cached";
+        badge.style.cssText = "position:absolute;right:3pt;bottom:2pt;background:white;color:#563600;font:bold 9pt Arial,sans-serif";
+        badge.textContent = /^zh\b/i.test(locale) ? cachedBadge.zh : cachedBadge.en;
+        target.append(badge);
+      }
+      pages.push(paper);
+      root.append(paper);
+    }
+    check();
+    pages.at(-1)?.style.setProperty("break-after", "auto");
+    container.append(root);
+    const printed = plans.map(plan => plan.page);
+    if (pages.length && session.getStyles().workbook.visualRules?.length) {
+      const values = createWorkbookResolvedValues(view, calculation, context);
+      releases.unshift(await paintPrintRules(session, values, snapshot.themeCss, pages, printed, output, limits.maxPrintNodes, signal, diagnostics));
+      check();
+    }
+    const report: WorkbookPrintReport = Object.freeze({ kind: "workbook", layout: "pages", documentId: snapshot.documentId, revision: snapshot.revision,
+      pages: Object.freeze(printed), nodePages: Object.freeze({}), fields: Object.freeze([]),
+      diagnostics: Object.freeze(diagnostics), fonts: Object.freeze([...fonts.values()]), formulaValues: mode, formulaCells: Object.freeze(complete) });
+    return Object.freeze({ element: root, pages: Object.freeze(pages), report, dispose });
   } catch (error) {
     dispose();
     if (error instanceof DocumentError && error.code === "ResourceLimitExceeded" && !error.message.includes("smaller workbook print area"))

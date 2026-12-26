@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { it, expect } from "vitest";
 import { InMemoryWorkbookChunkStore, createWorkbookKernelSession, workbookSheetMetadata } from "@doffi/core";
-import { projectWorkbookPreview } from "@doffi/core/internal";
+import { projectWorkbookDisplayMetadata } from "@doffi/core/internal";
 import { importXlsxToChunkedPackage, exportChunkedPackageToXlsx } from "../../../packages/office/src/xlsx/chunk-codec/codec.js";
 
 async function open(input: string | Uint8Array) {
@@ -118,9 +118,9 @@ it("adds, styles, renames and removes a native intelligent table and its calcula
 
 function view(book: Awaited<ReturnType<typeof open>>) {
     const { workbook, themeCss } = book.session.getStyles();
-    const snapshot = projectWorkbookPreview(workbook, "workbook", 0, themeCss);
-    return { objects: snapshot.metadata.workbook.objects!, charts: snapshot.metadata.workbook.charts!,
-        html: snapshot.content!.html, sheet: workbook.sheets[0]! };
+    const snapshot = projectWorkbookDisplayMetadata(workbook, "workbook", 0, themeCss);
+    return { objects: snapshot.workbook.objects!, charts: snapshot.workbook.charts!,
+        html: snapshot.contentHtml!, sheet: workbook.sheets[0]! };
 }
 it("preserves all native drawing anchor types across edits, approval, history and axis insertion", async () => {
     const book = await open("08-images-shapes"), { session, sheetId } = book;

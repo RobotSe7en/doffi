@@ -1,17 +1,15 @@
-import type { DeepReadonly, LegacyWorkbookModel, WorkbookRangeChange } from "../runtime.js";
+import type { DeepReadonly } from "../runtime.js";
+import type { WorkbookReadView } from "./read-view.js";
 import type { WorkbookValue } from "../contracts/workbook.js";
 import type { WorkbookReferenceArea, WorkbookReferenceLocation } from "./reference.js";
-import type { FormulaExpression } from "./formula.js";
+import { parseFormula, type FormulaExpression } from "./formula.js";
 import { workbookExpressionDependencies } from "./expression-dependencies.js";
 import { copyWorkbookScalarContext, createWorkbookScalarKernel } from "./scalar.js";
 import type { ScalarResolved, WorkbookScalarContext, WorkbookScalarUnavailable } from "./scalar.js";
 import { WorkbookDependencyIndex } from "./dependency-index.js";
-import { currentWorkbookModel, workbookSource } from "./source.js";
-import type { ChunkIndex } from "./chunk-index.js";
 import { checkLimit, freeze } from "../document/validation.js";
 import { DocumentError } from "../errors.js";
-import { workbookCalculationChanges } from "./source-changes.js";
-import { calculationCellKey as key, registerWorkbookCalculation } from "./calculation-source.js";
+import { calculationCellKey as key } from "./calculation-source.js";
 
 export const WORKBOOK_CALCULATION_VERSION = "doffi-scalar-1";
 export interface WorkbookCalculationLimits {
@@ -40,18 +38,40 @@ export interface WorkbookCalculator {
   dispose(): void;
 }
 interface FormulaRecord { readonly key: string; readonly location: WorkbookReferenceLocation; readonly expression: string; readonly ast: FormulaExpression;
-  readonly dependencies: readonly DeepReadonly<WorkbookReferenceArea>[]; readonly lazy: boolean; readonly volatile: boolean; readonly subtotal: boolean }
-interface FormulaChunk { readonly records: readonly FormulaRecord[]; readonly dependencies: number; readonly volatile: boolean }
-function formulaChunk(records: readonly FormulaRecord[]): FormulaChunk {
-  let dependencies = 0, volatile = false;
-  for (const record of records) { dependencies += record.dependencies.length; volatile ||= record.volatile; }
-  return { records, dependencies, volatile };
-}
-interface Graph { readonly model: LegacyWorkbookModel; readonly namespace: string; readonly records: Map<string, FormulaRecord>; readonly chunks: Map<ChunkIndex, FormulaChunk>;
+  readonly dependencies: readonly DeepReadonly<WorkbookReferenceArea>[]; readonly lazy: boolean; readonly volatile: boolean }
+interface Graph { readonly model: WorkbookReadView; readonly records: Map<string, FormulaRecord>;
   readonly reverse: WorkbookDependencyIndex; readonly points: WorkbookDependencyIndex; readonly dependencies: number; readonly volatile: boolean }
-interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly contextKey: string; readonly localeKey: string;
+interface CalculationSeed { readonly graph: Graph; readonly values: ReadonlyMap<string, ScalarResolved>; readonly context: WorkbookScalarContext; readonly localeKey: string;
   readonly expressionCodeUnits: number; readonly outputCodeUnits: number }
-const calculationSeeds = new WeakMap<WorkbookCalculationResult, CalculationSeed>();
+
+// The private brand survives disposal of the calculator. Neither copying public
+// fields nor inheriting the result prototype conveys ownership of its values.
+const publishBatch = Symbol();
+let batchState: (result: WorkbookCalculationResult) => CalculationSeed;
+class CalculationBatch {
+  readonly #state: CalculationSeed;
+  constructor(token: symbol, state: CalculationSeed, result: WorkbookCalculationResult) {
+    if (token !== publishBatch) throw new DocumentError("InvalidOperation", "Only a calculator can publish a batch.");
+    this.#state = state;
+    Object.defineProperties(this, Object.getOwnPropertyDescriptors(result));
+    Object.freeze(this);
+  }
+  static {
+    batchState = result => {
+      if (!result || typeof result !== "object" || !(#state in result))
+        throw new DocumentError("InvalidOperation", "Calculated reading requires a completed first-party calculation batch.");
+      return result.#state;
+    };
+  }
+}
+interface CalculationBatch extends WorkbookCalculationResult {}
+
+export function workbookCalculationSource(model: WorkbookReadView, result: WorkbookCalculationResult) {
+  const { graph, values, context } = batchState(result);
+  model.assertCurrent();
+  if (graph.model !== model) throw new DocumentError("RevisionConflict", "The calculation batch belongs to another workbook capture.");
+  return { model, values, context };
+}
 function decimalDigits(value: number): number {
   if (value < 10) return 1;
   if (value < 100) return 2;
@@ -65,33 +85,32 @@ class DependencyPending { constructor(readonly record: FormulaRecord) {} }
 
 /** A calculator retains derived results for one authorized source/provider.
  * Results are installed atomically after cancellation and revision guards. */
-export function createWorkbookCalculator(source: LegacyWorkbookModel | (() => LegacyWorkbookModel), input: Partial<WorkbookCalculationLimits> = {}, previous?: WorkbookCalculationResult): WorkbookCalculator {
+export function createWorkbookCalculator(source: WorkbookReadView | (() => WorkbookReadView), input: Partial<WorkbookCalculationLimits> = {}, previous?: WorkbookCalculationResult): WorkbookCalculator {
   if (!input || typeof input !== "object" || Array.isArray(input) || Object.keys(input).some(name => !Object.hasOwn(DEFAULT_WORKBOOK_CALCULATION_LIMITS, name)) || Object.values(input).some(value => !Number.isSafeInteger(value) || value! < 1)) throw new DocumentError("InvalidOperation", "Invalid workbook calculation limits.");
   const limits = { ...DEFAULT_WORKBOOK_CALCULATION_LIMITS, ...input };
-  let provider: (() => LegacyWorkbookModel) | undefined = typeof source === "function" ? source : () => source;
-  const seed = previous === undefined ? undefined : calculationSeeds.get(previous);
-  if (previous !== undefined && !seed) throw new DocumentError("InvalidOperation", "Calculation reuse requires a completed first-party batch.");
-  let graph = seed?.graph, values: ReadonlyMap<string, ScalarResolved> = seed?.values ?? new Map(), contextKey = seed?.contextKey ?? "", localeKey = seed?.localeKey ?? "", batch = previous?.batchId ?? 0, publishedBatch = batch;
+  let provider: (() => WorkbookReadView) | undefined = typeof source === "function" ? source : () => source;
+  const seed = previous === undefined ? undefined : batchState(previous);
+  if (seed && seed.graph.model !== current()) throw new DocumentError("RevisionConflict", "The calculation seed belongs to another workbook capture.");
+  let graph = seed?.graph, values: ReadonlyMap<string, ScalarResolved> = seed?.values ?? new Map(), clock = seed?.context.now, localeKey = seed?.localeKey ?? "", batch = previous?.batchId ?? 0, publishedBatch = batch;
   let expressionCodeUnits = seed?.expressionCodeUnits ?? 0, outputCodeUnits = seed?.outputCodeUnits ?? 0;
-  function current(): LegacyWorkbookModel { if (!provider) throw new DocumentError("InvalidOperation", "This workbook calculator has been disposed."); return currentWorkbookModel(provider()); }
-  function recordResult(model: LegacyWorkbookModel, location: WorkbookReferenceLocation, result?: ScalarResolved, resultBatch = publishedBatch): WorkbookCalculatedCell {
-    const manifest = model.snapshot().manifest, identity = { ...location, documentId: manifest.documentId, revision: manifest.revision, batchId: resultBatch, engineVersion: WORKBOOK_CALCULATION_VERSION };
+  function current(): WorkbookReadView { if (!provider) throw new DocumentError("InvalidOperation", "This workbook calculator has been disposed."); const view = provider(); view.assertCurrent(); return view; }
+  function recordResult(model: WorkbookReadView, location: WorkbookReferenceLocation, result?: ScalarResolved, resultBatch = publishedBatch): WorkbookCalculatedCell {
+    const identity = { ...location, documentId: model.documentId, revision: model.revision, batchId: resultBatch, engineVersion: WORKBOOK_CALCULATION_VERSION };
     return freeze(result === undefined ? { ...identity, state: "stale" } : "type" in result ? { ...identity, state: "valid", value: result } : { ...identity, state: "unavailable", issue: result });
   }
   function* run(options: WorkbookCalculationOptions = {}): Generator<void, WorkbookCalculationResult> {
       if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(name => !["signal", "yield", "context", "onProgress"].includes(name))
         || options.yield !== undefined && typeof options.yield !== "function" || options.onProgress !== undefined && typeof options.onProgress !== "function"
         || options.signal !== undefined && (!options.signal || typeof options.signal.aborted !== "boolean")) throw new DocumentError("InvalidOperation", "Invalid workbook calculation options.");
-      const model = current(), manifest = model.snapshot().manifest, mine = ++batch, snapshot = model.snapshot();
-      const privateSource = workbookSource(model); if (!privateSource) throw new DocumentError("InvalidOperation", "Calculation requires a validated workbook model.");
+      const model = current(), mine = ++batch;
       const calculationContext = copyWorkbookScalarContext(options.context);
-      const resolvedLocale = calculationContext.locale ?? snapshot.metadata.locale ?? "zh-CN", changedLocale = resolvedLocale !== localeKey;
+      const resolvedLocale = calculationContext.locale ?? model.locale ?? "zh-CN", changedLocale = resolvedLocale !== localeKey;
       let steps = 0, units = 0, calculated = 0, reused = 0, yields = 0;
       const readCells = new Set<string>();
       const updatedValues = new Set<string>();
       function guard(): void {
         if (options.signal?.aborted || mine !== batch || !provider) throw new DocumentError("OperationCancelled", "Workbook calculation was cancelled.");
-        const active = current(); if (active !== model || active.snapshot().manifest.revision !== manifest.revision || active.snapshot().manifest.documentId !== manifest.documentId) throw new DocumentError("RevisionConflict", "Calculation belongs to a previous workbook source.");
+        if (current() !== model) throw new DocumentError("RevisionConflict", "Calculation belongs to a previous workbook source.");
       }
       const step = (): void => { checkLimit(++steps, limits.maxSteps); if ((steps & 255) === 1) guard(); };
       const account = (amount: number): void => { units += amount; checkLimit(units, limits.maxCodeUnits); };
@@ -122,101 +141,73 @@ export function createWorkbookCalculator(source: LegacyWorkbookModel | (() => Le
             nextExpressionUnits += record.expression.length; nextOutputUnits += amount; account(amount);
           }
         }
-        // Internal readers use the registered immutable value map. Materialize
+        // Internal readers use the private immutable value map. Materialize
         // the public records once, only if a caller requests that projection;
         // its complete output budget has already been checked above.
         let cells: readonly WorkbookCalculatedCell[] | undefined;
-        const result: WorkbookCalculationResult = Object.freeze({ documentId: manifest.documentId, revision: manifest.revision, batchId: mine, engineVersion: WORKBOOK_CALCULATION_VERSION,
+        const result: WorkbookCalculationResult = Object.freeze({ documentId: model.documentId, revision: model.revision, batchId: mine, engineVersion: WORKBOOK_CALCULATION_VERSION,
           get cells() { return cells ??= Object.freeze([...next.records.values()].map(record => recordResult(model, record.location, calculatedValues.get(record.key)!, mine))); },
           calculated, reused, steps, dependencies: next.dependencies, codeUnits: units, readCells: readCells.size });
-        guard(); graph = next; values = calculatedValues; contextKey = JSON.stringify(calculationContext); localeKey = resolvedLocale; publishedBatch = mine;
+        guard(); graph = next; values = calculatedValues; clock = calculationContext.now; localeKey = resolvedLocale; publishedBatch = mine;
         expressionCodeUnits = nextExpressionUnits; outputCodeUnits = nextOutputUnits;
-        registerWorkbookCalculation(result, { model, context: calculationContext, values: calculatedValues });
-        calculationSeeds.set(result, { graph: next, values: calculatedValues, contextKey, localeKey, expressionCodeUnits, outputCodeUnits });
-        return result;
+        return new CalculationBatch(publishBatch, {
+          graph: next, values: calculatedValues, context: calculationContext,
+          localeKey, expressionCodeUnits, outputCodeUnits,
+        }, result);
       };
-      if (graph?.model === model && !changedLocale && (JSON.stringify(calculationContext) === contextKey || !graph.volatile)) {
+      const sameClock = calculationContext.now?.unixMilliseconds === clock?.unixMilliseconds &&
+        calculationContext.now?.utcOffsetMinutes === clock?.utcOffsetMinutes;
+      if (graph?.model === model && !changedLocale && (sameClock || !graph.volatile)) {
         checkLimit(graph.records.size, limits.maxFormulas); checkLimit(graph.dependencies, limits.maxDependencies);
         // The completed seed already measured these immutable records and
         // values. Charge the full budget without visiting every formula again.
         checkLimit(steps += graph.records.size, limits.maxSteps); guard(); account(expressionCodeUnits);
         reused = graph.records.size; return publish(graph, values);
       }
-      const namespace = JSON.stringify([snapshot.metadata.workbook.dateSystem, snapshot.metadata.workbook.sheets.map(sheet => [sheet.sheetId, sheet.name, sheet.tables]), snapshot.metadata.workbook.names]);
-      const chunks = new Map<ChunkIndex, FormulaChunk>(), compatibleGraph = graph?.namespace === namespace ? graph : undefined;
-      const previousRecords = compatibleGraph?.records, previousChunks = compatibleGraph?.chunks.values();
-      let dependencyCount = 0, recordCount = 0, sameTopology = previousRecords !== undefined && compatibleGraph!.chunks.size === manifest.chunks.length, volatile = false;
-      for (const descriptor of manifest.chunks) {
-        step(); const index = privateSource.chunks.get(descriptor.path)!, known = compatibleGraph?.chunks.get(index);
-        const parsed: FormulaRecord[] = [], items: readonly FormulaRecord[] = known?.records ?? parsed;
-        if (!known) for (const formula of index.formulaLocations()) {
-          step(); checkLimit(recordCount + items.length + 1, limits.maxFormulas);
-          const location = { sheetId: descriptor.sheetId, row: formula.row, column: formula.column }, cell = model.getCell(location.sheetId, location.row, location.column)!;
-          const previous = previousRecords?.get(key(location));
-          if (previous?.expression === cell.formula!.expression) {
-            account(cell.formula!.expression.length); parsed.push(previous); yield* checkpoint(); continue;
-          }
-          const areas: DeepReadonly<WorkbookReferenceArea>[] = [];
-          let lazy = false, volatile = false, subtotal = false;
-          workbookExpressionDependencies(model, formula.expression, location, step, area => {
-            checkLimit(dependencyCount + areas.length + 1, limits.maxDependencies); areas.push(area);
-          }, name => {
-              lazy ||= ["IF", "IFS", "IFERROR", "IFNA", "INDEX", "MATCH", "VLOOKUP", "HLOOKUP", "SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS", "AVERAGEIF", "AVERAGEIFS", "SUBTOTAL", "COUNTA", "ISBLANK", "ROW", "COLUMN", "ROWS", "COLUMNS"].includes(name);
-              volatile ||= name === "TODAY" || name === "NOW" || name === "SUBTOTAL"; subtotal ||= name === "SUBTOTAL";
-          });
-          // A changed chunk may contain an unchanged formula. Keep its learned
-          // reference areas (for example SUMIF's expanded sum_range), so edits
-          // in that same chunk still invalidate the formula before evaluation.
-          account(cell.formula!.expression.length); parsed.push({ key: key(location), location, expression: cell.formula!.expression, ast: formula.expression, dependencies: areas, lazy, volatile, subtotal });
-          yield* checkpoint();
-        }
-        const summary = known ?? formulaChunk(items), before = previousChunks?.next().value?.records;
-        chunks.set(index, summary);
-        if (sameTopology && items !== before) {
-          sameTopology = before !== undefined && items.length === before.length;
-          if (sameTopology) for (let offset = 0; offset < items.length; offset++) if (items[offset] !== before![offset]) { sameTopology = false; break; }
-        }
-        // An immutable chunk already owns its exact edge/volatile summary.
-        // Charge every original logical step and limit, without allocating a
-        // second per-formula iterator result for unchanged source chunks.
-        checkLimit(steps += items.length, limits.maxSteps); guard();
-        checkLimit(recordCount += items.length, limits.maxFormulas);
-        checkLimit(dependencyCount += summary.dependencies, limits.maxDependencies); volatile ||= summary.volatile;
-        progress("index", recordCount, limits.maxFormulas); yield* checkpoint();
-      }
-      sameTopology &&= recordCount === previousRecords!.size;
-      const sharedRecords = sameTopology ? previousRecords : undefined;
+      const sharedRecords = graph?.model === model ? graph.records : undefined;
       let records = sharedRecords ?? new Map<string, FormulaRecord>();
-      if (!sharedRecords) for (const chunk of chunks.values()) for (const record of chunk.records) records.set(record.key, record);
-      // Validate the complete edge count even when reusing a graph. Materialize
-      // edge records only for a changed topology, avoiding large throwaway
-      // arrays on every small input edit and its committed view calculation.
-      const reverse = sameTopology ? graph!.reverse : new WorkbookDependencyIndex([...records.values()].flatMap(record => record.dependencies.map(area => ({ area, owner: record.key }))), step);
-      const points = sameTopology ? graph!.points : new WorkbookDependencyIndex([...records.values()].map(record => ({ owner: record.key, area: { sheetId: record.location.sheetId, from: record.location, to: record.location } })), step);
-      let next: Graph = { model, namespace, records, chunks, reverse, points, dependencies: dependencyCount, volatile };
+      let dependencyCount = 0, volatile = false;
+      if (sharedRecords) {
+        checkLimit(records.size, limits.maxFormulas);
+        checkLimit(steps += records.size, limits.maxSteps);
+        account(expressionCodeUnits);
+        dependencyCount = graph!.dependencies;
+        checkLimit(dependencyCount, limits.maxDependencies);
+        volatile = graph!.volatile;
+      } else for (const { sheetId, row, column, expression } of model.formulaCells()) {
+        step(); checkLimit(records.size + 1, limits.maxFormulas);
+        account(expression.length);
+        const location = { sheetId, row, column }, ast = parseFormula(expression, location);
+        const areas: DeepReadonly<WorkbookReferenceArea>[] = [];
+        let lazy = false, sensitive = false;
+        workbookExpressionDependencies(model, ast, location, step, area => {
+          checkLimit(++dependencyCount, limits.maxDependencies); areas.push(area);
+        }, name => {
+          lazy ||= ["IF", "IFS", "IFERROR", "IFNA", "INDEX", "MATCH", "VLOOKUP", "HLOOKUP", "SUMIF", "SUMIFS", "COUNTIF", "COUNTIFS", "AVERAGEIF", "AVERAGEIFS", "SUBTOTAL", "COUNTA", "ISBLANK", "ROW", "COLUMN", "ROWS", "COLUMNS"].includes(name);
+          sensitive ||= name === "TODAY" || name === "NOW" || name === "SUBTOTAL";
+        });
+        const id = key(location);
+        records.set(id, { key: id, location, expression, ast, dependencies: areas, lazy, volatile: sensitive });
+        volatile ||= sensitive;
+        step(); progress("index", records.size, limits.maxFormulas); yield* checkpoint();
+      }
+      const reverse = sharedRecords ? graph!.reverse : new WorkbookDependencyIndex([...records.values()].flatMap(record => record.dependencies.map(area => ({ area, owner: record.key }))), step);
+      const points = sharedRecords ? graph!.points : new WorkbookDependencyIndex([...records.values()].map(record => ({ owner: record.key, area: { sheetId: record.location.sheetId, from: record.location, to: record.location } })), step);
+      let next: Graph = { model, records, reverse, points, dependencies: dependencyCount, volatile };
       let calculatedValues = new Map<string, ScalarResolved>();
-      const dirty = new Set<string>(), changedContext = JSON.stringify(calculationContext) !== contextKey;
-      if (graph && graph.namespace === namespace && graph.model.snapshot().manifest.documentId === manifest.documentId) {
-        const changes: readonly WorkbookRangeChange[] = graph.model === model ? [] : workbookCalculationChanges(graph.model, model);
-        const queue = [...changes];
-        if (!sameTopology || changedLocale || graph.volatile) for (const record of records.values()) {
-          const old = graph.records.get(record.key);
-          if (!old || old.expression !== record.expression || changedLocale || record.volatile && changedContext || record.subtotal && graph.model !== model) { dirty.add(record.key); queue.push({ sheetId: record.location.sheetId, range: { from: record.location, to: record.location } }); }
+      const dirty = new Set<string>();
+      if (sharedRecords && !changedLocale) {
+        // Only a context change within the exact same immutable capture can
+        // reuse partial results. Propagate clock-dependent values transitively.
+        for (const record of records.values()) if (record.volatile) dirty.add(record.key);
+        for (const id of dirty) {
+          step();
+          const at = records.get(id)!.location;
+          for (const owner of reverse.query({ sheetId: at.sheetId, from: at, to: at }, step)) dirty.add(owner);
         }
-        for (let cursor = 0; cursor < queue.length; cursor++) {
-          step(); const changed = queue[cursor]!;
-          for (const owner of reverse.query({ sheetId: changed.sheetId, ...changed.range }, step)) if (!dirty.has(owner)) { dirty.add(owner); const record = records.get(owner)!; queue.push({ sheetId: record.location.sheetId, range: { from: record.location, to: record.location } }); }
-        }
-        if (sameTopology && !dirty.size) {
-          reused = records.size;
-          return publish(next, values);
-        }
-        if (sameTopology) {
-          // A completed batch contains every record of this identical table.
-          // Let the native Map copy allocate once, then drop only dirty values.
-          calculatedValues = new Map(values); for (const id of dirty) calculatedValues.delete(id);
-          reused = records.size - dirty.size;
-        } else for (const record of records.values()) if (!dirty.has(record.key) && values.has(record.key)) { calculatedValues.set(record.key, values.get(record.key)!); reused++; }
+        calculatedValues = new Map(values);
+        for (const id of dirty) calculatedValues.delete(id);
+        reused = records.size - dirty.size;
       }
       const active = new Set<string>();
       let evaluating: FormulaRecord | undefined, newDependencies = false;
@@ -236,8 +227,7 @@ export function createWorkbookCalculator(source: LegacyWorkbookModel | (() => Le
       function refreshDependencies(): void {
         if (!newDependencies) return;
         const entries = [...records.values()].flatMap(record => record.dependencies.map(area => ({ area, owner: record.key })));
-        next = { ...next, reverse: new WorkbookDependencyIndex(entries, step), dependencies: entries.length,
-          chunks: new Map([...chunks].map(([index, chunk]) => [index, formulaChunk(chunk.records.map(record => records.get(record.key)!))])) };
+        next = { ...next, reverse: new WorkbookDependencyIndex(entries, step), dependencies: entries.length };
         newDependencies = false;
       }
       const evaluator = createWorkbookScalarKernel(model, { maxSteps: limits.maxSteps, maxCells: limits.maxReadCells, maxCodeUnits: limits.maxCodeUnits }, calculationContext, {
@@ -324,6 +314,6 @@ export function createWorkbookCalculator(source: LegacyWorkbookModel | (() => Le
       try { for (let result = iterator.next();; result = iterator.next()) if (result.done) return result.value; }
       finally { const cleanup: Iterator<unknown> = iterator; cleanup.return?.(); }
     },
-    dispose(): void { provider = undefined; graph = undefined; values = new Map(); contextKey = ""; localeKey = ""; batch++; },
+    dispose(): void { provider = undefined; graph = undefined; values = new Map(); clock = undefined; localeKey = ""; batch++; },
   });
 }

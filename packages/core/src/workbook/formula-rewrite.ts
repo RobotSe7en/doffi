@@ -1,6 +1,6 @@
 import { WorkbookSheetSchema } from "../contracts/workbook.js";
 import { checkLimit, invalid } from "../document/validation.js";
-import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./chunk-index.js";
+import { MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from "./limits.js";
 import { parseFormula, type FormulaCell, type FormulaExpression, type FormulaOrigin } from "./formula.js";
 import { checkFormulaOrigin, printFormula } from "./formula-print.js";
 import { bindStructuredReference, type FormulaTableDefinition } from "./formula-table-binding.js";
@@ -71,6 +71,14 @@ export function copyFormula(source: string, from: FormulaOrigin, to: FormulaOrig
 
 /** Rewrite semantic references, never strings that happen to contain addresses. */
 export function rewriteFormula(source: string, from: FormulaLocation, to: FormulaLocation, change: FormulaReferenceChange, bindings: FormulaRewriteBindings = {}): string {
+  return rewriteBoundFormula(source, from, to, change, bindings);
+}
+
+// A table transaction can swap two headings. Resolve every reference against
+// the original column names in one traversal, before installing the new ones.
+export type BoundReferenceChange = FormulaReferenceChange |
+  { readonly kind: "renameColumns"; readonly table: string; readonly names: ReadonlyMap<string, string> };
+export function rewriteBoundFormula(source: string, from: FormulaLocation, to: FormulaLocation, change: BoundReferenceChange, bindings: FormulaRewriteBindings): string {
   const ast = parseFormula(source, from); checkFormulaOrigin(to);
   if (bindings.preserveRelativeAxis !== undefined && (typeof bindings.preserveRelativeAxis !== "boolean" || change.kind !== "axis")) invalid("Relative template preservation requires a typed axis change.");
   if (change.kind === "sort" || change.kind === "move") checkRectangle(change.range);
@@ -247,7 +255,11 @@ export function rewriteFormula(source: string, from: FormulaLocation, to: Formul
         && bindings.tables?.some(table => same(table.name, node.name) && same(table.sheet, change.sheet))) return refError();
       if (node.sheet !== "" && change.kind === "renameTable" && same(node.name, change.from)) {
         if (!bindings.isTableName) invalid("Bare table rename requires resolved name bindings.");
-        if (bindings.isTableName(node.name, node.sheet || from.sheet, node.workbook)) return { ...node, name: change.to };
+        if (bindings.isTableName(node.name, node.sheet || from.sheet, node.workbook)) {
+          if (node.sheet === undefined && node.workbook === undefined && bindings.resolveName?.(change.to, to.sheet, false) !== undefined)
+            return { kind: "name", name: change.to, workbook: 0 };
+          return { ...node, name: change.to };
+        }
       }
       if (node.workbook === 0) return node;
       return { ...node, ...(node.sheet === undefined && same(sheet, to.sheet) ? {} : { sheet: node.sheet === "" && same(sheet, to.sheet) ? "" : sheet }) };
@@ -297,9 +309,10 @@ export function rewriteFormula(source: string, from: FormulaLocation, to: Formul
         }
       }
       if (change.kind === "renameTable" && node.table !== undefined && same(node.table, change.from)) return { ...node, table: change.to };
-      if (change.kind === "renameColumn") {
+      if (change.kind === "renameColumn" || change.kind === "renameColumns") {
         if (table === undefined) invalid("Unqualified table column rename requires a containing table binding.");
-        if (same(table, change.table)) return { ...node, columns: node.columns.map(column => same(column, change.from) ? change.to : column) };
+        if (same(table, change.table)) return { ...node, columns: node.columns.map(column => change.kind === "renameColumns"
+          ? change.names.get(column.toLowerCase()) ?? column : same(column, change.from) ? change.to : column) };
       }
       return node;
     }
