@@ -107,6 +107,7 @@ function* affected(entry: Entry): Generator<string> {
     }
 }
 
+type ProjectionStore = Pick<ColumnarWorkbookStore, "strings" | "sheet" | "shared">;
 type SourceReader = (id: string, before: CatalogVersion) => Promise<ColumnarTile>;
 interface PackedColumn {
     readonly type: number;
@@ -397,7 +398,7 @@ export class WorkbookRangeJournal {
         }
         return axis;
     }
-    private async rows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number): Promise<RowBlock> {
+    private async rows(store: ProjectionStore, op: CatalogVersion, id: string, columns: number): Promise<RowBlock> {
         const cacheKey = key(op.opId.actor, op.opId.seq) + (op.ordinal === undefined ? "" : "." + op.ordinal) + "/" + id, cached = this.cache.get(cacheKey);
         if (cached) { this.cache.delete(cacheKey); this.cache.set(cacheKey, cached); return cached; }
         const pending = this.loading.get(cacheKey);
@@ -407,7 +408,7 @@ export class WorkbookRangeJournal {
         try { return await work; }
         finally { this.loading.delete(cacheKey); }
     }
-    private async loadRows(store: ColumnarWorkbookStore, op: CatalogVersion, id: string, columns: number, cacheKey: string): Promise<RowBlock> {
+    private async loadRows(store: ProjectionStore, op: CatalogVersion, id: string, columns: number, cacheKey: string): Promise<RowBlock> {
         const version = this.version, source = await this.source(id, op);
         await this.project(store, id, source, op);
         let block = packRows(source, columns);
@@ -433,7 +434,7 @@ export class WorkbookRangeJournal {
         }
         return block;
     }
-    private async projectAxis(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, all: AxisStep[], before?: CatalogVersion) {
+    private async projectAxis(store: ProjectionStore, id: string, tile: ColumnarTile, all: AxisStep[], before?: CatalogVersion) {
         let end = all.length;
         while (end && before && compare(all[end - 1]!.shift, before) >= 0) end--;
         if (!end) return;
@@ -502,7 +503,7 @@ export class WorkbookRangeJournal {
     }
     /** Project into an unpublished snapshot. No mutation of the source log,
      * per-cell clocks, or expansion of a whole-sheet edit into objects. */
-    async project(store: ColumnarWorkbookStore, id: string, tile: ColumnarTile, before?: CatalogVersion,
+    async project(store: ProjectionStore, id: string, tile: ColumnarTile, before?: CatalogVersion,
         visible?: { readonly row: number; readonly rows: number }): Promise<void> {
         const steps = this.axes.get(id);
         const axis = steps && await this.projectAxis(store, id, tile, steps, before);

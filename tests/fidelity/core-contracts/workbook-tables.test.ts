@@ -316,24 +316,31 @@ it("keeps cold calculated rows bound across a rename, history and reopen without
 });
 
 it("restores a reclaimed header on undo and returns the peer text on redo", async () => {
-    const { s, open, operations, value, table } = await fixture();
-    const tableId = (await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] }))!;
-    await s.editTable("s", { kind: "convert", tableId });
-    await s.flush();
-    const peer = await open("peer");
-    try {
-        await peer.setCell("s", 0, 0, { value: "Other" });
-        await s.applyRemoteOps(operations.at(-1)!);
-        await s.undo();
-        expect(table()?.columns[0]?.name).toBe("Units");
-        expect(await value(0, 0)).toBe("Units");
-        await s.redo();
-        expect(await value(0, 0)).toBe("Other");
-        await s.undo();
+    for (const release of ["convert", "insert"]) {
+        const { s, open, operations, value, table } = await fixture();
+        const tableId = (await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] }))!;
+        if (release === "convert") await s.editTable("s", { kind: "convert", tableId });
+        else await s.insertRows("s", 0);
         await s.flush();
-    } finally { await peer.dispose(); await s.dispose(); }
-    const reader = await open();
-    try { expect(await reader.getCell("s", 0, 0)).toEqual({ value: "Units" }); } finally { await reader.dispose(); }
+        const peer = await open("peer");
+        try {
+            for (const text of ["Other", "Latest"]) {
+                await peer.setCell("s", 0, 0, { value: text });
+                await s.applyRemoteOps(operations.at(-1)!);
+                await s.undo();
+                expect(table()?.columns[0]?.name).toBe("Units");
+                expect.soft(await value(0, 0), release).toBe("Units");
+                await peer.applyRemoteOps(operations.at(-1)!);
+                await s.redo();
+                expect.soft(await value(0, 0), release).toBe(text);
+                await peer.applyRemoteOps(operations.at(-1)!);
+            }
+            await s.undo();
+            await s.flush();
+        } finally { await peer.dispose(); await s.dispose(); }
+        const reader = await open();
+        try { expect(await reader.getCell("s", 0, 0)).toEqual({ value: "Units" }); } finally { await reader.dispose(); }
+    }
 });
 
 it("keeps the last compact formula on released rows across resize, replacement, undo and reopen", async () => {
@@ -350,6 +357,7 @@ it("keeps the last compact formula on released rows across resize, replacement, 
         await s.undo();
         expect((await s.getCell("s", 9, 1)).formula).toBe("=(A10*2)");
         await s.redo();
+        await s.editTable("s", { kind: "update", tableId, range: area(0, 0, 4, 1) });
         await s.flush();
     } finally { await s.dispose(); }
     const reader = await open();
@@ -362,17 +370,25 @@ it("keeps the last compact formula on released rows across resize, replacement, 
 it("accepts a header rename followed by an axis shift in one catch-up frame", async () => {
     const { s, open, operations } = await fixture();
     await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0), columns: [edits[0]!] });
+    await s.setCell("s", 0, 2, { value: "Price" });
     await s.flush();
-    const peer = await open("peer");
+    const peer = await open("peer"), conflict = await open("z-peer");
     try {
+        await conflict.setCell("s", 0, 2, { value: "Tax" });
+        await conflict.setCell("s", 0, 2, { value: "Other" });
+        await s.formatRanges([{ sheetId: "s", ...area(0, 2, 0, 2) }], { color: "#123456" });
         await s.setCells([{ sheetId: "s", ...at(0, 0), cell: { value: "Count" } },
-            { sheetId: "s", ...at(0, 2), cell: { value: "Price" } }]);
+            { sheetId: "s", ...at(0, 3), cell: { value: "Frame only" } }]);
         await s.insertRows("s", 0);
         await s.editTable("s", { kind: "create", range: area(1, 2, 4, 2) });
-        await peer.applyRemoteOps(operations.slice(-3).flat());
+        const frame = operations.slice(-4).flat();
+        await peer.applyRemoteOps(frame);
         expect((await peer.getCell("s", 1, 0)).value).toBe("Count");
+        expect(await peer.getCell("s", 1, 2)).toMatchObject({ value: "Price", styleId: 1 });
+        await expect(conflict.applyRemoteOps(frame)).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(conflict.store.strings.snapshot()).not.toContain("Frame only");
         await peer.flush();
-    } finally { await s.dispose(); await peer.dispose(); }
+    } finally { await s.dispose(); await peer.dispose(); await conflict.dispose(); }
     const reader = await open();
     try { expect((await reader.getCell("s", 1, 0)).value).toBe("Count"); } finally { await reader.dispose(); }
 });

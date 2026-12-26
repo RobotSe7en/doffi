@@ -547,7 +547,7 @@ it("keeps staged dependencies through unrelated viewport eviction without restag
 it("skips calculation when a filter slice contains no formulas in a mixed tile", async () => {
   const { session } = await fixture([[0, 0, { value: "Key" }], [1, 0, { value: "keep" }], [2, 0, { value: "omit" }],
     [1, 2, formula("=42")]]);
-  const values = vi.spyOn(WorkbookFormulaEngine.prototype, "currentValues");
+  const values = vi.spyOn(scalar, "createWorkbookScalarKernel");
   try {
     await session.applyFilter("s", filter);
     expect(session.store.filteredRows.get("s")!.get(2)).toBe(true);
