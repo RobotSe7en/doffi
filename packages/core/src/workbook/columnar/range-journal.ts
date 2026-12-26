@@ -1,9 +1,9 @@
 import { containsPoint } from "./range-content.js";
 import { sourceAxis, type AxisStep } from "./axis-shift.js";
 import { workbookShiftIndex, type CatalogChange, type CatalogVersion } from "./structure.js";
-import type { WorkbookSheet } from "../../contracts/workbook.js";
+import type { WorkbookSheet, WorkbookTable } from "../../contracts/workbook.js";
 import type { OpEnvelope } from "../../kernel/types.js";
-import { copyFormula, rewriteFormula } from "../formula-rewrite.js";
+import { copyFormula, rewriteBoundFormula, rewriteFormula } from "../formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
 import { covers, decodePlan, indexOf, matcher, widthOf } from "./range-plan.js";
 import type { DecodedPlan } from "./range-plan.js";
@@ -14,7 +14,7 @@ import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
     op: OpEnvelope;
-    calculated?: { chunkId: string; tableId: string; columnId: string; seed?: ReturnType<typeof columnTemplate> };
+    calculated?: { chunkId: string; table: WorkbookTable; columnId: string };
     readonly replace?: ReturnType<typeof matcher>["replace"];
 }
 // Table fills travel in the catalog's operation group. Recover their
@@ -26,44 +26,49 @@ export function bindTableFills(entries: readonly Entry[], ops: readonly OpEnvelo
     for (const { payload, opId, chunkId } of ops) {
         if (payload.kind !== "map-set" || payload.key !== "catalog") continue;
         const catalog = payload.value as unknown as CatalogChange;
-        if (catalog.part === "appearance") continue;
+        if (!catalog.writeCount) continue;
         for (const entry of fills) {
-            if (entry.calculated) {
-                rememberColumnSeed(entry, catalog.sheets);
-                continue;
-            }
             const { actor, seq } = entry.op.opId;
-            if (!catalog.writeCount || actor !== opId.actor || seq <= opId.seq || seq > opId.seq + catalog.writeCount) continue;
+            if (actor !== opId.actor || seq <= opId.seq || seq > opId.seq + catalog.writeCount) continue;
             const { sheetId, from } = entry.data.range;
             const sheet = catalog.sheets.find(s => s.sheetId === sheetId);
             const tables = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables;
             const table = tables?.find(t => containsPoint(t.range, from));
             const column = table?.columns[from.column - table.range.from.column];
             if (table && column?.calculatedFormula)
-                entry.calculated = { chunkId, tableId: table.tableId, columnId: column.columnId };
+                entry.calculated = { chunkId, table, columnId: column.columnId };
         }
     }
 }
 
 function columnTemplate(item: Entry, sheets: WorkbookSharedData["sheets"]) {
     if (!item.calculated) return;
-    const { tableId, columnId } = item.calculated, { sheetId, from } = item.data.range;
+    const { table: { tableId }, columnId } = item.calculated, { sheetId, from } = item.data.range;
     const sheet = sheets.find(s => s.sheetId === sheetId);
     const table = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables?.find(t => t.tableId === tableId);
     const column = table?.columns[from.column - table.range.from.column];
     if (!table || column?.columnId !== columnId || !column.calculatedFormula) return;
-    return { formula: column.calculatedFormula, last: table.range.to.row - Number(table.totals),
+    return { table, formula: column.calculatedFormula, last: table.range.to.row - Number(table.totals),
         origin: { row: table.range.from.row + Number(table.header), column: from.column } };
 }
 function retainedTemplate(template: ReturnType<typeof columnTemplate>, row: number) {
     return template && row >= template.origin.row && row <= template.last ? template : undefined;
 }
-// Keep the last template covering the whole fill. A rename rewrites that
-// template, but a later replacement on a smaller table owns only its rows.
-function rememberColumnSeed(item: Entry, sheets: WorkbookSharedData["sheets"]) {
-    const template = columnTemplate(item, sheets);
-    if (template && template.origin.row <= item.data.range.from.row && template.last >= item.data.range.to.row)
-        item.calculated!.seed = template;
+// Released rows belong to the original fill, even after a smaller replacement.
+// Rebind its structured references by column identity against the winning table.
+function releasedSeed(item: Entry, table: WorkbookTable, sheet: string) {
+    const { calculated, data } = item;
+    if (!calculated || data.kind !== "fill") return;
+    const original = calculated.table, names = new Map<string, string>();
+    const current = new Map(table.columns.map(column => [column.columnId, column.name]));
+    for (const column of original.columns) {
+        const name = current.get(column.columnId);
+        if (name && name !== column.name) names.set(column.name.toLowerCase(), name);
+    }
+    if (!names.size) return;
+    const at = { sheet, ...data.source.from };
+    return rewriteBoundFormula(data.seeds[0]!.formula!, at, at,
+        { kind: "renameColumns", table: original.name, names }, { table: original.name });
 }
 const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
@@ -230,7 +235,6 @@ export class WorkbookRangeJournal {
     }
     rebindColumns(store: ColumnarWorkbookStore, previous: WorkbookSharedData): void {
         if (!this.index.size) return;
-        for (const item of this.entries.values()) if (item.calculated) rememberColumnSeed(item, store.shared.sheets);
         for (const [id, tile] of store.tiles) {
             if (!tile.formulaAstIds || !this.index.get(id)?.some(item => item.calculated &&
                 columnTemplate(item, previous.sheets)?.formula !== columnTemplate(item, store.shared.sheets)?.formula)) continue;
@@ -529,6 +533,7 @@ export class WorkbookRangeJournal {
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
             const blocks = new Map<number, RowBlock>();
             const template = columnTemplate(item, store.shared.sheets);
+            const released = template && row1 > template.last ? releasedSeed(item, template.table, sheet.name) : undefined;
             if (order) {
                 const sources = new Set<number>();
                 for (let row = row0; row <= row1; row++) {
@@ -574,8 +579,8 @@ export class WorkbookRangeJournal {
                         const base = seeds[0]!.value as number, step = seeds.length > 1 ? (seeds[1]!.value as number) - base : 1;
                         writeTileCell(tile, at, { value: base + ((options.axis === "row" ? row : column) - source.from[options.axis]) * step, styleId: style }, store.strings);
                     } else if (original.formula) {
-                        const retained = retainedTemplate(template, row) ?? item.calculated?.seed;
-                        const formula = copyFormula(retained?.formula ?? original.formula,
+                        const retained = retainedTemplate(template, row);
+                        const formula = copyFormula(retained?.formula ?? released ?? original.formula,
                             retained?.origin ?? { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
                         writeTileCell(tile, at, { formula, value: null, styleId: style }, store.strings);
                     } else {
