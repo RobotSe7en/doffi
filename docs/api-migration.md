@@ -1,6 +1,6 @@
-# 发包前 API 迁移对照
+# API 迁移对照
 
-适用于从 `2e188f89` 更新的工作区消费者。当前工作区版本为 `0.1.0`（各包仍保持 `private: true`），没有旧名兼容层。先替换导入，再核对同名类型与生命周期，最后重新构建 Worker 和宿主。
+适用于从 `2e188f89` 更新的工作区消费者。从 `0.1.0` 的 `b8e6eea5` 升级时，重点核对工作簿的 ZIP 选项和托管打印桥接。当前工作区版本为 `0.1.0`（各包仍保持 `private: true`），没有旧名兼容层。先替换导入，再核对同名类型与生命周期，最后重新构建 Worker 和宿主。
 
 ## 需要改调用的地方
 
@@ -16,7 +16,9 @@
 
 `@doffi/core/workbook-worker` 子路径不变。存量显式清单的文档 ID、快照、剪贴板、模板和样式键均无需迁移；仅 `InMemoryWorkbookChunkStore()` 无参构造的默认内存测试 ID 由 `"workbook-v3"` 改为 `"workbook"`，实际宿主应始终显式传入自己的 `documentId`。`@doffi/render/internal` 已删除，`@doffi/core/internal` 仅供[包依赖白名单](architecture.md)使用。下表中“内部”表示取消外部导入，名称只供仓库维护者追踪。
 
-内部 `openDocument` 仅支持 Word 和 PPT。旧版 v1 工作簿清单通过结构校验后返回 `UnsupportedFormat`，清单损坏仍返回 `InvalidDocument`。工作簿请通过 XLSX 导入或列式会话打开。
+内部 `openDocument` 仅支持 Word 和 PPT。旧版 v1 工作簿清单通过结构校验后返回 `UnsupportedFormat`，清单损坏仍返回 `InvalidDocument`。工作簿请通过 XLSX 导入或列式会话打开。同步和异步的 `writeDocumentZip`、`writeDocumentZipAsync` 默认执行相同的文档校验。读取 ZIP 仅负责解包和检查容器限制。
+
+`OpenDocumentOptions.kind` 和继承该字段的 `DocumentZipOptions.kind` 仅接受 `"document"` 或 `"presentation"`。删除这些选项中的 `workbookLimits`。原生 XLSX 导入仍支持 `workbookLimits`，原生 ZIP 写入仍可指定 `container: "opc"`。DWT2、DWV2 和协作日志格式保持不变。
 
 ## 逐项变更
 
@@ -125,7 +127,7 @@
 
 ### @doffi/render 与 @doffi/render/contracts
 
-托管 Chromium 工作簿打印改用 `BrowserRenderBridge.mountWorkbook(input, options)`。两个入口都导出 `BrowserWorkbookPackage`，结构与 `BrowserWordPackage` 相同。仅传输工作簿显示资源，打印设置和 `format`、`pageIndex`、`scale`、`maxPixels` 一次传入。桥接实现必须提供 `mountWorkbook`。旧 `mount`、`paintWorkbookVisuals` 和 `BrowserWorkbookVisualPayload` 已删除。应用仍调用 Node 的 `renderToPdfPng`。
+托管 Chromium 工作簿打印改用 `BrowserRenderBridge.mountWorkbook(input, options)`。两个入口都导出 `BrowserWorkbookPackage`，结构与 `BrowserWordPackage` 相同。仅传输工作簿显示资源，打印设置和 `format`、`pageIndex`、`scale`、`maxPixels` 一次传入。桥接实现必须提供 `mountWorkbook`。旧 `mount`、`paintWorkbookVisuals` 和 `BrowserWorkbookVisualPayload` 已删除。应用仍调用 Node 的 `renderToPdfPng`。默认按当前值打印。传入 `{ workbook: { formulaValues: "cached" } }` 时，加载分块不会触发隐式重算。检查报告的 `formulaCells` 区分有效、导入、过期和缺失的缓存。
 
 以下前三个 `Browser*` 类型同时在 `@doffi/render` 和 `@doffi/render/contracts` 导出；此外 `WordRenderReport`、`BrowserRenderBridge` 与输出报告页 ID 也有如下成员改名：
 

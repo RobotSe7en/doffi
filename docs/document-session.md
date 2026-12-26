@@ -48,6 +48,14 @@ export async function openXlsx(bytes: Uint8Array, documentId: string) {
 
 对应会话工厂为 `createPresentationKernelSession` 和 `createWorkbookKernelSession`。不要复用其他文档的会话、视口缓存或未提交编辑。
 
+### 工作簿表头与协作
+
+`openXlsx` 返回已导入的存储。将它传给 `createWorkbookKernelSession`，等待 `session.open()` 完成。打开时会话先绑定范围日志，再按瓦片检查智能表标题行。每个标题都必须是与列名一致的常量文本。旧版 HTML 工作簿的迁移见[迁移表](api-migration.md)。
+
+在同一智能表中，可用一次 `setCells` 交换或修改多个标题。事务同步改写结构化引用，保留计算列中手动填入的值和清空的单元格。需要整列替换公式时，通过 `editTable` 修改 `calculatedFormula`。
+
+接受建议时，会话按当前坐标复核表头归属。若建议会让标题与列名不一致，整批建议保持待审。同步时应完整传递结构变更和配套单元格操作。收到 `RevisionConflict` 后重新读取当前状态，再决定如何处理冲突。
+
 ## 保存与释放
 
 1. 使用[工作台](workbench.md)或会话命令完成编辑。先确认输入法组合和浮动单元格编辑已经提交。

@@ -20,6 +20,22 @@
 
 520 行 Word 表格拆分后首次在独立 Chromium 页面测得 [582.3 ms，超过 400 ms](https://github.com/RobotSe7en/doffi/actions/runs/50261317847/job/155020406153)。为恢复拆分前的页面预热条件，现固定记录一次冷启动和一次同页预热后的测量。两次分别新建存储、会话和画布，并验证末行可见。仅第二次对照 400 ms，两次结果均保留。
 
+## 工作簿集成检查
+
+验证文件退场时，先清除本工作树的构建产物，再构建并检查独立消费。旧的增量输出可能混入打包文件。
+
+```sh
+rm -rf packages/*/dist .cache/tsbuild
+pnpm build
+pnpm check
+pnpm perf:kernel
+pnpm test:fidelity:smoke
+pnpm pack:packages
+pnpm test:fidelity boundaries package-consumption document-zip macos-1to1 --maxWorkers=1
+```
+
+边界与消费测试检查内部声明泄漏、已删除的 Render 内部子路径、`mountWorkbook` 类型、旧版 HTML 工作簿拒绝行为和打包内容。比较产物大小时同时记录 `packages/render/dist/browser-script.js` 与 `packages/core/dist/workbook/columnar/workbook-worker.js` 的原始和 gzip 字节数。
+
 ## 日常场景
 
 ```sh
@@ -64,6 +80,7 @@ pnpm perf:kernel
 pnpm perf:daily --compare auto
 pnpm perf:daily --tier heavy --compare auto
 pnpm perf:daily --tier ultra --only word --compare auto
+pnpm perf:daily --tier ultra --scenario X-01,X-02
 pnpm perf:stress --only official
 ```
 
@@ -75,7 +92,20 @@ pnpm perf:stress --only official
 
 `pnpm perf:stress` 串行调度原 phase2-4、phase3-2、phase4-2、phase5-1。可用 `--only phase4-2` 抽样，或用 `--only long-session` 和 `--only capacity` 分组执行。容量组会生成大文件并需要通过 `DOFFI_STRESS_DOCX` 指向本机原件。单独执行依赖生成文件的子项前，先运行相应样本生成项。长会话入口支持 `--only word-long --smoke`，该选项只验证 90 页探针。
 
-若未提供外部原件，核对 Word 报告的 `realOriginalMeasured`。合成输入不能证明测过外部文件。同机对照需分别报告场景执行失败和比较器标记的回退，即使进程正常退出也要检查两者。
+工作簿容量检查按以下顺序独立执行。浏览器脚本需要当前 Playwright 对应的 Chromium。使用非默认安装目录时，设置 `PLAYWRIGHT_BROWSERS_PATH`。
+
+```sh
+pnpm perf:stress --only native-xlsx
+pnpm perf:stress --only complex-xlsx
+pnpm perf:stress --only native-browser
+pnpm perf:stress --only complex-browser
+pnpm perf:stress --only node-excel
+pnpm perf:stress --only excel-long
+```
+
+分别记录 50 万行 × 20 列的官方滚动掉帧、日常冷开与滚动、热路径 `assetDigest` 次数和长会话结果。千万格 Worker 的峰值按各自 `heapUsed + external` 计算，须低于 350,000,000 字节。局部导出要求读取少于 10 次。复杂排序后的全表导出另按源瓦片和目标瓦片检查。单独报告进程 RSS。
+
+`official` 遇到非零退出会停止。按日志中的 `Running` 行确认已执行的阶段，仅补跑尚未执行的项目，保留首次结果。若未提供外部原件，核对 Word 报告的 `realOriginalMeasured`。合成输入不能证明测过外部文件。同机对照需分别报告场景执行失败和比较器标记的回退，即使进程正常退出也要检查两者。
 
 ## 历史证据
 

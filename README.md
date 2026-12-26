@@ -52,7 +52,9 @@ export async function reopenDocx(bytes: Uint8Array, documentId: string) {
 }
 ```
 
-浏览器接入从[新建和打开会话](docs/document-session.md)开始，随后[挂载编辑器或 React 工作台](docs/workbench.md)。已有调用方先看[发包前 API 迁移表](docs/api-migration.md)。
+工作簿通过 XLSX 导入或已有的列式分块包打开。计算、筛选、图表和[打印](docs/rendering.md)直接读取列式数据。旧版 v1 HTML 工作簿已停止支持，迁移时请使用原始 XLSX。
+
+浏览器接入从[新建和打开会话](docs/document-session.md)开始，随后[挂载编辑器或 React 工作台](docs/workbench.md)。已有调用方先看[API 迁移表](docs/api-migration.md)。
 
 ## 文档
 
