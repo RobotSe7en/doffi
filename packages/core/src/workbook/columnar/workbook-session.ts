@@ -22,13 +22,12 @@ import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./
 import type { SortColumn, TileScanner, TileSlice } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
 import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuery } from "./range-plan.js";
-import { WorkbookRangeJournal, SortSources, isRange } from "./range-journal.js";
+import { WorkbookRangeJournal, SortSources, isRange, rangeWritesCell } from "./range-journal.js";
 import type { Entry as RangeEntry } from "./range-journal.js";
 import type { ColumnarTile } from "./types.js";
 import { readTileCell, writeTileCell } from "./tile.js";
 import { semanticSelection } from "../../kernel/semantic-slice.js";
 import type { SemanticDefinitionKind, SemanticSliceQuery, SemanticSliceResult } from "../../kernel/types.js";
-import { WorkbookAutoFilterSchema } from "../../contracts/workbook-tables.js";
 import type { WorkbookAutoFilter, WorkbookTable, WorkbookDefinedName, WorkbookSheet } from "../../contracts/workbook.js";
 import { SourceStyleResolver } from "../../document/source-css.js";
 import { DEFAULT_DOCUMENT_READ_LIMITS } from "../../document/validation.js";
@@ -56,7 +55,7 @@ import { createRuleBudget, DEFAULT_WORKBOOK_RULE_LIMITS, readWorkbookRules, type
 import type { WorkbookRuleReadResponse } from "../rule-reader.js";
 import { filterInputs, workbookExpressionDependencies } from "../expression-dependencies.js";
 import { copyFormula } from "../formula-rewrite.js";
-import { encodeFilterRows, WorkbookFilterEngine, createWorkbookFilterState, validateWorkbookFilterState } from "./filter-state.js";
+import { admitAutoFilter, encodeFilterRows, WorkbookFilterEngine, createWorkbookFilterState, validateWorkbookFilterState } from "./filter-state.js";
 import type { WorkbookFilterState, WorkbookFilterRecord } from "./filter-state.js";
 import { parseFormula } from "../formula.js";
 import { rewriteFormula } from "../formula-rewrite.js";
@@ -87,6 +86,17 @@ import type { WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
 import { WorkbookDependencyIndex } from "../dependency-index.js";
+function changedHeader(sheet: WorkbookSharedData["sheets"][number], edit: WorkbookCellOperationValue): WorkbookTable | undefined {
+    const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+    if (!tables) return;
+    const { row, column, cell } = edit;
+    for (const table of tables) {
+        const { from, to } = table.range;
+        if (table.header && row === from.row && column >= from.column && column <= to.column &&
+            (cell.formula || cell.error || cell.value !== table.columns[column - from.column]!.name)) return table;
+    }
+    return undefined;
+}
 function waitForPreviewRead<T>(work: Promise<T>, signal?: KernelAbortSignal): Promise<T> {
     if (!signal) return work;
     return new Promise((resolve, reject) => {
@@ -326,15 +336,31 @@ export class WorkbookKernelSession {
                 }
             }
         }
-        // A header may live on a cold tile or be replaced by a journal write.
-        // Read just its row after replay, before exposing the stored catalog.
+        // Admit only the header tiles, after journal replay. Group shared
+        // tiles and bound both concurrent host reads and transient residency.
+        const headers = new Map<string, { sheetId: string; table: WorkbookTable; start: number; end: number }[]>();
         for (const { sheetId, tables } of admittedSheets) for (const table of tables ?? []) if (table.header) {
-            const { row, column } = table.range.from;
-            await this.ensureViewport({ sheetId, row, column, rows: 1, columns: table.columns.length });
-            for (const [index, field] of table.columns.entries()) {
-                const cell = this.engine.getCell(sheetId, row, column + index);
-                if (cell.formula || cell.value !== field.name)
-                    throw new DocumentError("InvalidDocument", "A table column name must match its constant text header cell.");
+            const { from, to } = table.range;
+            for (let start = from.column; start <= to.column;) {
+                const id = workbookTileId(sheetId, from.row >>> 8, start >>> 5);
+                if (!this.hasTileSource(id)) throw new DocumentError("InvalidDocument", "Missing table header tile.");
+                const spans = headers.get(id) ?? [], end = Math.min(to.column + 1, (start >>> 5) * 32 + 32);
+                spans.push({ sheetId, table, start, end });
+                headers.set(id, spans);
+                start = end;
+            }
+        }
+        const ids = [...headers.keys()];
+        for (let i = 0; i < ids.length; i += 16) {
+            const batch = ids.slice(i, i + 16);
+            await this.ensureChunksLoaded(batch);
+            for (const id of batch) for (const { sheetId, table, start, end } of headers.get(id)!) {
+                const { row, column } = table.range.from;
+                for (let c = start; c < end; c++) {
+                    const cell = this.engine.getCell(sheetId, row, c);
+                    if (cell.formula || cell.error || cell.value !== table.columns[c - column]!.name)
+                        throw new DocumentError("InvalidDocument", "A table column name must match its constant text header cell.");
+                }
             }
         }
         const first = shared.sheets[0];
@@ -795,7 +821,31 @@ export class WorkbookKernelSession {
             unique.set(cellKey(edit.sheetId, edit.row, edit.column), edit);
         }
         const prepared = [];
-        for (const edit of unique.values()) prepared.push({ ...edit, before: await this.getCell(edit.sheetId, edit.row, edit.column) });
+        let rename: { sheetId: string; table: WorkbookTable; columns: { index: number; name: string }[] } | undefined;
+        let owner: WorkbookSharedData["sheets"][number] | undefined;
+        for (const edit of unique.values()) {
+            if (!owner || owner.sheetId !== edit.sheetId) owner = this.engine.sheet(edit.sheetId);
+            const table = changedHeader(owner, edit);
+            if (table) {
+                const { value, formula, error } = edit.cell;
+                if (branchId !== "main" || this.options.actorKind === "agent" || formula || error ||
+                    typeof value !== "string" || !value.trim() || rename && rename.table !== table)
+                    throw new DocumentError("InvalidOperation", "Table headers require constant text and a single table edit.");
+                rename ??= { sheetId: edit.sheetId, table, columns: [] };
+                rename.columns.push({ index: edit.column - table.range.from.column, name: value });
+            }
+            prepared.push({ ...edit, before: await this.getCell(edit.sheetId, edit.row, edit.column) });
+        }
+        if (rename) {
+            const { sheetId, table, columns } = rename;
+            // A table plan keys supplied writes within a sheet and generates
+            // its own totals. Reject competing writes before creating any ops.
+            for (const edit of prepared) if (edit.sheetId !== sheetId || table.totals && edit.row === table.range.to.row &&
+                edit.column >= table.range.from.column && edit.column <= table.range.to.column)
+                throw new DocumentError("InvalidOperation", "Edit table headers separately from other sheets or totals.");
+            await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, columns }, [...unique.values()]);
+            return [...new Set(prepared.map(edit => this.engine.tileId(sheetId, edit.row, edit.column)))];
+        }
         if (branchId === "main" && this.options.actorKind !== "agent" && prepared.length === 1) {
             const { before, ...entry } = prepared[0]!;
             const { sheetId, row, column, cell } = entry;
@@ -803,13 +853,11 @@ export class WorkbookKernelSession {
             if (cell.value !== null || cell.formula) for (const table of source?.tables ?? []) {
                 const { from, to } = table.range;
                 const extendRows = !table.totals && row === to.row + 1 && column >= from.column && column <= to.column;
-                const extendColumns = table.header && row === from.row && column === to.column + 1 && typeof cell.value === "string";
-                const rename = table.header && row === from.row && column >= from.column && column <= to.column && typeof cell.value === "string";
-                if (!extendRows && !extendColumns && !rename) continue;
+                const extendColumns = table.header && row === from.row && column === to.column + 1 && typeof cell.value === "string" && !cell.formula && !cell.error;
+                if (!extendRows && !extendColumns) continue;
                 const range = { from, to: { row: Math.max(to.row, row), column: Math.max(to.column, column) } };
                 if (source?.tables?.some(other => other !== table && overlap(range, other.range)) || source?.merges.some(merge => overlap(range, merge))) continue;
-                await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, range,
-                    ...(rename ? { columns: [{ index: column - from.column, name: String(cell.value) }] } : {}) }, [entry]);
+                await this.editTableNow(sheetId, { kind: "update", tableId: table.tableId, range }, [entry]);
                 return [this.engine.tileId(sheetId, row, column)];
             }
         }
@@ -1745,8 +1793,17 @@ export class WorkbookKernelSession {
             }
             if (isRange(op)) {
                 const entry = prepared?.entries[index] ?? this.journal.prepare(this.engine, op);
+                const { range } = entry.data;
+                const sheet = (catalog?.sheets ?? this.engine.shared.sheets).find(s => s.sheetId === range.sheetId);
+                const metadata = sheet?.metadata as unknown as WorkbookSheet | undefined;
+                for (const table of metadata?.tables ?? []) {
+                    const { row, column } = table.range.from;
+                    if (!table.header || row < range.from.row || row > range.to.row) continue;
+                    for (let c = Math.max(column, range.from.column); c <= Math.min(table.range.to.column, range.to.column); c++)
+                        if (rangeWritesCell(entry, row, c))
+                            throw new DocumentError("InvalidOperation", "A range operation cannot replace a table header.");
+                }
                 if (!send && (!stamp || op.clock > stamp.clock)) {
-                    const sheet = (catalog?.sheets ?? this.engine.shared.sheets).find(s => s.sheetId === entry.data.range.sheetId);
                     if (!sheet) throw new Error("Unknown range owner.");
                     if (entry.data.kind === "fill" && entry.data.seeds.some(cell => (cell.styleId ?? 0) >= styleCount))
                         throw new Error("Unknown style ID.");
@@ -1762,7 +1819,7 @@ export class WorkbookKernelSession {
                 continue;
             }
             if (op.payload.key === "filter") {
-                const { sheetId, state } = this.validateFilterOperation(op);
+                const { sheetId, state } = this.validateFilterOperation(op, !!filterBitmap);
                 if (op.branchId === "main" && this.filterState.wins(sheetId, op, filters.get(sheetId)))
                     filters.set(sheetId, { state, clock: op.clock, opId: op.opId });
                 continue;
@@ -1784,8 +1841,11 @@ export class WorkbookKernelSession {
                 }
                 if (value.cell.formula) parseFormula(value.cell.formula, value);
                 checkWorkbookCoordinate(value.row, value.column);
-                if (!(catalog?.sheets ?? this.engine.shared.sheets).some(sheet => sheet.sheetId === value.sheetId) ||
-                    workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId) throw new Error("Cell operation chunk mismatch.");
+                const owner = (catalog?.sheets ?? this.engine.shared.sheets).find(sheet => sheet.sheetId === value.sheetId);
+                if (!owner || workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId)
+                    throw new Error("Cell operation chunk mismatch.");
+                if ((!send || hasCatalog) && changedHeader(owner, value))
+                    throw new DocumentError("InvalidOperation", "A table header change requires matching column metadata.");
                 if (op.branchId === "main") candidateCells.push(value);
             }
         }
@@ -2246,8 +2306,7 @@ export class WorkbookKernelSession {
         return this.runFilter(sheetId, createWorkbookFilterState(this.engine, sheetId, column, { ...filter }, before.autoFilter), signal);
     }
     async applyFilter(sheetId: string, filter: WorkbookAutoFilter | null, tableId?: string, signal?: KernelAbortSignal): Promise<Uint32Array> {
-        const autoFilter = filter === null ? null : WorkbookAutoFilterSchema.parse(filter);
-        validateWorkbookFilterState({ autoFilter });
+        const autoFilter = filter === null ? null : admitAutoFilter(filter);
         await this.writeQueue;
         const sheet = this.engine.sheet(sheetId);
         if (autoFilter) checkRange(this.engine, { sheetId, ...autoFilter.range });
@@ -2472,8 +2531,8 @@ export class WorkbookKernelSession {
         const sheet = this.engine.sheet(sheetId), chunkId = sheet.tileIds[0] ?? workbookTileId(sheetId, 0, 0);
         return { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId, branchId: "main", actorKind: this.options.actorKind ?? "human", payload: { kind: "map-set", nodeId: sheetId, key: "filter", value: { sheetId, state: state as unknown as KernelValue } } };
     }
-    private async setFilterState(sheetId: string, state: WorkbookFilterState, bitmap?: BitSet, task?: RangeTask): Promise<void> { validateWorkbookFilterState(state); const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op], true, undefined, task, bitmap); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
-    private validateFilterOperation(op: OpEnvelope) {
+    private async setFilterState(sheetId: string, state: WorkbookFilterState, bitmap?: BitSet, task?: RangeTask): Promise<void> { const previous = this.filterState.record(sheetId)?.opId, before = this.filterState.effective(sheetId), op = this.filterOperation(sheetId, state); await this.acceptOperations([op], true, undefined, task, bitmap); this.undoSteps.push([{ sheetId, row: 0, column: 0, before: { value: null }, after: { value: null }, filterChange: { before, after: state }, stamp: op, ...(previous ? { beforeStamp: previous } : {}) }]); this.redoSteps.length = 0; }
+    private validateFilterOperation(op: OpEnvelope, prepared = false) {
         if (op.payload.kind !== "map-set")
             throw new Error("Invalid filter operation.");
         const value = op.payload.value as unknown as {
@@ -2482,7 +2541,7 @@ export class WorkbookKernelSession {
         };
         if (!value || Object.keys(value).sort().join() !== "sheetId,state" || typeof value.sheetId !== "string" || op.chunkId !== (this.engine.sheet(value.sheetId).tileIds[0] ?? workbookTileId(value.sheetId, 0, 0)))
             throw new Error("Invalid filter scope.");
-        validateWorkbookFilterState(value.state);
+        if (!prepared) validateWorkbookFilterState(value.state);
         return value;
     }
     async sortRange(range: WorkbookSheetRange, column: number | readonly SortColumn[], descending = false, signal?: KernelAbortSignal): Promise<void> {

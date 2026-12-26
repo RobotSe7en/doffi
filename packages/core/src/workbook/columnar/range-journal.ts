@@ -20,7 +20,7 @@ export const isRange = (op: OpEnvelope): boolean => op.payload.kind === "map-set
 const key = (actor: string, seq: number) => actor + ":" + seq;
 const sameRange = (a: WorkbookSheetRange, b: WorkbookSheetRange) => a.sheetId === b.sheetId && a.from.column === b.from.column &&
     a.to.column === b.to.column && a.from.row === b.from.row && a.to.row === b.to.row;
-const within = (item: Entry, row: number, column: number): boolean => {
+export const rangeWritesCell = (item: Entry, row: number, column: number): boolean => {
     const { data, order, matches } = item;
     if (!covers(data.range, row, column)) return false;
     if (order) return order[row - data.range.from.row] !== row;
@@ -302,7 +302,7 @@ export class WorkbookRangeJournal {
         for (let at = 0; at < tile.types.length; at++) {
             if (removed && (removed[at] || tile.types[at] || tile.styleIds[at])) { yield at; continue; }
             const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + (at >>> 8);
-            if (active?.some(item => within(item, row, column))) yield at;
+            if (active?.some(item => rangeWritesCell(item, row, column))) yield at;
         }
     }
     winner(id: string, row: number, column: number): CatalogVersion | undefined {
@@ -320,7 +320,7 @@ export class WorkbookRangeJournal {
         const list = this.index.get(id);
         if (list) for (let i = list.length - 1; i >= 0; i--) {
             const entry = list[i]!;
-            if (this.active(entry) && within(entry, row, column)) return axis && compare(axis, entry.op) > 0 ? axis : entry.op;
+            if (this.active(entry) && rangeWritesCell(entry, row, column)) return axis && compare(axis, entry.op) > 0 ? axis : entry.op;
         }
         return axis;
     }
@@ -453,7 +453,7 @@ export class WorkbookRangeJournal {
                     await Promise.all(list.slice(i, i + 8).map(async r => blocks.set(r, await this.rows(store, op, workbookTileId(sheet.sheetId, r, tile.tileCol), range.to.column + 1))));
             }
             for (let row = row0; row <= row1; row++) for (let column = column0; column <= column1; column++) {
-                if (!within(item, row, column)) continue;
+                if (!rangeWritesCell(item, row, column)) continue;
                 const at = tileOffset(row, column);
                 if (newerPhysical(tile, at, op)) continue;
                 if (order) {

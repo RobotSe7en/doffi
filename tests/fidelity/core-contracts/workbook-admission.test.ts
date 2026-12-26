@@ -1,5 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { readWorkbookStyles, type WorkbookSharedData, type WorkbookSheet, type WorkbookMetadata } from "@doffi/core";
+import { exportChunkedPackageToXlsx } from "@doffi/office";
+import { createWorkbookKernelSession, createWorkbookSessionWorkerServer, workbookSheetMetadata,
+  type KernelMessageEndpoint, type WorkbookAutoFilter, readWorkbookStyles, type WorkbookSharedData, type WorkbookSheet, type WorkbookMetadata } from "@doffi/core";
 import { createWorkbookReadSession } from "@doffi/core/internal";
 import { renderToPdfPng } from "../../../packages/node/src/chunked/render-pdf-png.js";
 import { nativeStore } from "../shared/fixtures.js";
@@ -64,4 +66,130 @@ it.each([
     Object.assign(shared, { auxiliaryContent: changed });
   });
   await expect(renderToPdfPng(store, printOptions)).rejects.toMatchObject({ code: "InvalidDocument" });
+});
+
+it("rejects bad header writes atomically and saves a batch rename with its structured references", async () => {
+  const store = await nativeStore("xlsx", "xlsx/05-native-table.xlsx");
+  const session = createWorkbookKernelSession({ actorId: "headers", store, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const sheetId = session.getStyles().workbook.sheets[0]!.sheetId;
+  const header = (column: number, value: string | null) => ({ sheetId, row: 0, column, cell: { value } });
+  const columns = () => workbookSheetMetadata(session.getStyles().workbook.sheets[0]!).tables![0]!.columns.map(c => c.name);
+  try {
+    const initial = columns();
+    await expect(session.setCell(sheetId, 0, 0, { value: null })).rejects.toMatchObject({ code: "InvalidOperation" });
+    await expect(session.setCells([header(0, "Changed"), header(1, null)])).rejects.toMatchObject({ code: "InvalidOperation" });
+    await expect(session.setCell(sheetId, 0, 0, { value: initial[0]!, formula: "=A2" })).rejects.toMatchObject({ code: "InvalidOperation" });
+    await expect(session.setCell(sheetId, 0, 0, { value: "Suggestion" }, { branchId: "sug:agent", agentRunId: "agent" }))
+      .rejects.toMatchObject({ code: "InvalidOperation" });
+    await expect(session.replaceAll({ sheetId, from: { row: 0, column: 0 }, to: { row: 1, column: 1 } },
+      { text: initial[0]!, wholeCell: true }, "Changed")).rejects.toMatchObject({ code: "InvalidOperation" });
+    expect(session.canUndo).toBe(false);
+    expect((await session.getCell(sheetId, 0, 0)).value).toBe(initial[0]);
+    await session.setCells([header(1, initial[2]!), header(2, initial[1]!)]);
+    const swapped = workbookSheetMetadata(session.getStyles().workbook.sheets[0]!).tables![0]!.columns[3]!.calculatedFormula!;
+    expect(swapped).toContain(initial[2]);
+    expect(swapped.indexOf(initial[1]!)).toBeGreaterThan(swapped.indexOf(initial[2]!));
+    await session.undo();
+    await session.setCells([header(1, "Quantity"), header(2, "Price")]);
+    expect(columns().slice(1, 3)).toEqual(["Quantity", "Price"]);
+    await session.undo();
+    expect(columns()).toEqual(initial);
+    await session.redo();
+    await session.flush();
+  } finally { await session.dispose(); }
+  const reopened = createWorkbookReadSession(store);
+  try {
+    await reopened.open();
+    const table = workbookSheetMetadata(reopened.getStyles().workbook.sheets[0]!).tables![0]!;
+    expect(table.columns.slice(1, 3).map(c => c.name)).toEqual(["Quantity", "Price"]);
+    expect(table.columns[3]!.calculatedFormula).toContain("Quantity");
+    expect(table.columns[3]!.calculatedFormula).toContain("Price");
+    expect((await reopened.getCell(sheetId, 0, 2)).value).toBe("Price");
+  } finally { await reopened.dispose(); }
+  expect((await exportChunkedPackageToXlsx(store)).bytes.length).toBeGreaterThan(0);
+});
+
+it("retains a sheet-local name shadowing a native table and rejects global collisions", async () => {
+  const store = await nativeStore("xlsx", "xlsx/05-native-table.xlsx");
+  const session = createWorkbookKernelSession({ actorId: "names", store, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const sheetId = await session.addSheet("Other");
+  const definition = { name: "SalesTable", origin: { row: 0, column: 0 }, expression: "=42" };
+  try {
+    await expect(session.editDefinedName({ kind: "define", definition })).rejects.toMatchObject({ code: "InvalidOperation" });
+    await session.editDefinedName({ kind: "define", definition: { ...definition, sheetId } });
+    await session.setCell(sheetId, 0, 0, { value: null, formula: "=SalesTable" });
+    await session.flush();
+  } finally { await session.dispose(); }
+  const reopened = createWorkbookKernelSession({ actorId: "reopen", store, clientOptions: { inlineFallback: true } });
+  try {
+    await reopened.open();
+    expect((await reopened.getCell(sheetId, 0, 0)).value).toBe(42);
+    expect(workbookSheetMetadata(reopened.getStyles().workbook.sheets[0]!).tables![0]!.name).toBe("SalesTable");
+  } finally { await reopened.dispose(); }
+});
+
+it("applies the stored sheet name rule to creation, copy and rename", async () => {
+  const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx");
+  const session = createWorkbookKernelSession({ actorId: "sheets", store, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const sheetId = session.getStyles().workbook.sheets[0]!.sheetId;
+  try {
+    await expect(session.addSheet("Budget'")).rejects.toThrow();
+    await expect(session.copySheet(sheetId, "'Copy")).rejects.toThrow();
+    await expect(session.renameSheet(sheetId, "'26 Budget")).rejects.toThrow();
+    expect(session.canUndo).toBe(false);
+    await session.renameSheet(sheetId, "Team's Budget");
+    await session.flush();
+  } finally { await session.dispose(); }
+  const reader = createWorkbookReadSession(store);
+  try {
+    await reader.open();
+    expect(reader.getStyles().workbook.sheets[0]!.name).toBe("Team's Budget");
+  } finally { await reader.dispose(); }
+});
+
+it("rejects retained XML aliases before any range read in both direct and Worker sessions", async () => {
+  const store = await altered("08-images-shapes", shared => {
+    Object.assign(shared.assets!, { "assets/alias.png": shared.nativeParts![shared.nativeWorkbookPart!]! });
+  });
+  const read = vi.spyOn(store, "readRange"), reader = createWorkbookReadSession(store);
+  try { await expect(reader.open()).rejects.toMatchObject({ code: "UnsupportedFeature" }); }
+  finally { await reader.dispose(); }
+  const { port1, port2 } = new MessageChannel();
+  const stop = createWorkbookSessionWorkerServer(port1 as unknown as KernelMessageEndpoint);
+  const worker = createWorkbookKernelSession({ store, actorId: "asset", clientOptions: {
+    createWorker: () => port2 as unknown as KernelMessageEndpoint,
+  } });
+  port1.start(); port2.start();
+  try { await expect(worker.open()).rejects.toMatchObject({ code: "UnsupportedFeature" }); }
+  finally { await worker.dispose(); stop(); port1.close(); port2.close(); }
+  expect(read).not.toHaveBeenCalled();
+});
+
+it.each([
+  { kind: "values", values: [], blank: false, dates: [{ grouping: "day", year: 2026, month: 2, day: 30 }] },
+  { kind: "top", top: true, count: 101, percent: true },
+] satisfies WorkbookAutoFilter["columns"][number]["criterion"][])("rejects invalid $kind criteria in live, remote and persisted filter overrides", async criterion => {
+  const store = await nativeStore("xlsx", "xlsx/01-values-text.xlsx");
+  const session = createWorkbookKernelSession({ actorId: "filters", store, clientOptions: { inlineFallback: true } });
+  await session.open();
+  const { sheetId, tileIds } = session.getStyles().workbook.sheets[0]!;
+  const autoFilter = { range: { from: { row: 0, column: 0 }, to: { row: 1, column: 0 } },
+    columns: [{ column: 0, hiddenButton: false, showButton: true, criterion }] };
+  const state = { autoFilter };
+  try {
+    await expect(session.applyFilter(sheetId, autoFilter)).rejects.toMatchObject({ code: "InvalidDocument" });
+    await expect(session.applyRemoteOps([{ opId: { actor: "peer", seq: 1 }, clock: 1, actorKind: "human",
+      chunkId: tileIds[0]!, branchId: "main", payload: { kind: "map-set", nodeId: sheetId, key: "filter", value: { sheetId, state } } }]))
+      .rejects.toMatchObject({ code: "InvalidDocument" });
+    expect(session.canUndo).toBe(false);
+  } finally { await session.dispose(); }
+  const { tokens, themeCss } = await store.readStyles();
+  Object.assign(readWorkbookStyles(tokens), { filterOverrides: { [sheetId]: { state } } });
+  await store.writeStyles(tokens, themeCss);
+  const reader = createWorkbookReadSession(store);
+  try { await expect(reader.open()).rejects.toMatchObject({ code: "InvalidDocument" }); }
+  finally { await reader.dispose(); }
 });

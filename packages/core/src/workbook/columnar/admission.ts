@@ -1,12 +1,15 @@
 import type { ChunkManifest } from "../../chunk-package/schema.js";
 import { PackagePathSchema } from "../../contracts/primitives.js";
-import type { WorkbookMetadata, WorkbookSheet, WorkbookRange, WorkbookCellStyles, WorkbookAutoFilter, WorkbookFilterDate, WorkbookSort, WorkbookTable, WorkbookTableStyleReference } from "../../contracts/workbook.js";
+import type { WorkbookMetadata, WorkbookSheet, WorkbookCellStyles, WorkbookTable, WorkbookTableStyleReference } from "../../contracts/workbook.js";
 import { WorkbookMetadataSchema, WorkbookCoordinateSchema } from "../../contracts/workbook.js";
 import { checkLimit, DEFAULT_DOCUMENT_READ_LIMITS, invalid } from "../../document/validation.js";
 import { validateSourceCss } from "../../document/css.js";
 import { checkRange, checkNonOverlappingRanges } from "./range-admission.js";
 import { parseFormula } from "../formula.js";
 import { validateWorkbookHyperlink } from "../hyperlinks.js";
+import { validateImageAsset } from "../../document/assets.js";
+import { filterDefinition, sortDefinition } from "./filter-definition.js";
+import { validateWorkbookFilterState } from "./filter-state.js";
 import { validatePrint } from "./print.js";
 import { validateSheetBindings, validateAxisSizes, workbookSheetMetadata } from "./structure.js";
 import { admitNativeBindings } from "./native-bindings.js";
@@ -23,6 +26,7 @@ export function admitWorkbookData(shared: WorkbookSharedData, manifest: ChunkMan
     const declared = manifest.assetIndex[ref?.sha256];
     if (!PackagePathSchema.safeParse(path).success || !declared || declared.mimeType !== ref.mimeType || declared.byteLength !== ref.byteLength)
       invalid("Workbook asset declarations disagree with the manifest.");
+    validateImageAsset({ path, sha256: ref.sha256, mimeType: ref.mimeType });
   }
   const { annotations = [], ...native } = (shared.nativeMetadata ?? {}) as Record<string, unknown>;
   const sheets = shared.sheets.map(source => {
@@ -40,6 +44,10 @@ export function admitWorkbookData(shared: WorkbookSharedData, manifest: ChunkMan
   if (!parsed.success) invalid("Invalid stored workbook metadata.");
   const workbook = parsed.data;
   const { ids, items, classExists, formatExists, cellStyleClasses } = validateWorkbookMetadata(workbook, classes, limits.maxNodes);
+  for (const [id, record] of Object.entries(shared.filterOverrides ?? {})) {
+    if (!ids.has(id)) invalid("Unknown worksheet filter scope.");
+    validateWorkbookFilterState(record.state);
+  }
   for (const formula of shared.formulaIndex ?? []) {
     // Formula parsing already checks the cell coordinates and expression.
     if (!ids.has(formula.sheetId)) invalid("A stored formula belongs to an unknown worksheet.");
@@ -137,41 +145,6 @@ function validateWorkbookRules(sheet: WorkbookSheet, ids: Set<string>, classExis
   checkLimit(items, maxItems); return items;
 }
 
-function contains(outer: WorkbookRange, inner: WorkbookRange): boolean {
-  return inner.from.row >= outer.from.row && inner.to.row <= outer.to.row && inner.from.column >= outer.from.column && inner.to.column <= outer.to.column;
-}
-function sortDefinition(sort: WorkbookSort, outer: WorkbookRange): number {
-  checkRange(sort.range); if (!contains(outer, sort.range)) invalid("A sort definition exceeds its owning range.");
-  const columns = new Set<number>();
-  for (const key of sort.keys) {
-    if (key.column < sort.range.from.column || key.column > sort.range.to.column || columns.has(key.column)) invalid("Sort keys must have unique columns within their range.");
-    columns.add(key.column);
-  }
-  return columns.size + 1;
-}
-function dateFilter(date: WorkbookFilterDate): void {
-  const fields = ["year", "month", "day", "hour", "minute", "second"] as const, end = fields.indexOf(date.grouping);
-  for (const [index, key] of fields.entries()) if ((date[key] !== undefined) !== (index <= end)) invalid("A date filter must specify exactly the components of its grouping.");
-  if (date.day !== undefined) {
-    const leap = date.year % 4 === 0 && (date.year % 100 !== 0 || date.year % 400 === 0), days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    // Excel's historical 1900-02-29 is a supported serial-calendar value.
-    if (date.day > days[date.month! - 1]! && !(date.year === 1900 && date.month === 2 && date.day === 29)) invalid("A date filter has an impossible calendar day.");
-  }
-}
-function filterDefinition(filter: WorkbookAutoFilter, maxItems: number): number {
-  checkRange(filter.range); let count = 1; const columns = new Set<number>();
-  for (const column of filter.columns) {
-    if (column.column < filter.range.from.column || column.column > filter.range.to.column || columns.has(column.column)) invalid("Filter columns must be unique and within their range.");
-    columns.add(column.column); count++;
-    const criterion = column.criterion;
-    if (criterion?.kind === "values") { count += criterion.values.length + criterion.dates.length; checkLimit(count, maxItems); for (const date of criterion.dates) dateFilter(date); }
-    if (criterion?.kind === "custom") count += criterion.tests.length;
-    if (criterion?.kind === "top" && criterion.percent && criterion.count > 100) invalid("A percentage filter exceeds one hundred percent.");
-    checkLimit(count, maxItems);
-  }
-  if (filter.sort) count += sortDefinition(filter.sort, filter.range);
-  return count;
-}
 function validateWorkbookTables(workbook: WorkbookMetadata, classExists: (name: string) => void, formatExists: (name: string | undefined) => void, maxItems: number): number {
   let count = 0;
   const regionCellStyles = (region: Pick<WorkbookTable, "headerCellStyleName" | "dataCellStyleName" | "totalCellStyleName">): void => {
@@ -179,7 +152,7 @@ function validateWorkbookTables(workbook: WorkbookMetadata, classExists: (name: 
       count++;
     }
   };
-  const styles = new Set<string>(), styleNames = new Set<string>(), tableIds = new Set<string>(), names = new Set((workbook.names ?? []).map(name => name.name.toUpperCase())), objectNames = new Set<string>();
+  const styles = new Set<string>(), styleNames = new Set<string>(), tableIds = new Set<string>(), names = new Set((workbook.names ?? []).filter(name => name.sheetId === undefined).map(name => name.name.toUpperCase())), objectNames = new Set<string>();
   const differential = (style: { cssClass: string; numberFormatId?: string | undefined } | undefined): void => {
     if (style) { classExists(style.cssClass); formatExists(style.numberFormatId); count++; }
   };
@@ -252,7 +225,7 @@ function validateWorkbookMetadata(workbook: WorkbookMetadata, classes: ReadonlyS
   const formatExists = (id: string | undefined): void => { if (id !== undefined && !formats.has(id)) invalid("A workbook number format is not defined."); };
   const cellStyles = validateWorkbookCellStyles(workbook.cellStyles, classExists, formatExists, maxItems); items += cellStyles.items;
   for (const sheet of workbook.sheets) {
-    if (ids.has(sheet.sheetId) || names.has(sheet.name.toUpperCase()) || sheet.name.startsWith("'") || sheet.name.endsWith("'")) invalid("Worksheet identities and names must be unique and valid.");
+    if (ids.has(sheet.sheetId) || names.has(sheet.name.toUpperCase())) invalid("Worksheet identities and names must be unique and valid.");
     ids.add(sheet.sheetId); names.add(sheet.name.toUpperCase()); if (sheet.visibility === "visible") visible++;
     classExists(sheet.defaultCssClass);
     if (sheet.tabCssClass !== undefined) { classExists(sheet.tabCssClass); if (sheet.tabColor !== undefined) invalid("A worksheet tab color must have one source."); }

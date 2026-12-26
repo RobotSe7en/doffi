@@ -1,3 +1,5 @@
+import { DEFAULT_DOCUMENT_READ_LIMITS } from "../../document/validation.js";
+import { filterDefinition } from "./filter-definition.js";
 import { workbookScalarValue } from "./read-view.js";
 import { resolveWorkbookCellFormat } from "../cell-format.js";
 import { ownWorkbookRecord } from "./owned-record.js";
@@ -63,12 +65,17 @@ function numeric(value: FilterInput): number | undefined {
 
 const operators = { eq: "equal", ne: "notEqual", gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", contains: "equal" } as const;
 function valueText(filter: WorkbookFilter): string { return filter.operator === "contains" ? "*" + String(filter.value ?? "").replace(/[~*?]/g, value => "~" + value) + "*" : filter.value === null ? "" : typeof filter.value === "boolean" ? filter.value ? "TRUE" : "FALSE" : String(filter.value); }
+export function admitAutoFilter(value: unknown): WorkbookAutoFilter {
+    const filter = WorkbookAutoFilterSchema.parse(value);
+    filterDefinition(filter, DEFAULT_DOCUMENT_READ_LIMITS.maxNodes);
+    return filter;
+}
 export function validateWorkbookFilterState(state: unknown): asserts state is WorkbookFilterState {
     if (!state || typeof state !== "object" || Array.isArray(state) || Object.keys(state).some(key => !["autoFilter", "fast"].includes(key)) || !("autoFilter" in state))
         throw new Error("Invalid filter state.");
     const value = state as WorkbookFilterState;
     if (value.autoFilter !== null)
-        WorkbookAutoFilterSchema.parse(value.autoFilter);
+        admitAutoFilter(value.autoFilter);
     if (value.fast) {
         const f = value.fast.filter;
         if (!Number.isInteger(value.fast.column) || value.fast.column < 0 || value.fast.column >= 16384 || !f || !Object.prototype.hasOwnProperty.call(operators, f.operator) || f.value === undefined || !(f.value === null || typeof f.value === "string" && f.value.length <= 32767 || typeof f.value === "number" && Number.isFinite(f.value) || typeof f.value === "boolean"))
@@ -80,11 +87,6 @@ export function validateWorkbookFilterState(state: unknown): asserts state is Wo
                 criterion.tests[0]!.operator === operators[f.operator] && criterion.tests[0]!.value === valueText(f);
         if (value.autoFilter?.columns.length !== 1 || column?.column !== value.fast.column || !matches)
             throw new Error("Fast filter and native criterion disagree.");
-    }
-    if (value.autoFilter) {
-        const range = value.autoFilter.range;
-        if (range.from.row > range.to.row || range.from.column > range.to.column || value.autoFilter.columns.some((column, index, columns) => column.column < range.from.column || column.column > range.to.column || columns.slice(0, index).some(previous => previous.column === column.column)))
-            throw new Error("Invalid native filter range.");
     }
 }
 export function createWorkbookFilterState(store: ColumnarWorkbookStore, sheetId: string, column: number, filter: WorkbookFilter, previous: WorkbookAutoFilter | null): WorkbookFilterState {
@@ -107,7 +109,6 @@ export class WorkbookFilterEngine {
         private readonly readSlice: (sheetId: string, slice: TileSlice, task: RangeTask) => Promise<WorkbookResolvedValues>) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
             const sheet = store.sheet(sheetId);
-            validateWorkbookFilterState(record.state);
             if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));
             this.records.set(sheetId, ownWorkbookRecord(record));
             this.formulas.updateAutoFilter(sheetId, record.state.autoFilter);

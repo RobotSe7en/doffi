@@ -71,6 +71,14 @@ export function copyFormula(source: string, from: FormulaOrigin, to: FormulaOrig
 
 /** Rewrite semantic references, never strings that happen to contain addresses. */
 export function rewriteFormula(source: string, from: FormulaLocation, to: FormulaLocation, change: FormulaReferenceChange, bindings: FormulaRewriteBindings = {}): string {
+  return rewriteBoundFormula(source, from, to, change, bindings);
+}
+
+// A table transaction can swap two headings. Resolve every reference against
+// the original column names in one traversal, before installing the new ones.
+export type BoundReferenceChange = FormulaReferenceChange |
+  { readonly kind: "renameColumns"; readonly table: string; readonly names: ReadonlyMap<string, string> };
+export function rewriteBoundFormula(source: string, from: FormulaLocation, to: FormulaLocation, change: BoundReferenceChange, bindings: FormulaRewriteBindings): string {
   const ast = parseFormula(source, from); checkFormulaOrigin(to);
   if (bindings.preserveRelativeAxis !== undefined && (typeof bindings.preserveRelativeAxis !== "boolean" || change.kind !== "axis")) invalid("Relative template preservation requires a typed axis change.");
   if (change.kind === "sort" || change.kind === "move") checkRectangle(change.range);
@@ -297,9 +305,10 @@ export function rewriteFormula(source: string, from: FormulaLocation, to: Formul
         }
       }
       if (change.kind === "renameTable" && node.table !== undefined && same(node.table, change.from)) return { ...node, table: change.to };
-      if (change.kind === "renameColumn") {
+      if (change.kind === "renameColumn" || change.kind === "renameColumns") {
         if (table === undefined) invalid("Unqualified table column rename requires a containing table binding.");
-        if (same(table, change.table)) return { ...node, columns: node.columns.map(column => same(column, change.from) ? change.to : column) };
+        if (same(table, change.table)) return { ...node, columns: node.columns.map(column => change.kind === "renameColumns"
+          ? change.names.get(column.toLowerCase()) ?? column : same(column, change.from) ? change.to : column) };
       }
       return node;
     }
