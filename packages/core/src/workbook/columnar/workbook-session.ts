@@ -22,7 +22,7 @@ import { RangeTask, scanTiles, rowPermutation, checkRange, intersects } from "./
 import type { SortColumn, TileScanner, TileSlice } from "./range-task.js";
 import { prepareFill, scanMatches, sizeOf, encodeWords } from "./range-plan.js";
 import type { RangePlan, WorkbookFindOptions, WorkbookFindPage, WorkbookFindQuery } from "./range-plan.js";
-import { WorkbookRangeJournal, SortSources, isRange, rangeWritesCell } from "./range-journal.js";
+import { WorkbookRangeJournal, SortSources, bindTableFills, isRange, rangeWritesCell } from "./range-journal.js";
 import type { Entry as RangeEntry } from "./range-journal.js";
 import type { ColumnarTile } from "./types.js";
 import { readTileCell, writeTileCell } from "./tile.js";
@@ -307,15 +307,21 @@ export class WorkbookKernelSession {
         this.visualRules = new WorkbookVisualRuleEngine(this.engine, this.formulas, areas => this.loadAreas(areas), (sheetId, coordinates, context) => this.projectRules(sheetId, coordinates, context));
         this.history.seed(this.manifest.versionVector);
         this.journal.bind(shared, Object.keys(this.manifest.versionVector).length <= 1);
+        const fills: RangeEntry[] = [], catalogs: OpEnvelope[] = [];
         for (const id of shared.rangeChunks ?? []) {
             if (!this.manifest.chunkIndex[id]) throw new Error("Missing range journal.");
             const { opLog } = await this.options.store.readChunk(id);
-            for (const op of opLog ? decodeOpLogFrame(opLog) : []) if (isRange(op)) {
+            for (const op of opLog ? decodeOpLogFrame(opLog) : []) {
+                if (op.payload.kind === "map-set" && op.payload.key === "catalog") catalogs.push(op);
+                if (!isRange(op)) continue;
                 if (op.chunkId !== id) throw new Error("Invalid range journal owner.");
-                this.journal.append(this.journal.prepare(this.engine, op, true));
+                const entry = this.journal.prepare(this.engine, op, true);
+                this.journal.append(entry);
+                if (entry.data.kind === "fill") fills.push(entry);
                 this.history.observe(op);
             }
         }
+        bindTableFills(fills, catalogs);
         this.publishedSequence = this.sequence = this.manifest.allocationHighWater?.actors[this.options.actorId] ?? this.manifest.versionVector[this.options.actorId] ?? 0;
         this.clock = this.manifest.allocationHighWater?.clock ?? 0;
         if (shared.pendingStructure) {
@@ -1118,6 +1124,7 @@ export class WorkbookKernelSession {
             for (const id of drop) this.clean.delete(id);
         }
         for (const [id, tile] of old.tiles) if (!drop.has(id) && [...ids].some(sheetId => id.startsWith(sheetId + ".t"))) engine.tiles.set(id, tile);
+        this.journal.rebindColumns(engine, old.shared);
         const formulas = new WorkbookFormulaEngine(engine, this.options.hostLocale);
         formulas.restoreResults(this.formulas.savedResults());
         for (const sheet of catalog.sheets) for (const [id] of engine.tiles) if (id.startsWith(sheet.sheetId + ".t")) formulas.registerTile(sheet.sheetId, id);
@@ -1198,7 +1205,10 @@ export class WorkbookKernelSession {
         for (const id of new Set([...cells.keys(), ...afterCells.keys()])) {
             const prior = cells.get(id), next = afterCells.get(id), at = next ?? prior!;
             if (sameWorkbookCell(prior?.cell ?? { value: null }, next?.cell ?? { value: null })) continue;
-            const previousStamp = this.engine.tiles.get(workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5))?.clocks.get(tileOffset(at.row, at.column));
+            const tileId = workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), tile = this.engine.tiles.get(tileId);
+            if (tile && prior?.cell.formula && next?.cell.formula && prior.cell.styleId === next.cell.styleId &&
+                next.cell.formula === this.journal.calculatedFormula(tileId, tile, at.row, at.column, after.sheets)) continue;
+            const previousStamp = tile?.clocks.get(tileOffset(at.row, at.column));
             if (!ids.has(at.sheetId)) { edits.push({ ...at, before: prior?.cell ?? { value: null }, after: { value: null }, ...(previousStamp ? { beforeStamp: { actor: previousStamp.actor, seq: previousStamp.seq } } : {}) }); continue; }
             const op: OpEnvelope = { opId: { actor: this.options.actorId, seq: ++this.sequence }, clock: ++this.clock, chunkId: workbookTileId(at.sheetId, at.row >>> 8, at.column >>> 5), branchId: "main", actorKind: "human", payload: { kind: "map-set", nodeId: `${at.row}.${at.column}`, key: "cell", value: { sheetId: at.sheetId, row: at.row, column: at.column, cell: next?.cell ?? { value: null } } as unknown as KernelValue } };
             ops.push(op); edits.push({ ...at, before: prior?.cell ?? { value: null }, after: next?.cell ?? { value: null }, stamp: op, ...(previousStamp ? { beforeStamp: { actor: previousStamp.actor, seq: previousStamp.seq } } : {}) });
@@ -1719,50 +1729,55 @@ export class WorkbookKernelSession {
         }
         verify();
     }
-    // Catalog and cell clocks compete independently. Check each winning
-    // catalog with its writes, including intermediate edits in a catch-up frame.
-    private checkHeaderChanges(ops: readonly OpEnvelope[], changes: ReadonlyMap<number, CatalogChange>,
-        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): void {
-        const required = new Set<string>();
-        const verify = () => {
-            if (required.size) throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
-        };
-        let previous: WorkbookSharedData | WorkbookCatalog = this.engine.shared;
-        for (const [index, op] of ops.entries()) {
-            const catalog = changes.get(index);
-            if (catalog && catalog.part !== "appearance") {
-                verify();
-                for (const sheet of catalog.sheets) {
-                    const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
-                    if (!tables?.length) continue;
-                    const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
-                    const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
-                    for (const table of tables) {
-                        const before = old.get(table.tableId);
-                        if (!table.header || !before?.header) continue;
-                        // Axis projections carry their own promoted headers as seeds.
-                        if (sheet.tableVersions?.[table.tableId] === prior?.tableVersions?.[table.tableId] &&
-                            catalog.axisEdits.length !== (previous.axisEdits?.length ?? 0)) continue;
-                        const { row, column } = table.range.from;
-                        for (const [i, next] of table.columns.entries()) {
-                            const priorColumn = before.columns[i];
-                            if (priorColumn?.columnId === next.columnId && priorColumn.name !== next.name)
-                                required.add(cellKey(sheet.sheetId, row, column + i));
-                        }
+    // Catalog and cell clocks compete independently. A newly claimed header
+    // may reuse text without a write. Check the winning cells, including
+    // earlier writes in a catch-up frame, before publishing the catalog.
+    private async checkHeaderChanges(catalog: WorkbookCatalog, changes: ReadonlyMap<number, CatalogChange>,
+        writes: ReadonlyMap<OpEnvelope, readonly WorkbookCellOperationValue[]>): Promise<void> {
+        const required = new Map<string, { id: string; offset: number; name: string; winner?: OpEnvelope; cell?: WorkbookCell }>();
+        const load = new Set<string>();
+        for (const previous of [this.engine.shared, ...changes.values()]) {
+            if (previous === catalog) break;
+            for (const sheet of catalog.sheets) {
+                const tables = (sheet.metadata as unknown as WorkbookSheet | undefined)?.tables;
+                if (!tables?.length) continue;
+                const prior = previous.sheets.find(item => item.sheetId === sheet.sheetId);
+                const old = new Map((prior?.metadata as unknown as WorkbookSheet | undefined)?.tables?.map(t => [t.tableId, t]));
+                for (const table of tables) {
+                    if (!table.header) continue;
+                    // Axis projections carry their own promoted headers as seeds.
+                    if (sheet.tableVersions?.[table.tableId] === prior?.tableVersions?.[table.tableId] &&
+                        catalog.axisEdits.length !== (previous.axisEdits?.length ?? 0)) continue;
+                    const before = old.get(table.tableId), { row, column } = table.range.from;
+                    for (const [i, next] of table.columns.entries()) {
+                        if (before?.header && before.range.from.row === row && before.range.from.column === column &&
+                            before.columns[i]?.name === next.name) continue;
+                        const id = workbookTileId(sheet.sheetId, row >>> 8, (column + i) >>> 5);
+                        if (prior && !this.engine.tiles.has(id) && this.hasTileSource(id)) load.add(id);
+                        required.set(cellKey(sheet.sheetId, row, column + i), { id, offset: tileOffset(row, column + i), name: next.name });
                     }
                 }
-                previous = catalog;
-            }
-            // The write preflight already matched the text to this catalog.
-            if (!required.size || op.branchId !== "main") continue;
-            for (const { sheetId, row, column } of writes.get(op) ?? []) {
-                const key = cellKey(sheetId, row, column);
-                if (!required.has(key)) continue;
-                const prior = this.engine.tiles.get(op.chunkId)?.clocks.get(tileOffset(row, column));
-                if (!prior || winsCell(op, prior)) required.delete(key);
             }
         }
-        verify();
+        if (!required.size) return;
+        if (load.size) await this.ensureChunksLoaded([...load]);
+        for (const [op, values] of writes) if (op.branchId === "main") for (const { sheetId, row, column, cell } of values) {
+            const target = required.get(cellKey(sheetId, row, column));
+            if (!target) continue;
+            const prior = target.winner ? { clock: target.winner.clock, ...target.winner.opId }
+                : this.engine.tiles.get(target.id)?.clocks.get(target.offset);
+            if (prior && !winsCell(op, prior)) continue;
+            const range = this.journal.winner(target.id, row, column);
+            if (range && winsCell(range, { clock: op.clock, ...op.opId })) continue;
+            target.winner = op;
+            target.cell = cell;
+        }
+        for (const { id, offset, name, cell } of required.values()) {
+            const tile = this.engine.tiles.get(id);
+            const effective = cell ?? (tile && readTileCell(tile, offset, this.engine.strings));
+            if (!effective || effective.formula || effective.error || effective.value !== name)
+                throw new DocumentError("RevisionConflict", "A concurrent table header edit conflicts with the catalog.");
+        }
     }
     private async acceptOperations(ops: readonly OpEnvelope[], send = true, validatedCatalog?: OpEnvelope, task?: RangeTask, filterBitmap?: BitSet, prepared?: { entries: readonly RangeEntry[]; publication: RangePublication }): Promise<void> {
         // Preflight the complete batch before any kernel mutation.
@@ -1889,14 +1904,14 @@ export class WorkbookKernelSession {
                 const owner = (catalog?.sheets ?? this.engine.shared.sheets).find(sheet => sheet.sheetId === value.sheetId);
                 if (!owner || workbookTileId(value.sheetId, value.row >>> 8, value.column >>> 5) !== op.chunkId)
                     throw new Error("Cell operation chunk mismatch.");
-                if ((!send || hasCatalog) && changedHeader(owner, value))
+                if (op.branchId === "main" && (!send || hasCatalog) && changedHeader(owner, value))
                     throw new DocumentError("InvalidOperation", "A table header change requires matching column metadata.");
                 if (op.branchId === "main") candidateCells.push(value);
             }
         }
         const ids = [...new Set(ops.filter(op => !isRange(op) && this.hasTileSource(op.chunkId) && !(op.payload.kind === "map-set" && op.payload.key === "catalog")).map(op => op.chunkId))];
         await this.ensureChunksLoaded(hasCatalog ? ids.filter(id => this.engine.shared.sheets.some(sheet => sheet.tileIds.includes(id))) : ids);
-        if (catalog && !send) this.checkHeaderChanges(ops, changes, writes);
+        if (catalog && !send) await this.checkHeaderChanges(catalog, changes, writes);
         if (minimum !== Infinity) {
             if (!send) await this.ensureChunksLoaded(this.engine.shared.sheets.flatMap(sheet => sheet.tileIds).filter(id => !!this.manifest.chunkIndex[id]));
             this.checkStyleRetirements(ops, changes, writes, minimum, send, closed);
@@ -1949,6 +1964,7 @@ export class WorkbookKernelSession {
             }
         }
         this.check();
+        if (hasCatalog && rangeEntries.length) bindTableFills(rangeEntries, ops);
         const publication = prepared?.publication ?? (rangeEntries.length ? await this.preparePublication(rangeEntries, ops, task) : undefined);
         task?.guard();
         // Check the wire budget before publishing any write in this transaction.
@@ -2400,6 +2416,7 @@ export class WorkbookKernelSession {
     private readonly readSlice = async (sheetId: string, part: TileSlice, task: RangeTask, budget?: RuleBudget) => {
         const slice = { sheetId, from: { row: part.row, column: part.column }, to: { row: part.endRow - 1, column: part.endColumn - 1 } };
         const targets = this.formulas.formulaLocations([slice]);
+        if (!targets.length) return;
         await this.loadAreas([slice, ...this.formulas.requiredAreas(targets, "upstream")]);
         task.guard();
         return this.formulas.currentValues(targets, budget?.hooks);

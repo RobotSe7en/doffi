@@ -6,6 +6,7 @@ import { DEFAULT_WORKBOOK_READ_LIMITS, MAX_SHEET_COLUMNS, MAX_SHEET_ROWS } from 
 import type { WorkbookDisplayCell, WorkbookReadView, WorkbookRegion } from "../read-view.js";
 import { workbookReferences, type WorkbookReferenceArea, type WorkbookReferenceLocation } from "../reference.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
+import { FilterRows } from "./bitset.js";
 import { SessionColumnarStore } from "./session-store.js";
 import { ownWorkbookRecord } from "./owned-record.js";
 import { workbookSheetMetadata } from "./structure.js";
@@ -239,10 +240,14 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
   const rich = untouched && shared.richTextCells?.length ? new Map(shared.richTextCells.map(cell =>
     [cell.sheetId + "\0" + cell.row + "\0" + cell.column, freeze(ownWorkbookRecord(cell))])) : undefined;
   // A derived bitmap can change during filter publication without a cell edit.
-  const filters = new Map([...store.filteredRows].map(([id, bits]) => [id, bits.words.slice()]));
+  const filters = new Map([...store.filteredRows].map(([id, bits]) => [id, bits instanceof FilterRows ? bits.snapshot() : bits.words.slice()]));
+  // Range evaluation can yield to a cold viewport. Hold the admitted tile
+  // references until publication, even when the live cache retires a band.
+  const resident = tiles ? new Map(store.tiles) : store.tiles;
   function assertCurrent(): void {
     if (publication !== published() || shared !== store.shared || revision !== store.revision || topologyRevision !== topology()
-      || size !== store.tiles.size || evictionVersion !== store.evictionVersion
+      || !tiles && (size !== store.tiles.size || evictionVersion !== store.evictionVersion)
+      || tiles && store instanceof SessionColumnarStore && store.activeDirectory !== directory
       || pendingTileGeneration !== directory?.pendingTileGeneration
       || directory && (directory.journal !== journal || journal?.generation !== generation || directory.chunks !== chunks))
       throw new WorkbookReadConflict();
@@ -252,7 +257,7 @@ export function createWorkbookReadView(store: ColumnarWorkbookStore, options: Re
     return index.get(id) ?? invalid("Unknown worksheet.");
   }
   function tileFor(id: string): ColumnarTile | undefined {
-    return tiles?.get(id) ?? store.tiles.get(id);
+    return tiles?.get(id) ?? resident.get(id);
   }
   function project(sheetId: string, row: number, column: number, cell: WorkbookCell, candidate = false): WorkbookDisplayCell {
     const style = store.styles.get(cell.styleId ?? 0) as { cssClass?: string; numberFormatId?: string } | null;

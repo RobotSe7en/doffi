@@ -224,3 +224,93 @@ it("keeps bare table references workbook-scoped only where the renamed table is 
         try { expect((await reader.getCell(other, 0, 6)).value).toBe(96); } finally { await reader.dispose(); }
     } finally { await s.dispose(); }
 });
+
+it("admits newly claimed headers only when the receiving replica retains matching constant text", async () => {
+    const { s, open, operations } = await fixture();
+    await s.setCell("s", 0, 0, { value: "Units" });
+    await s.flush();
+    const peer = await open("peer"), observer = await open("observer");
+    try {
+        await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0) });
+        const create = operations.at(-1)!;
+        await peer.setCell("s", 0, 0, { value: "Other" });
+        await expect(peer.applyRemoteOps(create)).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(workbookSheetMetadata(peer.getStyles().workbook.sheets[0]!).tables).toBeUndefined();
+        expect((await peer.getCell("s", 0, 0)).value).toBe("Other");
+        await observer.applyRemoteOps(create);
+        expect(workbookSheetMetadata(observer.getStyles().workbook.sheets[0]!).tables?.[0]?.columns[0]?.name).toBe("Units");
+    } finally { await peer.dispose(); await observer.dispose(); await s.dispose(); }
+});
+
+it("turns a matching cached header formula into text and can restore the formula on undo", async () => {
+    const { s, open } = await fixture();
+    try {
+        await s.setCell("s", 0, 0, { value: null, formula: '="Units"' });
+        await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0) });
+        expect(await s.getCell("s", 0, 0)).toEqual({ value: "Units" });
+        await s.undo();
+        expect((await s.getCell("s", 0, 0)).formula).toBe('="Units"');
+        await s.redo();
+        await s.flush();
+    } finally { await s.dispose(); }
+    const reader = await open();
+    try { expect(await reader.getCell("s", 0, 0)).toEqual({ value: "Units" }); } finally { await reader.dispose(); }
+});
+
+it("receives a delayed pre-table draft and checks header ownership only on acceptance", async () => {
+    const { s, open, operations, value } = await fixture();
+    await s.setCell("s", 0, 0, { value: "Units" });
+    await s.flush();
+    const peer = await open("peer");
+    try {
+        await peer.setCell("s", 0, 0, { value: "Other" }, { branchId: "sug:delayed" });
+        const draft = operations.at(-1)!;
+        await s.editTable("s", { kind: "create", range: area(0, 0, 3, 0) });
+        await s.applyRemoteOps(draft);
+        expect(s.suggestions("sug:delayed")).toHaveLength(1);
+        await expect(s.acceptBranch("sug:delayed")).rejects.toMatchObject({ code: "RevisionConflict" });
+        expect(await value(0, 0)).toBe("Units");
+    } finally { await peer.dispose(); await s.dispose(); }
+});
+
+it("rewrites hidden custom totals before showing them again", async () => {
+    const { s, table, value } = await fixture();
+    try {
+        const tableId = (await s.editTable("s", { kind: "create", range: area(0, 0, 4, 0), totals: true, name: "Sales",
+            columns: [{ index: 0, name: "Units", totalFunction: "custom", totalFormula: "=SUM(Sales[Units])" }] }))!;
+        await s.editTable("s", { kind: "update", tableId, totals: false });
+        await s.setCell("s", 0, 0, { value: "Count" });
+        expect(table()!.columns[0]!.totalFormula).toContain("Sales[Count]");
+        await s.editTable("s", { kind: "update", tableId, totals: true });
+        expect(await value(4, 0)).toBe(6);
+    } finally { await s.dispose(); }
+});
+
+it("keeps cold calculated rows bound across a rename, history and reopen without refilling exceptions", async () => {
+    const { s, open, operations, value } = await fixture();
+    try {
+        await s.flush();
+        await s.setCells([499999, 400000, 300000].map(row => ({ sheetId: "s", row, column: 0, cell: { value: 25 } })));
+        await s.editTable("s", { kind: "create", range: area(300, 0, 499999, 1), name: "Rates", columns: [
+            { index: 0, name: "Rate" }, { index: 1, name: "Double", calculatedFormula: "=[@Rate]*2" },
+        ] });
+        await s.setCell("s", 302, 1, { value: 99 });
+        await s.setCell("s", 303, 1, { value: null });
+        await s.setCell("s", 300, 0, { value: "Price" });
+        expect(operations.at(-1)!.length).toBeLessThan(10);
+        expect(await s.getCell("s", 499999, 1)).toMatchObject({ value: 50, formula: expect.stringContaining("Price") });
+        await s.undo();
+        expect(await s.getCell("s", 400000, 1)).toMatchObject({ value: 50, formula: expect.stringContaining("Rate") });
+        expect((await s.getCell("s", 499999, 1)).formula).toContain("Rate");
+        await s.redo();
+        expect((await s.getCell("s", 400000, 1)).formula).toContain("Price");
+        expect([await value(302, 1), await value(303, 1)]).toEqual([99, null]);
+        await s.flush();
+    } finally { await s.dispose(); }
+    const next = await open();
+    try {
+        expect(await next.getCell("s", 300000, 1)).toMatchObject({ value: 50, formula: expect.stringContaining("Price") });
+        expect((await next.getCell("s", 302, 1)).value).toBe(99);
+        expect((await next.getCell("s", 303, 1)).value).toBeNull();
+    } finally { await next.dispose(); }
+});

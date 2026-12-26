@@ -33,7 +33,7 @@ export const rangeSize = (ranges: readonly WorkbookRange[]): number => ranges.re
 
 export async function rangeStatistics(sheetId: string, ranges: readonly WorkbookRange[], percentiles: readonly number[],
     task: RangeTask, scan: TileScanner,
-    source: WorkbookResolvedValues | ((part: TileSlice) => Promise<WorkbookResolvedValues>)): Promise<WorkbookScaleStatistics> {
+    source: WorkbookResolvedValues | ((part: TileSlice) => Promise<WorkbookResolvedValues | undefined>)): Promise<WorkbookScaleStatistics> {
     if (typeof source !== "function") source.view.assertCurrent();
     const size = rangeSize(ranges);
     if (size > 16_777_216 && percentiles.length)

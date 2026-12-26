@@ -24,3 +24,17 @@ export class BitSet {
             throw new Error("Bitset index out of range.");
     }
 }
+
+/** Each filter publication needs at most one copy for all of its readers. */
+export class FilterRows extends BitSet {
+    private saved: Uint32Array | undefined;
+    snapshot(): Uint32Array { return this.saved ??= this.words.slice(); }
+    override set(index: number, value = true): void {
+        super.set(index, value);
+        this.saved = undefined;
+    }
+    override clear(): void {
+        super.clear();
+        this.saved = undefined;
+    }
+}

@@ -431,7 +431,11 @@ export async function exportChunkedPackageToXlsx(store: WorkbookPackageStore, op
                 if (groups) trackShared(sheet.tileIds);
                 continue;
             }
-            const candidates = touched ? sheet.tileIds.filter(id => touched.has(id)) : sheet.tileIds;
+            // Range destinations are already known to be dirty. Only physical
+            // changes and shared-formula groups need inspection before streaming.
+            const candidates = sheet.tileIds.filter(id => rangeTiles.has(id)
+                ? touchedIds?.has(id) || indexedGroups.has(id)
+                : !touchedIds || touchedIds.has(id));
             for (let offset = 0; offset < candidates.length; offset += 8) {
                 const ids = candidates.slice(offset, offset + 8);
                 await session.ensureChunksLoaded(ids);

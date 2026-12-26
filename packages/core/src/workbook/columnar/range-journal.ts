@@ -1,5 +1,7 @@
+import { containsPoint } from "./range-content.js";
 import { sourceAxis, type AxisStep } from "./axis-shift.js";
-import { workbookShiftIndex, type CatalogVersion } from "./structure.js";
+import { workbookShiftIndex, type CatalogChange, type CatalogVersion } from "./structure.js";
+import type { WorkbookSheet } from "../../contracts/workbook.js";
 import type { OpEnvelope } from "../../kernel/types.js";
 import { copyFormula, rewriteFormula } from "../formula-rewrite.js";
 import type { ColumnarWorkbookStore } from "./columnar-store.js";
@@ -12,7 +14,41 @@ import { CellValueType, workbookTileId } from "./types.js";
 
 export interface Entry extends DecodedPlan {
     op: OpEnvelope;
+    calculated?: { chunkId: string; tableId: string; columnId: string };
     readonly replace?: ReturnType<typeof matcher>["replace"];
+}
+// Table fills travel in the catalog's operation group. Recover their
+// identities from that group on reopen as well, without reclassifying a
+// user's ordinary fill over the same cells or changing the range wire format.
+export function bindTableFills(entries: readonly Entry[], ops: readonly OpEnvelope[]): void {
+    const fills = entries.filter(({ data }) => data.kind === "fill" && data.seeds.length === 1 && data.seeds[0]!.formula);
+    if (!fills.length) return;
+    for (const { payload, opId, chunkId } of ops) {
+        if (payload.kind !== "map-set" || payload.key !== "catalog") continue;
+        const catalog = payload.value as unknown as CatalogChange;
+        if (!catalog.writeCount) continue;
+        for (const entry of fills) {
+            const { actor, seq } = entry.op.opId;
+            if (actor !== opId.actor || seq <= opId.seq || seq > opId.seq + catalog.writeCount) continue;
+            const { sheetId, from } = entry.data.range;
+            const sheet = catalog.sheets.find(s => s.sheetId === sheetId);
+            const tables = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables;
+            const table = tables?.find(t => containsPoint(t.range, from));
+            const column = table?.columns[from.column - table.range.from.column];
+            if (table && column?.calculatedFormula)
+                entry.calculated = { chunkId, tableId: table.tableId, columnId: column.columnId };
+        }
+    }
+}
+
+function columnTemplate(item: Entry, sheets: WorkbookSharedData["sheets"]) {
+    if (!item.calculated) return;
+    const { tableId, columnId } = item.calculated, { sheetId, from } = item.data.range;
+    const sheet = sheets.find(s => s.sheetId === sheetId);
+    const table = (sheet?.metadata as unknown as WorkbookSheet | undefined)?.tables?.find(t => t.tableId === tableId);
+    const column = table?.columns[from.column - table.range.from.column];
+    if (!table || column?.columnId !== columnId || !column.calculatedFormula) return;
+    return { formula: column.calculatedFormula, origin: { row: table.range.from.row + Number(table.header), column: from.column } };
 }
 const compare = (a: CatalogVersion, b: CatalogVersion) => a.clock - b.clock ||
     (a.opId.actor < b.opId.actor ? -1 : a.opId.actor > b.opId.actor ? 1 : a.opId.seq - b.opId.seq) || (a.ordinal ?? 0) - (b.ordinal ?? 0);
@@ -158,7 +194,36 @@ export class WorkbookRangeJournal {
     private version = 0;
     get generation(): number { return this.version; }
     constructor(private readonly source: SourceReader) {}
-    get chunks(): readonly string[] { return [...new Set([...this.entries.values()].map(entry => entry.op.chunkId))]; }
+    get chunks(): readonly string[] {
+        const ids = new Set<string>();
+        for (const { op, calculated } of this.entries.values()) {
+            ids.add(op.chunkId);
+            if (calculated) ids.add(calculated.chunkId);
+        }
+        return [...ids];
+    }
+    // A loaded formula belonging to a compact column remains a projection.
+    // Materializing it as an individual write would mask later undo/redo.
+    calculatedFormula(id: string, tile: ColumnarTile, row: number, column: number, sheets: WorkbookSharedData["sheets"]) {
+        if (!this.index.has(id)) return;
+        const op = this.winner(id, row, column);
+        if (!op || newerPhysical(tile, tileOffset(row, column), op)) return;
+        const item = this.entries.get(key(op.opId.actor, op.opId.seq));
+        const template = item && columnTemplate(item, sheets);
+        return template && copyFormula(template.formula, template.origin, { row, column });
+    }
+    rebindColumns(store: ColumnarWorkbookStore, previous: WorkbookSharedData): void {
+        if (!this.index.size) return;
+        for (const [id, tile] of store.tiles) {
+            if (!tile.formulaAstIds || !this.index.get(id)?.some(item => item.calculated &&
+                columnTemplate(item, previous.sheets)?.formula !== columnTemplate(item, store.shared.sheets)?.formula)) continue;
+            for (const at of tile.cachedValues!.keys()) {
+                const row = tile.tileRow * 256 + at % 256, column = tile.tileCol * 32 + (at >>> 8);
+                const formula = this.calculatedFormula(id, tile, row, column, store.shared.sheets);
+                if (formula) tile.formulaAstIds[at] = store.strings.intern(formula);
+            }
+        }
+    }
     private axes = new Map<string, AxisStep[]>();
     private formulas = new Map<string, Map<number, string>>();
     private removed = new WeakMap<ColumnarTile, Uint8Array>();
@@ -442,6 +507,7 @@ export class WorkbookRangeJournal {
             const row1 = Math.min(range.to.row, tile.tileRow * 256 + 255, visible ? visible.row + visible.rows - 1 : Infinity);
             const column0 = Math.max(range.from.column, tile.tileCol * 32), column1 = Math.min(range.to.column, tile.tileCol * 32 + 31);
             const blocks = new Map<number, RowBlock>();
+            const template = columnTemplate(item, store.shared.sheets);
             if (order) {
                 const sources = new Set<number>();
                 for (let row = row0; row <= row1; row++) {
@@ -487,7 +553,8 @@ export class WorkbookRangeJournal {
                         const base = seeds[0]!.value as number, step = seeds.length > 1 ? (seeds[1]!.value as number) - base : 1;
                         writeTileCell(tile, at, { value: base + ((options.axis === "row" ? row : column) - source.from[options.axis]) * step, styleId: style }, store.strings);
                     } else if (original.formula) {
-                        const formula = copyFormula(original.formula, { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
+                        const formula = copyFormula(template?.formula ?? original.formula,
+                            template?.origin ?? { row: source.from.row + dr, column: source.from.column + dc }, { row, column });
                         writeTileCell(tile, at, { formula, value: null, styleId: style }, store.strings);
                     } else {
                         writeTileCell(tile, at, original, store.strings);

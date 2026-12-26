@@ -167,7 +167,7 @@ export async function planTable(catalog: WorkbookCatalog, sheetId: string, edit:
             } else delete column.totalFormula;
             if (column.totalFunction === "none" && patch?.totalLabel) column.totalLabel = patch.totalLabel;
             else if (patch?.totalLabel === null || column.totalFunction !== "none") delete column.totalLabel;
-            if (header && cell.value !== title) write(from.row, col, cell, { value: title });
+            if (header && (cell.formula || cell.error || cell.value !== title)) write(from.row, col, cell, { value: title });
             columns.push(column);
         }
         for (const col of old?.columns.slice(width) ?? []) changes.push({ kind: "deleteColumn", table: old!.name, column: col.name });
@@ -212,9 +212,9 @@ export async function planTable(catalog: WorkbookCatalog, sheetId: string, edit:
                     }
                 }
             }
+            if (column.totalFormula && old && !patch?.totalFormula && changes.length)
+                column.totalFormula = binding.rewrite(column.totalFormula, sheetId, { row: last + 1, column: col }, false, old.name);
             if (totals) {
-                if (column.totalFormula && old && !patch?.totalFormula && changes.length)
-                    column.totalFormula = binding.rewrite(column.totalFormula, sheetId, { row: to.row, column: col }, false, old.name);
                 const prior = await previous(to.row, col);
                 if (!old?.totals && prior.value !== null && !edit.range) fail("汇总行会覆盖已有数据。");
                 write(to.row, col, prior, tableTotal(table, column));

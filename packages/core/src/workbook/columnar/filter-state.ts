@@ -106,7 +106,7 @@ export function createWorkbookFilterState(store: ColumnarWorkbookStore, sheetId:
 export class WorkbookFilterEngine {
     private readonly records = new Map<string, WorkbookFilterRecord>();
     constructor(private readonly store: ColumnarWorkbookStore, private readonly formulas: WorkbookFormulaEngine,
-        private readonly readSlice: (sheetId: string, slice: TileSlice, task: RangeTask) => Promise<WorkbookResolvedValues>) {
+        private readonly readSlice: (sheetId: string, slice: TileSlice, task: RangeTask) => Promise<WorkbookResolvedValues | undefined>) {
         for (const [sheetId, record] of Object.entries(store.shared.filterOverrides ?? {})) {
             const sheet = store.sheet(sheetId);
             if (sheet.filteredRowMask !== undefined) this.publish(sheetId, decodeFilterRows(sheet.filteredRowMask, sheet.rowCount));

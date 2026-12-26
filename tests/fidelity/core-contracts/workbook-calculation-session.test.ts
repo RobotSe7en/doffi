@@ -517,3 +517,40 @@ it("keeps styled blanks in print layout but excludes them from current COUNTA", 
     expect(calculator.calculateSync().cells[0]).toMatchObject({ state: "valid", value: { type: "number", value: 1 } });
   } finally { calculator.dispose(); await reader.dispose(); }
 });
+
+it("keeps staged dependencies through unrelated viewport eviction without restaging the sort", async () => {
+  const { session } = await fixture([[0, 0, { value: 5 }], [1, 0, { value: 2 }], [800, 0, { value: 9 }], [9900, 0, { value: 7 }],
+    ...Array.from({ length: 160 }, (_, row): Entry => [row, 1, formula("=A1+A801")])]);
+  let count = 0, interleaved = false;
+  const create = scalar.createWorkbookScalarKernel, checkpoint = RangeTask.prototype.checkpoint;
+  const prepare = vi.spyOn(WorkbookFormulaEngine.prototype, "prepareRange");
+  vi.spyOn(scalar, "createWorkbookScalarKernel").mockImplementation((...args) => {
+    const kernel = create(...args);
+    return { ...kernel, evaluateExpression(...args) { count++; return kernel.evaluateExpression(...args); } };
+  });
+  vi.spyOn(RangeTask.prototype, "checkpoint").mockImplementation(async function (this: RangeTask) {
+    if (count >= 128 && !interleaved) {
+      interleaved = true;
+      await session.getCell("s", 9900, 0);
+      expect(session.store.tiles.has("s.t3.0")).toBe(false);
+    }
+    await checkpoint.call(this);
+  });
+  try {
+    await session.sortRange({ sheetId: "s", from: origin, to: { row: 1, column: 0 } }, 0);
+    expect(interleaved).toBe(true);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect((await session.getCell("s", 159, 1)).value).toBe(11);
+  } finally { vi.restoreAllMocks(); await session.dispose(); }
+});
+
+it("skips calculation when a filter slice contains no formulas in a mixed tile", async () => {
+  const { session } = await fixture([[0, 0, { value: "Key" }], [1, 0, { value: "keep" }], [2, 0, { value: "omit" }],
+    [1, 2, formula("=42")]]);
+  const values = vi.spyOn(WorkbookFormulaEngine.prototype, "currentValues");
+  try {
+    await session.applyFilter("s", filter);
+    expect(session.store.filteredRows.get("s")!.get(2)).toBe(true);
+    expect(values).not.toHaveBeenCalled();
+  } finally { values.mockRestore(); await session.dispose(); }
+});

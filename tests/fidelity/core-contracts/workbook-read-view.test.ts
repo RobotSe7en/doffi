@@ -124,3 +124,16 @@ it("preserves supplementary text, variation selectors, literal BOMs and line end
     expect(view.getCell("s", 255, 31)).toBeUndefined();
   }
 });
+
+it("shares an unchanged filter snapshot across captures and retains earlier visibility", () => {
+  const store = createStore(), index = new WorkbookReadIndex(store);
+  store.setRowFiltered("s", 3, true);
+  const copy = vi.spyOn(store.filteredRows.get("s")!.words, "slice");
+  try {
+    const first = createWorkbookReadView(store, { index });
+    const second = createWorkbookReadView(store, { index });
+    expect(copy.mock.calls.length).toBeLessThanOrEqual(1);
+    store.setRowFiltered("s", 3, false);
+    expect([first, second, createWorkbookReadView(store, { index })].map(view => view.filtered("s", 3))).toEqual([true, true, false]);
+  } finally { copy.mockRestore(); }
+});
