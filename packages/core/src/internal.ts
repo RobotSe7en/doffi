@@ -24,7 +24,7 @@ export type {
 } from "./runtime.js";
 export { createWordChunkStream, createWordChunkPlan, assembleWordPackage } from "./word/index.js";
 export type { WordChunkPlan } from "./word/index.js";
-export { projectWorkbookDisplayMetadata, type WorkbookDisplayMetadata } from "./workbook/columnar/index.js";
+export { projectWorkbookDisplayMetadata, workbookDisplayAppearance, type WorkbookDisplayMetadata } from "./workbook/columnar/preview.js";
 export { createPresentationChunkPlan, assemblePresentationPackage } from "./presentation/index.js";
 export type { PresentationChunkPlan } from "./presentation/index.js";
 export { createWorkbookChartSource } from "./workbook/chart-source.js";

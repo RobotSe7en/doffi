@@ -1,6 +1,6 @@
 import { WorkbookDrawingControls, type WorkbookDrawingInteraction } from "./drawing-controls.js";
 import { createWorkbookNumberFormatter, DocumentError } from "@doffi/core";
-import { projectWorkbookDisplayMetadata, type WorkbookDisplayMetadata } from "@doffi/core/internal";
+import { projectWorkbookDisplayMetadata, workbookDisplayAppearance, type WorkbookDisplayMetadata } from "@doffi/core/internal";
 import type { WorkbookAxisPosition, WorkbookAxisWindow, WorkbookDrawingAnchor, WorkbookKernelSession, WorkbookSharedData, WorkbookSheetAxisMetrics } from "@doffi/core";
 import { WorkbookContentSources } from "../content-source.js";
 import { workbookDrawingRect } from "../drawing.js";
@@ -17,14 +17,11 @@ type CatalogStamp = WorkbookSharedData["catalogStamp"];
 
 // A Worker flush can send a fresh copy of the same catalog. Structure and
 // appearance can advance independently when remote edits arrive out of order.
-function sameCatalog(before: CatalogStamp, after: CatalogStamp): boolean {
+function sameCatalogPart(before: CatalogStamp, after: CatalogStamp, part: "structure" | "appearance"): boolean {
   if (before === after) return true;
-  for (const part of ["structure", "appearance"] as const) {
-    const a = (before?.parts ? before.parts[part] : before)?.opId;
-    const b = (after?.parts ? after.parts[part] : after)?.opId;
-    if (a?.actor !== b?.actor || a?.seq !== b?.seq) return false;
-  }
-  return true;
+  const a = (before?.parts ? before.parts[part] : before)?.opId;
+  const b = (after?.parts ? after.parts[part] : after)?.opId;
+  return a?.actor === b?.actor && a?.seq === b?.seq;
 }
 
 /** A bounded object projection above the Canvas grid. It never creates cell
@@ -45,7 +42,7 @@ export class WorkbookDrawingLayer {
   private geometryKey: { sheetId: string; version: number; revision: number } | undefined;
   private readonly cache = new WorkbookDrawingLayoutCache();
   private projection: { stamp: CatalogStamp; display: WorkbookDisplayMetadata } | undefined;
-  private readonly contentSheets = new Set<string>();
+  private contentIndex: { stamp: CatalogStamp; sheets: Set<string> } | undefined;
   private formatter: ReturnType<typeof createWorkbookNumberFormatter> | undefined;
   private geometryGeneration = 0;
   private extent = { width: 0, height: 0 };
@@ -72,21 +69,35 @@ export class WorkbookDrawingLayer {
   // read live for each geometry revision.
   private displayMetadata(): WorkbookDisplayMetadata {
     const { workbook, themeCss } = this.session.getStyles();
-    if (this.projection && sameCatalog(this.projection.stamp, workbook.catalogStamp)) {
-      this.projection.stamp = workbook.catalogStamp;
-      return this.projection.display;
+    const stamp = workbook.catalogStamp;
+    if (!this.projection || !sameCatalogPart(this.projection.stamp, stamp, "structure")) {
+      const display = projectWorkbookDisplayMetadata(workbook, this.session.getManifest().documentId, this.session.previewRevision, themeCss);
+      this.projection = { stamp, display };
+    } else if (!sameCatalogPart(this.projection.stamp, stamp, "appearance")) {
+      const { display } = this.projection;
+      this.projection = { stamp, display: { ...display, themeCss, revision: this.session.previewRevision,
+        workbook: { ...display.workbook, ...workbookDisplayAppearance(workbook) } } };
     }
-    const display = projectWorkbookDisplayMetadata(workbook, this.session.getManifest().documentId, this.session.previewRevision, themeCss);
-    this.projection = { stamp: workbook.catalogStamp, display };
-    this.contentSheets.clear();
-    for (const object of display.workbook.objects ?? []) this.contentSheets.add(object.sheetId);
-    const notes = new Set((display.workbook.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
-    for (const annotation of display.annotations) if (notes.has(annotation.annotationId) && annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells") this.contentSheets.add(annotation.anchor.sheetId);
-    return display;
+    return this.projection.display;
   }
   hasContent(sheetId: string): boolean {
-    this.displayMetadata();
-    return this.contentSheets.has(sheetId);
+    const shared = this.session.getStyles().workbook, stamp = shared.catalogStamp;
+    if (!this.contentIndex || !sameCatalogPart(this.contentIndex.stamp, stamp, "structure")) {
+      // An empty sheet needs no projection of other sheets' dimensions or HTML.
+      const native = shared.nativeMetadata as unknown as Partial<WorkbookDisplayMetadata["workbook"]> & { annotations?: WorkbookDisplayMetadata["annotations"] } | undefined;
+      const removed = new Set(shared.sheets.flatMap(sheet => sheet.drawingRemovals ?? []));
+      const sheets = new Set<string>();
+      for (const object of native?.objects ?? []) if (!removed.has(object.nodeId)) sheets.add(object.sheetId);
+      for (const sheet of shared.sheets) if (sheet.drawingCopies?.length) sheets.add(sheet.sheetId);
+      const notes = new Set((native?.comments ?? []).filter(comment => comment.format === "classic" && comment.box?.visible).map(comment => comment.annotationId));
+      if (notes.size) {
+        const annotations = shared.axisEdits?.length || shared.sheets.some(sheet => sheet.commentsChanged)
+          ? this.displayMetadata().annotations : native?.annotations ?? [];
+        for (const annotation of annotations) if (notes.has(annotation.annotationId) && annotation.status !== "needs_reanchor" && annotation.anchor.kind === "cells") sheets.add(annotation.anchor.sheetId);
+      }
+      this.contentIndex = { stamp, sheets };
+    }
+    return this.contentIndex.sheets.has(sheetId);
   }
   clearView(): void { this.cancel(); this.controls?.clear(); this.cache.clear(); this.active?.dispose(); this.active = undefined; this.view.replaceChildren(); this.extent = { width: 0, height: 0 }; this.geometryKey = undefined; }
   invalidateFonts(): void { this.cache.clear(); this.probes.clear(); }

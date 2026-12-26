@@ -81,7 +81,7 @@ import { checkWorkbookCell, workbookTileId } from "./types.js";
 import { tileOffset, createColumnarTile } from "./tile.js";
 import { createWorkbookChartSource } from "../chart-source.js";
 import type { WorkbookChartReadRequest, WorkbookChartReadResponse } from "../chart-source.js";
-import { type WorkbookDisplayMetadata, projectWorkbookDisplayMetadata, shiftWorkbookDrawingAnchor, workbookDrawingAxis } from "./preview.js";
+import { type WorkbookDisplayMetadata, projectWorkbookDisplayMetadata, shiftWorkbookDrawingAnchor, workbookDisplayAppearance, workbookDrawingAxis } from "./preview.js";
 import type { WorkbookDrawingAnchor } from "../../contracts/workbook.js";
 import { DocumentError } from "../../errors.js";
 import type { KernelAbortSignal } from "../../worker/protocol.js";
@@ -1556,8 +1556,10 @@ export class WorkbookKernelSession {
             const stamp = advanceCatalog(this.sharedStyles.catalogStamp, op, catalog.part);
             if (!stamp) return;
             this.rebuildCatalog(catalog, stamp);
-            this.chartPreview = undefined;
-            if (catalog.part !== "appearance") {
+            if (catalog.part === "appearance") {
+                if (this.chartPreview) this.chartPreview = { ...this.chartPreview, ...workbookDisplayAppearance(this.sharedStyles) };
+            } else {
+                this.chartPreview = undefined;
                 this.currentOrigin = undefined;
                 for (const entries of this.overlays.values())
                     for (const proposal of entries.values()) this.suggestionChanged(this.projectProposal(proposal).operation);

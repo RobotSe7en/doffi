@@ -25,7 +25,7 @@ function overrideVisibility<T extends { from: number; to: number }>(runs: readon
     }
     if (from <= run.to) result.push({ ...run, from });
   }
-  result.push(...sorted.slice(index));
+  while (index < sorted.length) result.push(sorted[index++]!);
   return result;
 }
 
@@ -63,6 +63,14 @@ export interface WorkbookDisplayMetadata {
   readonly annotations: readonly DeepReadonly<Annotation>[];
   readonly assets: readonly DeepReadonly<AssetDescriptor>[];
   readonly contentHtml?: string;
+}
+
+/** An appearance-only catalog write leaves anchors, stories and drawings intact. */
+export function workbookDisplayAppearance(shared: WorkbookSharedData): Pick<WorkbookMetadata, "cellStyles" | "numberFormats"> {
+  return {
+    ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}),
+    numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"],
+  };
 }
 
 interface PrintDimensions {
@@ -184,8 +192,7 @@ export function projectWorkbookDisplayMetadata(shared: WorkbookSharedData, docum
   const contentHtml = projectDrawingContent(current?.html ?? shared.auxiliaryContent, shared.sheets, changes, sources.charts, sources.deleted);
   const workbook: WorkbookMetadata = {
     calculationMode: "auto", activeSheetId: sheets[0]!.sheetId, ...metadata, dateSystem: shared.dateSystem,
-    ...(shared.cellStyles ? { cellStyles: shared.cellStyles } : {}),
-    numberFormats: (shared.numberFormats ?? []) as unknown as WorkbookMetadata["numberFormats"],
+    ...workbookDisplayAppearance(shared),
     names: (shared.definedNames ?? []) as unknown as WorkbookMetadata["names"],
     sheets, objects, objectHyperlinks, charts, comments: current?.comments ?? comments,
     ...(current ? { stories: current.stories, commentAuthors: current.commentAuthors } : {}),

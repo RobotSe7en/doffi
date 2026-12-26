@@ -203,6 +203,46 @@ it("displays cold and newly scrolled CAS pictures without hashes, overlaps image
   } finally { await harness.close(); }
 }, 120000);
 
+it("keeps edited chart content through cell formatting and a Worker flush", async () => {
+  const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))) });
+  try {
+    const result = await harness.page.evaluate(async () => {
+      const app = window as any;
+      await app.openWorkbook();
+      const editor = app.__workbookUIEditor, session = app.workbookSession, sheetId = editor.surface.sheetId;
+      const shared = session.getStyles().workbook, nodeId = shared.nativeMetadata.charts[0].nodeId;
+      const root = editor.surface.element.querySelector("[data-doffi-workbook-drawings]").shadowRoot;
+      const matchAll = String.prototype.matchAll;
+      let scans = 0;
+      // Rebuilding the edited HTML scans its source for drawing segments,
+      // even if the resulting string is identical and the DOM stays cached.
+      String.prototype.matchAll = function (pattern: RegExp) {
+        if (String(this) === shared.auxiliaryContent) scans++;
+        return matchAll.call(this, pattern);
+      };
+      try {
+        await session.editDrawing(sheetId, { nodeId, chart: { title: "Edited title" } });
+        await editor.surface.settled();
+        const edited = scans;
+        scans = 0;
+        const unrelated = { row: 0, column: 0 }, plotted = { row: 1, column: 1 };
+        await session.formatRanges([{ sheetId, from: unrelated, to: unrelated }], { color: "#123456" });
+        await editor.surface.settled();
+        await session.flush();
+        await session.formatRanges([{ sheetId, from: plotted, to: plotted }], {}, { numberFormatCode: "0.00000" });
+        await editor.surface.settled();
+        return { edited, scans, title: root.textContent.includes("Edited title"), errors: app.__workbookErrors };
+      } finally {
+        String.prototype.matchAll = matchAll;
+        await editor.dispose(); await session.dispose();
+      }
+    });
+    expect(result.edited).toBeGreaterThan(0);
+    expect(result).toMatchObject({ scans: 0, title: true, errors: [] });
+    expect(harness.errors).toEqual([]);
+  } finally { await harness.close(); }
+}, 120000);
+
 it("reuses current chart bindings and measured SVG on scroll, then invalidates them after edit and Undo", async () => {
   const harness = await createWorkbookUIBrowser({ rows: 100, columns: 20, formulas: 20, importBytes: new Uint8Array(await readFile(new URL("../../../examples/xlsx/07-three-charts.xlsx", import.meta.url))) });
   try {

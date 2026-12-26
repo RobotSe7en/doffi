@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import * as drawings from "../../../packages/core/src/workbook/columnar/drawings.js";
 import { ColumnarWorkbookStore, createWorkbookKernelSession, encodeWorkbookTile, InMemoryWorkbookChunkStore, projectWorkbookDisplayMetadata } from "../../../packages/core/src/workbook/columnar/index.js";
 import type { WorkbookKernelSession, WorkbookSharedData } from "../../../packages/core/src/workbook/columnar/index.js";
 import { DEFAULT_CHART_READ_LIMITS } from "../../../packages/core/src/workbook/chart-source.js";
@@ -40,6 +41,38 @@ const firstValue = async (session: WorkbookKernelSession) => {
   const data = values(await read(session)); if (data.kind !== "cells") throw new Error("Missing chart cells.");
   return data.areas[0]!.cells[0]!;
 };
+
+it("projects a large manual hide beyond the last native dimension", () => {
+  const count = 150_000;
+  const shared: WorkbookSharedData = {
+    strings: [""], styles: [null], dateSystem: "1900",
+    sheets: [{ sheetId: "s1", name: "Data", rowCount: count + 1, columnCount: 4, tileIds: [] }],
+    axisSizes: Array.from({ length: count }, (_, index) => ({
+      sheetId: "s1", axis: "row", index, pixels: null, hidden: true, clock: 1, opId: { actor: "hide", seq: 1 },
+    })),
+  };
+  const rows = projectWorkbookDisplayMetadata(shared, "preview", 1, "").workbook.sheets[0]!.rowDimensions;
+  expect(rows[0]).toMatchObject({ from: 0, hidden: true });
+  expect(rows.at(-1)).toMatchObject({ to: count - 1, hidden: true });
+});
+
+it("refreshes chart value formats without projecting drawing content on appearance changes", async () => {
+  const { session } = await fixture();
+  const project = vi.spyOn(drawings, "projectDrawingContent");
+  try {
+    await session.editDrawing("s2", { nodeId: "chart-node", chart: { title: "Edited" } });
+    const before = await firstValue(session);
+    project.mockClear();
+    const cell = { row: 300, column: 1 };
+    await session.formatRanges([{ sheetId: "s1", from: cell, to: cell }], {}, { numberFormatCode: "0.00000" });
+    const formatted = await firstValue(session);
+    expect(formatted.value).toEqual(before.value);
+    expect(session.getStyles().workbook.numberFormats).toContainEqual({ formatId: formatted.numberFormatId, code: "0.00000" });
+    await session.undo();
+    expect(await firstValue(session)).toEqual(before);
+    expect(project).not.toHaveBeenCalled();
+  } finally { project.mockRestore(); await session.dispose(); }
+});
 
 it("keeps pixel sizing and print defaults out of the shared drawing projection", () => {
   const shared: WorkbookSharedData = {
